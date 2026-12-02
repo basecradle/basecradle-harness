@@ -70,8 +70,8 @@
       }
     },
     "openai": {
-      "source": {"url": "https://developers.openai.com/api/docs/pricing", "note": "Standard tier", "read_on": "2026-10-07"},
-      "note": "Every OpenAI model the fleet runs or has run, with the rest of the GPT-6 and GPT-5.6 families beside them. The -pro models are left out: the page states them no cached-input rate. The token-billed transcription models carry the one input rate the page states for them (no separate audio-input row).",
+      "source": {"url": "https://developers.openai.com/api/docs/pricing", "note": "Standard tier", "read_on": "2026-12-02"},
+      "note": "Every OpenAI model the fleet runs or has run, with the rest of the GPT-6 and GPT-5.6 families beside them. The -pro models are left out: the page states them no cached-input rate. The token-billed transcription models carry the one input rate the page states for them (no separate audio-input row). gpt-image-1.5 is no longer on the page (read 2026-12-02); its row keeps the rates read on 2026-10-07, and whisper-1 is the page's \"Whisper\" row.",
       "priced_host": "api.openai.com",
       "model_key": {"last_path_segment": false, "strip_suffix": "-\\d{4}-\\d{2}-\\d{2}$"},
       "standard_service_tiers_served": ["default"],
@@ -96,9 +96,8 @@
           "long": {"input": 0.2, "cached": 0.02, "output": 0.75, "cache_write": 0.25}
         },
         "gpt-5.6-sol": {
-          "short": {"input": 4.0, "cached": 0.4, "output": 20.0, "cache_write": 5.0},
-          "long": {"input": 8.0, "cached": 0.8, "output": 30.0, "cache_write": 10.0},
-          "note": "The page: \"GPT-5.6 Sol's promotional pricing is available at least through November 21, 2026.\" No end date is stated, so none is encoded."
+          "short": {"input": 5.0, "cached": 0.5, "output": 30.0, "cache_write": 6.25},
+          "long": {"input": 10.0, "cached": 1.0, "output": 45.0, "cache_write": 12.5}
         },
         "gpt-5.6-terra": {
           "short": {"input": 2.0, "cached": 0.2, "output": 12.0, "cache_write": 2.5},

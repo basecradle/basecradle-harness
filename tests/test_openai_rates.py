@@ -53,7 +53,7 @@ def _approx(value):
 
 def test_the_source_names_the_page_and_the_date_it_was_read():
     assert SOURCE.startswith("https://developers.openai.com/api/docs/pricing ")
-    assert "read 2026-10-07" in SOURCE
+    assert "read 2026-12-02" in SOURCE
 
 
 def test_every_model_the_fleet_has_run_is_priced():
