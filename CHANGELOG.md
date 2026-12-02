@@ -12,8 +12,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Together, serving `z-ai/glm-5.2` through OpenRouter, reports more reasoning tokens than completion tokens on a call stopped at its output cap: 19 or 18 against 16 at `max_tokens=16`, on four calls of four, and OpenRouter's own generation record states the same native counts. The harness reads the right fields; the vendor's numbers are what they are. Uncapped, the same endpoint stays inside the rule (82 of 93, 94 of 105).
 
 - **`docs/telemetry.md` → `tokens_reasoning`** now says the relation normally holds and a consumer must not rely on it: the harness carries both counts as the vendor stated them and never clamps one to fit the other, so `tokens_out` − `tokens_reasoning` can be negative.
+- **`README.md`'s `tokens_reasoning` row says the same.**
 - **`tests/_line_expectations.py` no longer asserts `tokens_reasoning` ≤ `tokens_out`**, the check that failed the NOC's daily OpenRouter live arm. The conformance cases drop the mutation that tested it and accept a capped line that breaks it.
-- Nothing in the package subtracts reasoning from output: every adapter passes the vendor's breakdown through, or adds reasoning reported apart from output into it (xAI).
+- Nothing in the package subtracts reasoning from output: every adapter passes the vendor's breakdown through, or adds reasoning reported apart from output into it (xAI, Google).
 
 ## [0.220.0] - 2026-11-27
 
