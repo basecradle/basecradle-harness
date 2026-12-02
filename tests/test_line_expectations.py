@@ -84,6 +84,13 @@ ROUTED = (
     "tokens_in=1000 tokens_out=200 tokens_total=1200 cost=0.0042 outcome=ok "
     "generation_id=gen-1791030923-8abbrsSEsIk06gI224Fi"
 )
+#: A capped call on which the upstream reported more reasoning than output, as Together does for
+#: ``z-ai/glm-5.2`` at ``max_tokens=16``: the vendor's numbers, carried unclamped (issue #1046).
+CAPPED = (
+    "llm provider=openrouter purpose=main endpoint=Together model=z-ai/glm-5.2 duration=1.40s "
+    "tokens_in=15 tokens_out=16 tokens_total=31 tokens_reasoning=19 cost=0.0000914 outcome=ok "
+    "generation_id=gen-1796244786-cappedCall00000001"
+)
 RERANK = (
     "llm provider=openrouter purpose=memory kind=rerank endpoint=DeepInfra model=z-ai/glm-5.3-flash "
     "duration=1.10s tokens_in=4812 tokens_out=611 tokens_total=5423 tokens_reasoning=540 "
@@ -140,6 +147,7 @@ def _search(line: str) -> None:
 CASES = {
     "direct": (_direct, DIRECT),
     "routed": (_routed, ROUTED),
+    "capped": (_routed, CAPPED),
     "rerank": (_rerank, RERANK),
     "failed": (_failed, FAILED),
     "search": (_search, SEARCH),
@@ -161,7 +169,6 @@ def test_a_conforming_line_is_accepted(shape):
         ("direct", " outcome=ok", " outcome=ok cost_gap=unknown_model"),  # a priced call names none
         ("direct", "tokens_total=1300", "tokens_total=1301"),  # exactly in + out
         ("direct", " tokens_total=1300", ""),  # a billed call that stated usage carries its counts
-        ("direct", "cost=0.00066 ", "cost=0.00066 tokens_reasoning=101 "),  # a part of tokens_out
         ("direct", "provider=google", "provider=openai"),
         ("direct", "model=gemini-3.8-flash", "model=gemini-3.8-pro"),
         ("direct", "purpose=main", "purpose=helper"),
