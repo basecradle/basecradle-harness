@@ -515,13 +515,14 @@ _TRAILING_BEARER = re.compile(rf"(?<![A-Za-z0-9]){_SCHEME}\Z")
 #   The END line's label need not be the BEGIN line's: no reader of the file has backreferences.
 # - **Opens and never closes** (a reply cut off inside the key, a truncated paste, or an armor too
 #   long for the closed reading): the BEGIN line, its header lines (`_ARMOR_HEADERS`: ``Comment:``,
-#   ``Proc-Type:``), and the body after them, each line a run of `_ARMOR_BODY_LINE` or more body
-#   characters after a separator (`_ARMOR_SEP`). The text after that body is kept as it was, so a
-#   lone BEGIN line quoted in prose costs that line and nothing else but a word of sixteen or more
-#   body characters right after it. A cut key's last line, if shorter than that, is kept.
+#   ``Proc-Type:``, when a body line follows them), and the body after them, each line a run of
+#   `_ARMOR_BODY_LINE` or more body characters after a separator (`_ARMOR_SEP`). The text after that
+#   body is kept as it was, so a lone BEGIN line quoted in prose costs that line, a word of sixteen
+#   or more body characters right after it, and up to `_ARMOR_HEADER_LINES` lines opening with a
+#   header's name before such a word. A cut key's last line, if shorter than that, is kept.
 # - **Closes and never opened** (the resume of a reply whose saved fragment already lost its BEGIN
 #   line, issue #1020): the END line and the body before it, the line beside it of any length (a
-#   last line, an OpenPGP checksum, and when it is a checksum the last line before it too) and each
+#   last line, an OpenPGP checksum, and when it is a checksum the line before it too) and each
 #   line before that of `_ARMOR_BODY_LINE` or more, read backwards across raw and escaped line
 #   breaks alike, no further than `_ARMOR_REACH`.
 #
@@ -540,9 +541,17 @@ _ARMOR_SEP = rf"(?:{_GAP_CHAR}|\\+[nr])"
 _ARMOR_BODY_AFTER = re.compile(f"(?:{_ARMOR_SEP}+{_ARMOR_BODY_CHAR}{{{_ARMOR_BODY_LINE},}})*")
 _ARMOR_BODY_CHARS = re.compile(_ARMOR_BODY_CHAR)
 #: An armor's header lines right after its BEGIN line (RFC 1421's ``Proc-Type:``, RFC 4880's
-#: ``Comment:``): each after a line break, raw or escaped, never a blank, so prose after a lone BEGIN
-#: line on the same line is never one; its value ends at a line break or a backslash.
-_ARMOR_HEADERS = re.compile(rf"(?:(?:[\r\n]|\\+[nr])+{_ARMOR['header']}:[ \t][^\r\n\\]*)*")
+#: ``Comment:``), at most `_ARMOR_HEADER_LINES` of them: each after exactly one line break, raw or
+#: escaped, so prose after a lone BEGIN line on the same line, or after a blank line, is never one.
+#: Its value ends at a line break, raw or escaped; a backslash before anything else is its text.
+#: They are taken only when a body line follows them (`_armor_spans`).
+_ARMOR_HEADER_LINES = 8
+_ARMOR_HEADERS = re.compile(
+    rf"(?:(?:\r\n|[\r\n]|\\+[nr]){_ARMOR['header']}:[ \t](?:[^\r\n\\]|\\+[^\\nr\r\n])*)"
+    rf"{{0,{_ARMOR_HEADER_LINES}}}"
+)
+#: An OpenPGP armor checksum (RFC 4880 6.2): ``=`` and four base64 characters, a line of its own.
+_ARMOR_CHECKSUM = re.compile(r"=[A-Za-z0-9+/]{4}")
 
 
 def _armor_spans(text: str) -> list[tuple[int, int]]:
@@ -561,7 +570,8 @@ def _armor_spans(text: str) -> list[tuple[int, int]]:
             spans.append((begin.start(), _escaped_breaks_after(text, end.end())))
         else:
             headers = _ARMOR_HEADERS.match(text, begin.end()).end()
-            body = _ARMOR_BODY_AFTER.match(text, headers).end()
+            if (body := _ARMOR_BODY_AFTER.match(text, headers).end()) == headers:
+                body = _ARMOR_BODY_AFTER.match(text, begin.end()).end()  # no body: no headers
             spans.append((begin.start(), _escaped_breaks_after(text, body)))
     for end in _ARMOR_END.finditer(text):
         floor = max(0, end.start() - _ARMOR_REACH)
@@ -584,7 +594,7 @@ def _escaped_breaks_after(text: str, at: int) -> int:
 def _armor_body_before(text: str, at: int, floor: int) -> int:
     """Where the body before an END line at `at` starts: each line read backwards after its
     separator, the one beside the END line of any length (and the one before it too when that one
-    is an OpenPGP checksum, opening with ``=``), each earlier one of `_ARMOR_BODY_LINE` or more,
+    is an OpenPGP checksum, `_ARMOR_CHECKSUM`), each earlier one of `_ARMOR_BODY_LINE` or more,
     read back no further than `floor`; `at` itself when no separator and body line stand before it.
     A line never takes the ``n`` or ``r`` of an escaped line break before it."""
     start = at
@@ -602,7 +612,8 @@ def _armor_body_before(text: str, at: int, floor: int) -> int:
             line_start -= 1
         if line_end - line_start < least:
             return start
-        checksum = least == 1 and text[line_start] == "="
+        beside = start == at
+        checksum = beside and _ARMOR_CHECKSUM.fullmatch(text, line_start, line_end) is not None
         start, least = line_start, 1 if checksum else _ARMOR_BODY_LINE
 
 
@@ -919,7 +930,7 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
     written as ``PRIVATE_KEY="-----BEGIN …"`` over many lines goes whole. **Only when a quote is
     open at the break, and only when it closes**: the value's first word must end at a record break
     with one ``'`` or ``"`` and nothing else still open there, and that quote's first close must
-    stand within the cap and end its word (`_ends_the_word`). Otherwise nothing is added, and the
+    stand within the cap and not inside a word (`_inside_a_word`). Otherwise nothing is added, and the
     value is the reading's as it always was, so an apostrophe inside a word of later prose
     (``That's``) never costs the lines before it.
 
@@ -944,20 +955,17 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
                 region = found.start()
                 break
         close = rest.match(text, word_end, region)
-        if close is not None and _ends_the_word(text, close.end()):
-            spans.append((start, close.end()))
+        if close is not None and not _inside_a_word(text, close.end()):
+            spans.append((start, _shell_word_end(text, close.end())[0]))
     return spans
 
 
-#: What may follow a closing quote for it to close a credential's value read across lines: the
-#: text's end, a gap, or a character that ends a shell word or a structure around it.
-_AFTER_A_CLOSE = frozenset(";&|)}],")
-
-
-def _ends_the_word(text: str, at: int) -> bool:
-    """Whether a closing quote that ends at `at` ends its word: what an apostrophe in prose
-    (``That's``, ``don't``, ``I'll``) never does, so such a quote never closes a value."""
-    return at == len(text) or bool(_ONE_GAP_CHAR.match(text, at)) or text[at] in _AFTER_A_CLOSE
+def _inside_a_word(text: str, at: int) -> bool:
+    """Whether a closing quote that ends at `at` stands inside a word: a letter, a digit or an
+    underscore follows it, as one does an apostrophe in prose (``That's``, ``don't``, ``I'll``,
+    ``'90s``), so such a quote never closes a value. Anything else may follow a value's close: a
+    blank, a period, a redirect, another quoted piece, which the value's word then takes."""
+    return at < len(text) and (text[at].isalnum() or text[at] == "_")
 
 
 def _run_end(text: str, at: int, stop: int) -> int:

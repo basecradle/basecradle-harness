@@ -122,6 +122,41 @@ def test_an_armor_that_opens_and_never_closes_loses_its_body_and_keeps_the_text_
     assert scrub(text) == f"{REDACTED}\nand then the reply stopped."
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A header's name opening a line of prose, with no body after it: the line is kept.
+        "It opens with -----BEGIN PRIVATE KEY-----\nVersion: 2 of the guide explains it.\nkeep",
+        # After a blank line, a line is never a header.
+        "-----BEGIN PRIVATE KEY-----\n\nComment: a note after a blank line\nkeep",
+    ],
+)
+def test_a_header_line_with_no_body_after_it_is_kept(text):
+    head, _, rest = text.partition("-----BEGIN PRIVATE KEY-----")
+    assert scrub(text) == f"{head}{REDACTED}{rest}"
+
+
+def test_a_header_value_holding_a_backslash_is_still_read():
+    # A Windows path in a long armor's header must not end the reading before the body.
+    key, body = _pgp(27_000, "Comment: C:\\keys\\me.asc")
+    written = scrub(key)
+    for line in body.split("\n"):
+        assert line not in written
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        # Only a real OpenPGP checksum (= and four base64 characters) lets one more line go.
+        ("alpha beta gamma =a =b =c =d -----END PRIVATE KEY-----", "alpha beta gamma =a =b =c "),
+        ("Title words here\n=====\n-----END PRIVATE KEY-----", "Title words here\n"),
+        ("Padding ends with == -----END PRIVATE KEY-----", "Padding ends with "),
+    ],
+)
+def test_the_checksum_rule_takes_one_line_and_no_chain(text, kept):
+    assert scrub(text) == f"{kept}{REDACTED}"
+
+
 def test_a_lone_begin_line_in_prose_costs_that_line_and_nothing_after_it():
     text = "A key opens with -----BEGIN PRIVATE KEY----- and is base64 after that."
     assert scrub(text) == f"A key opens with {REDACTED} and is base64 after that."
@@ -236,6 +271,33 @@ def test_a_quote_that_closes_inside_a_word_of_prose_closes_nothing(text):
     head, _, rest = text.partition("\n")
     name = head[: head.index("=") + 1].split()[-1]
     assert scrub(text) == f"{head[: head.index(name)]}{name}{REDACTED_VALUE}\n{rest}"
+
+
+VALUE = "K9xq3Lm2Np8Rt5Vw\nZr7Tq2Wv9Xy4Bc6D"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'Set API_TOKEN="{VALUE}". Then restart.',
+        f'Run `API_TOKEN="{VALUE}"` now.',
+        f'API_TOKEN="{VALUE}">out.txt',
+        f"API_TOKEN=\"{VALUE}\"'tail' x",
+        f'<API_TOKEN="{VALUE}">',
+        f'API_TOKEN="{VALUE}"#comment',
+        f'API_TOKEN="{VALUE}"\\',
+    ],
+)
+def test_a_close_any_character_but_a_word_character_follows_closes_the_value(text):
+    # A value's close is followed by a period, a backtick, a redirect, another quoted piece: none
+    # of them keeps the lines the value spans (the review of the second commit).
+    written = scrub(text)
+    assert "Zr7Tq2Wv9Xy4Bc6D" not in written and "K9xq3Lm2Np8Rt5Vw" not in written
+
+
+def test_a_value_closed_across_lines_takes_the_rest_of_its_word():
+    # The shell reads a quoted piece glued to the close as more of the same value.
+    assert scrub(f"API_TOKEN=\"{VALUE}\"'tail' next") == f"API_TOKEN={REDACTED_VALUE} next"
 
 
 def test_a_quote_closed_before_the_break_is_not_read_on():
@@ -377,6 +439,10 @@ def test_every_new_reading_is_linear():
         'A_TOKEN="' + "y" * 200_000,
         "A_TOKEN= (" * 30_000,
         'A_TOKEN="a\n' + "b" * 200_000 + "\n" * 99 + '"',
+        "\nComment: -----BEGIN PRIVATE KEY-----" * 20_000,
+        "\\nComment: -----BEGIN PRIVATE KEY-----" * 20_000,
+        "-----BEGIN PRIVATE KEY-----" + "\nComment: x" * 50_000,
+        "=AbCd\n" * 40_000 + "-----END PRIVATE KEY-----",
     ):
         scrub(text)
         bounded(text, len(text) - 1)
