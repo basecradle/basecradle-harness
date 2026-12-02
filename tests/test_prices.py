@@ -128,7 +128,7 @@ def test_google_tables_are_what_the_file_holds():
         ),
         (
             _openai_rates,
-            "https://developers.openai.com/api/docs/pricing (Standard tier, read 2026-10-07)",
+            "https://developers.openai.com/api/docs/pricing (Standard tier, read 2026-12-02)",
         ),
         (
             _google_rates,

@@ -7,6 +7,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.221.0] - 2026-12-02
+
+### Changed: OpenAI gpt-5.6-sol is priced at what it now costs (issue #1045)
+
+OpenAI's promotional price for `gpt-5.6-sol` has ended, and the NOC's `harness-price` check read the table as drifted against it. Every tier is moved to OpenAI's Standard rows, read on https://developers.openai.com/api/docs/pricing on 2026-12-02, which agree with OpenRouter's list tier for tier:
+
+| Tier | Was | Now |
+|---|---|---|
+| Input | $4/M | $5/M |
+| Cached input | $0.4/M | $0.5/M |
+| Cache write (30m) | $5/M | $6.25/M |
+| Output | $20/M | $30/M |
+| Input over 272K | $8/M | $10/M |
+| Cached input over 272K | $0.8/M | $1/M |
+| Cache write over 272K | $10/M | $12.5/M |
+| Output over 272K | $30/M | $45/M |
+
+The row's note on the promotion is gone with the promotion. Every other OpenAI row was checked against the same page and is unchanged, so the section's `read_on` is 2026-12-02; `gpt-image-1.5` is no longer on the page and keeps the rates read on 2026-10-07, as the section's note now says. No agent pins the model, so no call was priced wrong.
+
 ## [0.220.0] - 2026-11-27
 
 ### Fixed: a gap between a credential's name and its value no longer keeps the value on a log line (issue #1035)
