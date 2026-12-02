@@ -114,14 +114,15 @@ def _llm(
     if outcome in BILLED:
         # A billed call these shapes describe stated its usage, so its counts are on the line (the
         # page drops them only for a usage block of nothing but zeros), and each part the page
-        # names is a part of the count it belongs to (`llm` → `tokens_*`).
+        # names is a part of the count it belongs to (`llm` → `tokens_*`). `tokens_reasoning` is the
+        # exception the page states: a vendor can report more of it than `tokens_out` on a call
+        # stopped at its cap, and the line carries the vendor's numbers unclamped (issue #1046).
         assert {"tokens_in", "tokens_out", "tokens_total"} <= set(fields), message
         tokens_in, tokens_out = int(fields["tokens_in"]), int(fields["tokens_out"])
         assert int(fields["tokens_total"]) == tokens_in + tokens_out, message
         read = int(fields.get("cached_tokens", 0))
         written = int(fields.get("cache_write_tokens", 0))
         assert read + written <= tokens_in, message
-        assert int(fields.get("tokens_reasoning", 0)) <= tokens_out, message
     return fields
 
 
