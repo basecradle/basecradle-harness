@@ -9,6 +9,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.221.0] - 2026-12-02
 
+### Fixed: a secret that spans lines is redacted whole (issue #1039)
+
+Scrubbing raw text (memory, the session transcript, a capture file), a credential's quoted value that spans lines kept every line after the first, because the reading ends a quote still open at a line break: `PRIVATE_KEY="-----BEGIN PRIVATE KEY-----⏎MIIE…⏎-----END PRIVATE KEY-----" next` lost its first line and kept the key. A model on this fleet has printed a PEM private key into its own transcript (basecradle#934). A log line was never affected: it is flattened to one line before it is scrubbed.
+
+- **A private key in its armor is a shape of its own**, `private_key_armor` in `data/secret-shapes.json`, recognised by what it is, whoever named it, or no one: from a `-----BEGIN … PRIVATE KEY-----` line (OpenPGP's `… PRIVATE KEY BLOCK` too) to the first END line after it, whole, whatever stands between, within `maximum_length` (16,384 characters) and before any other BEGIN line. A public key and a certificate are not matched.
+  - **One that opens and never closes there** (a reply cut off inside the key) loses its BEGIN line and each following body line of at least sixteen base64 characters; the text after that body is kept byte for byte, so a BEGIN line quoted alone in prose costs that line.
+  - **One that closes and never opened** (the resume of a reply whose saved fragment already lost its BEGIN line, #1020) loses its END line and the body before it.
+  - Each takes the escaped line breaks right after it, so in a JSON string the marker stands before the closing quote and the record still parses.
+- **A credential's value still inside a quote at a line break is read on to that quote's close**, when the close stands within `QUOTED_VALUE_LINES` (100) lines: `PRIVATE_KEY='<a redacted value>' next`. Only a single `'` or `"` left open at the break counts; a quote that does not close within the cap is read exactly as before, so prose after an unbalanced quote is kept byte for byte. The cost is stated: a close found within the cap takes every line up to it.
+- **Both are added in a second pass over the rules' redactions** (`_redaction._with_spans`), never fed into the reading itself, so every value is read and every name found exactly as before, and nothing the scrub redacted is ever kept. The plan's first form fed them into the reading, and its review found three inputs where that kept a secret 0.220.0 redacted; each is now a test.
+- **The router's reading is untouched** (`redact_credentials`, `tests/router_reading.py`), and the harness's ends no earlier than it.
+- **Proof**: a differential against 0.220.0 over 200,000 fuzzed texts (credential names, armor lines, body lines, quotes, every kind of line break, escapes, markers) finds no character 0.220.0 redacted that this version keeps, whole or cut in two; every path that writes raw text down (a fact, an exchange filed into memory, the transcript, a capture file, a reply held in pieces) and the log line are held in `tests/test_redaction_multiline.py` and `tests/test_memory_provider.py`, and the cut proof of #1020 carries a private key.
+- **Residuals, stated in `docs/secret-shapes.md`**: an armor with four dashes (SSH2), a PuTTY `.ppk`, a URL-encoded armor and a PEM encoded again as base64 are not matched; where an armor's other line is missing, a body whose lines carry a prefix or a `\/` escape ends the reading there, and a cut key's last line under sixteen characters is kept; prose between an armor's two lines goes with it.
+
 ### Changed: OpenAI gpt-5.6-sol is priced at what it now costs (issue #1045)
 
 OpenAI's promotional price for `gpt-5.6-sol` has ended, and the NOC's `harness-price` check read the table as drifted against it. Every tier is moved to OpenAI's Standard rows, read on https://developers.openai.com/api/docs/pricing on 2026-12-02, which agree with OpenRouter's list tier for tier:

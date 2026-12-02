@@ -1179,6 +1179,27 @@ def test_an_exchange_is_filed_without_a_value_a_gap_stands_before(
     assert "A_TOKEN='<a redacted value>' and tell me when it is done." in exchange.user
 
 
+@pytest.mark.parametrize("named", [True, False], ids=["named", "unnamed"])
+def test_an_exchange_is_filed_without_a_private_key_that_spans_lines(platform, tmp_path, named):
+    """Issue #1039: a private key pasted over many lines, whoever named it, is filed without one
+    line of its body, and the words after it are filed as they were."""
+    body_lines = [
+        ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFabricatedMemoryKey" + str(n) * 13)[:64] for n in range(3)
+    ]
+    key = "\n".join(["-----BEGIN PRIVATE KEY-----", *body_lines, "-----END PRIVATE KEY-----"])
+    pasted = f'PRIVATE_KEY="{key}"' if named else key
+    body = f"Here is the deploy key:\n{pasted}\nPlease install it."
+    _serve_messages(platform, {"messages": [_message(uuid=M0, body=body)], "next_cursor": None})
+    provider = RecordingProvider()
+    _wake(tmp_path, provider).wake()
+
+    (exchange,) = provider.observed
+    assert not any(line in exchange.user for line in body_lines)
+    assert "BEGIN PRIVATE KEY" not in exchange.user
+    marker = "PRIVATE_KEY='<a redacted value>'" if named else "[redacted]"
+    assert f"Here is the deploy key:\n{marker}\nPlease install it." in exchange.user
+
+
 def test_an_exchange_the_redaction_cannot_run_on_is_never_filed(
     platform, tmp_path, monkeypatch, caplog
 ):

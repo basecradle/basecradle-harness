@@ -46,6 +46,16 @@ from tests.test_wake import M0, build_wake, message, page, serve_messages
 #: the text before the secret, the secret the cut falls inside, and what closes it. One key for
 #: every vendor-key rule, one per label family, the heartbeat URL, and a configured value.
 _RUN = "Zq7Wv2Lp9Xc4Rb8NsYdHj3Ke6Tm"
+
+#: A fabricated private key in its armor: four body lines of 64 characters and a short last one.
+PEM_KEY = "\n".join(
+    [
+        "-----BEGIN PRIVATE KEY-----",
+        *(("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" + _RUN + f"Fab{n}")[:64] for n in range(4)),
+        "Fabricated+Key/Ends==",
+        "-----END PRIVATE KEY-----",
+    ]
+)
 SHAPES = {
     "sk-or-": ("", "sk-or-v1-" + _RUN, ""),
     "sk-": ("", "sk-proj-" + _RUN, ""),
@@ -68,6 +78,7 @@ SHAPES = {
     "headers": ("x-api-key: ", _RUN, ""),
     "json_members": ('{"password": "', _RUN, '"}'),
     "heartbeat_url": ("https://uptime.betterstack.com/api/v1/heartbeat/", _RUN, ""),
+    "private_key_armor": ("", PEM_KEY, ""),
     "configured_values": ("the key is ", "Kq7vZt2Wm9LpXc4RbN8sYdHjQe5UaF3G", ""),
 }
 CONFIGURED = SHAPES["configured_values"][1]
@@ -157,7 +168,9 @@ def test_redacted_one_at_a_time_the_tail_is_written(configured, shape, cut):
     recognizable by nothing. The proof above is not vacuous for the shapes this shows."""
     reply, at, secret = _reply(shape)
     alone = scrub(reply[at + cut :])
-    if cut >= len(secret) // 2:  # a short tail: no shape knows it alone
+    if shape == "private_key_armor":  # its END line knows the body before it (issue #1039)
+        assert not any(line in alone for line in secret.splitlines()[1:-1] if len(line) >= 16)
+    elif cut >= len(secret) // 2:  # a short tail: no shape knows it alone
         assert alone.startswith(secret[cut:])
 
 

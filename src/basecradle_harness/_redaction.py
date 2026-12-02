@@ -302,6 +302,7 @@ _ESCAPE = r"(?:\\(?:\\\\)*)?"
 #: (``set PASSWORD= then restart`` loses ``then``), as it always was with no gap.
 _GAP_CHAR = r"[\s\x00-\x1f\x7f-\x9f]"
 _GAP = re.compile(_GAP_CHAR + "*")
+_ONE_GAP_CHAR = re.compile(_GAP_CHAR)
 _BEARER_SHAPE = _section("bearer")
 _SCHEME_LETTERS = _BEARER_SHAPE["scheme"]
 _SCHEME = f"(?i:{_SCHEME_LETTERS})"
@@ -501,6 +502,109 @@ _URL_SCHEME = re.compile(r"https?://")
 #: in those letters is never shortened into a kept word.
 _TRAILING_BEARER = re.compile(rf"(?<![A-Za-z0-9]){_SCHEME}\Z")
 
+# --- a private key in its armor (issue #1039) ------------------------------------------------------
+#
+# A private key is recognised by what it is, never by the name in front of it: an agent's model
+# printed a payment secret into its own transcript on this fleet, and it was a PEM private key, many
+# lines between a BEGIN line and an END line (basecradle#934). So the armor is a shape of its own
+# (`private_key_armor` in the file), taken whole wherever it stands. Three readings, each linear:
+#
+# - **Closed**: a BEGIN line and the first END line after it, whole, whatever stands between them
+#   (headers, a checksum, escaped line breaks, a line a log renderer flattened), when the END line
+#   ends within `_ARMOR_REACH` of the BEGIN line's first dash and no other BEGIN line comes first.
+#   The END line's label need not be the BEGIN line's: no reader of the file has backreferences.
+# - **Opens and never closes** (a reply cut off inside the key, a truncated paste): the BEGIN line
+#   and the body after it, each line a run of `_ARMOR_BODY_LINE` or more body characters after a
+#   separator (`_ARMOR_SEP`). The text after that body is kept as it was, so a lone BEGIN line quoted
+#   in prose costs that line and nothing else but a word of sixteen or more body characters right
+#   after it. A cut key's last line, if shorter than that, is kept.
+# - **Closes and never opened** (the resume of a reply whose saved fragment already lost its BEGIN
+#   line, issue #1020): the END line and the body before it, the line beside it of any length (a
+#   last line, an OpenPGP checksum) and each line before that of `_ARMOR_BODY_LINE` or more.
+#
+# A public key and a certificate are not secrets, and their armor is not matched.
+_ARMOR = _section("private_key_armor")
+_ARMOR_LABEL = _ARMOR["label"]
+_ARMOR_BEGIN = re.compile(f"-----BEGIN {_ARMOR_LABEL}-----")
+_ARMOR_END = re.compile(f"-----END {_ARMOR_LABEL}-----")
+_ARMOR_REACH = _ARMOR["maximum_length"]
+_ARMOR_BODY_CHAR = _ARMOR["body"]
+_ARMOR_BODY_LINE = _ARMOR["minimum_body_line"]
+#: What separates two lines of an armor's body: a gap character, or a line break written escaped
+#: (``\\n``, ``\\r``, at any depth), as a JSON capture file writes one.
+_ARMOR_SEP = rf"(?:{_GAP_CHAR}|\\+[nr])"
+_ARMOR_BODY_AFTER = re.compile(f"(?:{_ARMOR_SEP}+{_ARMOR_BODY_CHAR}{{{_ARMOR_BODY_LINE},}})*")
+_ARMOR_BODY_CHARS = re.compile(_ARMOR_BODY_CHAR)
+
+
+def _armor_spans(text: str) -> list[tuple[int, int]]:
+    """Every private key's armor in `text` (`_ARMOR_BEGIN`), in order, by the three readings above.
+    Added to the rules' redactions after they are merged (`_with_spans`)."""
+    if "-----" not in text:
+        return []
+    spans: list[tuple[int, int]] = []
+    begins = list(_ARMOR_BEGIN.finditer(text))
+    for k, begin in enumerate(begins):
+        reach = begin.start() + _ARMOR_REACH
+        if k + 1 < len(begins):
+            reach = min(reach, begins[k + 1].start())
+        if (end := _ARMOR_END.search(text, begin.end(), max(begin.end(), reach))) is not None:
+            spans.append((begin.start(), _escaped_breaks_after(text, end.end())))
+        else:
+            body = _ARMOR_BODY_AFTER.match(text, begin.end()).end()
+            spans.append((begin.start(), _escaped_breaks_after(text, body)))
+    for end in _ARMOR_END.finditer(text):
+        floor = max(0, end.start() - _ARMOR_REACH)
+        start = _armor_body_before(text, end.start(), floor)
+        spans.append((start, _escaped_breaks_after(text, end.end())))
+    spans.sort()
+    return spans
+
+
+#: The escaped line breaks an armor's span takes after it (``\\n``, as a JSON string ends a key
+#: with one), so a credential's marker written for it stands before the string's closing quote,
+#: where a second reading of the marker stops, and never reads on into the rest of the record.
+_ESCAPED_BREAKS = re.compile(r"(?:\\+[nr])*")
+
+
+def _escaped_breaks_after(text: str, at: int) -> int:
+    return _ESCAPED_BREAKS.match(text, at).end()
+
+
+def _armor_body_before(text: str, at: int, floor: int) -> int:
+    """Where the body before an END line at `at` starts: each line read backwards after its
+    separator, the one beside the END line of any length, each earlier one of `_ARMOR_BODY_LINE`
+    or more, read back no further than `floor`; `at` itself when no separator and body line stand
+    before it."""
+    start = at
+    least = 1
+    while True:
+        line_end = _armor_sep_before(text, start, floor)
+        if line_end == start:
+            return start
+        line_start = line_end
+        while line_start > floor and _ARMOR_BODY_CHARS.match(text, line_start - 1):
+            line_start -= 1
+        if line_end - line_start < least:
+            return start
+        start, least = line_start, _ARMOR_BODY_LINE
+
+
+def _armor_sep_before(text: str, at: int, floor: int) -> int:
+    """Where the run of armor separators (`_ARMOR_SEP`) that ends at `at` starts, read backwards
+    no further than `floor`."""
+    while at > floor:
+        if _ONE_GAP_CHAR.match(text, at - 1):
+            at -= 1
+        elif text[at - 1] in "nr" and at - 1 > floor and text[at - 2] == "\\":
+            at -= 2
+            while at > floor and text[at - 1] == "\\":
+                at -= 1
+        else:
+            break
+    return at
+
+
 # --- credential-named assignments (issue #918, basecradle#877) ---------------------------------
 #
 # The value of every assignment whose name names a credential is redacted, whatever the value looks
@@ -573,11 +677,15 @@ _NAME_END_REACH = max(len(word) for word in CREDENTIAL_WORDS) + len(CREDENTIAL_T
 # merged as `a8e8f5f`: `logfmt._shell_word_end` and `logfmt._value_end`; issue #934), so both
 # writers on a box leave the same bytes where a value stood; `tests/router_reading.py` carries the
 # router's functions verbatim and `tests/test_credential_assignment.py` holds the two readings
-# equal on fuzzed text. The one addition is `limit`, which only `bounded` passes: the reading goes
-# no further than it, and a value that reaches it is reported as ending there.
+# equal on fuzzed text. Two additions change nothing the reading returns: `limit`, which only
+# `bounded` passes (the reading goes no further than it, and a value that reaches it is reported as
+# ending there), and `opened`, through which `_quoted_spans` learns what a word left open at a
+# record break (issue #1039).
 
 
-def _shell_word_end(text: str, start: int, limit: int | None = None) -> tuple[int, bool]:
+def _shell_word_end(
+    text: str, start: int, limit: int | None = None, opened: list[str] | None = None
+) -> tuple[int, bool]:
     """Where the shell word from `start` ends: at a blank outside every quote, or the end.
 
     One word as the shell reads it, so a value is taken whole whatever surrounds it: a single- or
@@ -595,7 +703,8 @@ def _shell_word_end(text: str, start: int, limit: int | None = None) -> tuple[in
     value. **A name inside a quote is the quote's text** (issue #929): ``A_TOKEN='B_TOKEN=x' next=1``
     keeps ``next=1``, where reading ``B_TOKEN=`` as a name opened a quote at its value's ``'`` and
     took the rest of the line. Returns where the word ends, and whether it ends at a name's ``=``;
-    a word still open at `limit` is reported as ending there.
+    a word still open at `limit` is reported as ending there. With `opened`, a word that ends at a
+    record break leaves in it what was still open there, outermost first (`_quoted_spans`).
     """
     stack: list[str] = []  # what closes each open context: ' " ` ) } and $' for ANSI-C
     i = start
@@ -604,6 +713,8 @@ def _shell_word_end(text: str, start: int, limit: int | None = None) -> tuple[in
         c = text[i]
         top = stack[-1] if stack else ""
         if top and c in _BREAK_CHARS:
+            if opened is not None:
+                opened[:] = stack
             return i, False
         if top == "'":
             if c == "'":
@@ -760,6 +871,59 @@ def _token_after_a_scheme_word(text: str, floor: int, end: int, gaps: bool = Tru
     if (blanks := _SCHEME_BLANKS.match(text, end)) is None or not _reached(text, blanks.end()):
         return None
     return blanks.end()
+
+
+#: How many lines a credential's quoted value may take when it is read across record breaks
+#: (`_quoted_spans`, issue #1039): the most a quote still open at a record break can cost, when a
+#: closing quote stands within it. A key of 8192 bits takes about a hundred lines of PEM, and its
+#: armor is a shape of its own (`_armor_spans`), so the value's reach is not what catches the key.
+QUOTED_VALUE_LINES = 100
+
+#: A record break, a CR LF counted once: what `QUOTED_VALUE_LINES` counts.
+_RECORD_BREAK = re.compile("\r\n|[" + re.escape(_BREAK_CHARS) + "]")
+
+#: The rest of a quoted string, read across record breaks, to its closing quote: in single quotes,
+#: the next ``'``; in double quotes, the next ``"`` no backslash escapes.
+_QUOTE_REST = {"'": re.compile("[^']*'"), '"': re.compile(r'(?:[^"\\]|\\[\s\S])*"')}
+
+
+def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
+    """Every credential's quoted value that spans lines and closes within `QUOTED_VALUE_LINES`
+    (issue #1039), in order: from where its value starts (`values`, each credential name's) to the
+    end of the word its closing quote is part of.
+
+    The router's reading ends a quote still open at a record break, because such a quote "is prose
+    far more often than a value that spans lines" (`_shell_word_end`). After a credential's name the
+    value is known to be a credential, so this reading goes on to the closing quote: a private key
+    written as ``PRIVATE_KEY="-----BEGIN …"`` over many lines goes whole. **Only when a quote is
+    open at the break, and only when it closes**: the value's first word must end at a record break
+    with one ``'`` or ``"`` and nothing else still open there, and that quote must close within the
+    cap. Otherwise nothing is added, and the value is the reading's as it always was, so an
+    apostrophe in prose after ``PASSWORD='`` never costs the lines after it.
+
+    These spans are added to the rules' redactions in a second pass (`_with_spans`), never fed into
+    the reading itself, so every value is still read, and every name found, exactly as before. A
+    name that stands inside the first word of a value already read is that word's text, and is not
+    read again, so the text is read once (``A_TOKEN= (`` many times over would otherwise read every
+    open parenthesis to the text's end); each quote's close is looked for within its cap."""
+    spans: list[tuple[int, int]] = []
+    scanned = 0  # how far a value's first word has been read: one inside it is that word's text
+    for start in sorted(values):
+        at = _GAP.match(text, start).end()
+        if at >= len(text) or start < scanned or _a_whole_marker(text, at):
+            continue
+        opened: list[str] = []
+        word_end = scanned = _shell_word_end(text, at, opened=opened)[0]
+        if len(opened) != 1 or (rest := _QUOTE_REST.get(opened[0])) is None:
+            continue
+        region = len(text)
+        for count, found in enumerate(_RECORD_BREAK.finditer(text, word_end), start=1):
+            if count == QUOTED_VALUE_LINES:
+                region = found.start()
+                break
+        if (close := rest.match(text, word_end, region)) is not None:
+            spans.append((start, _shell_word_end(text, close.end())[0]))
+    return spans
 
 
 def _run_end(text: str, at: int, stop: int) -> int:
@@ -1067,9 +1231,10 @@ def scrub_counted(text: str) -> tuple[str, int]:
     rule's already in order, are merged in one pass.
     """
     values, spans = _spans(text)
+    redactions = _with_spans(text, values, _redactions(text, values, spans), _added(text, values))
     out: list[str] = []
     pos = count = 0
-    for start, end, marker in _redactions(text, values, spans):
+    for start, end, marker in redactions:
         out += [text[pos:start], marker]
         count += text[start:end] != marker  # a marker already there is no new redaction
         pos = end
@@ -1120,6 +1285,7 @@ def scrub_parts_counted(parts: Sequence[str]) -> tuple[list[str], list[int]]:
     """
     whole = "".join(parts)
     values, spans = _spans(whole)
+    added = _added(whole, values)
     if len(parts) > 1:
         streams = [spans]
         offset = 0
@@ -1127,9 +1293,12 @@ def scrub_parts_counted(parts: Sequence[str]) -> tuple[list[str], list[int]]:
             own_values, own = _spans(part)
             values |= {offset + start for start in own_values}
             streams.append(_shifted(own, offset))
+            added.extend(_shifted(_added(part, own_values), offset))
             offset += len(part)
         spans = heapq.merge(*streams)
-    redactions: Iterable[tuple[int, int, str]] = _redactions(whole, values, spans)
+    redactions: Iterable[tuple[int, int, str]] = _with_spans(
+        whole, values, _redactions(whole, values, spans), added
+    )
     if len(parts) > 1:
         redactions = _with_runs(list(redactions), _through_the_cut(parts, whole))
     starts = [0]
@@ -1222,6 +1391,43 @@ def _with_runs(
         else:
             merged.append((start, end, marker))
     return merged
+
+
+def _added(text: str, values: set[int]) -> list[tuple[int, int]]:
+    """The spans the second pass adds to the rules' redactions of `text` (`_with_spans`)."""
+    return [*_armor_spans(text), *_quoted_spans(text, values)]
+
+
+def _a_whole_marker(text: str, at: int) -> bool:
+    """Whether a value opens at `at` with `REDACTED_VALUE` where a reading stops after it: the whole
+    value, as `_value_end` reads it, so a marker the scrub wrote reads back as itself."""
+    after = at + len(REDACTED_VALUE)
+    return text.startswith(REDACTED_VALUE, at) and (
+        after == len(text) or text[after] in _MARKER_ENDS
+    )
+
+
+def _with_spans(
+    text: str,
+    values: set[int],
+    redactions: Iterable[tuple[int, int, str]],
+    spans: Iterable[tuple[int, int]],
+) -> list[tuple[int, int, str]]:
+    """The rules' `redactions` with `spans` added in a second pass (issue #1039): a private key's
+    armor (`_armor_spans`) and a credential's quoted value read across lines (`_quoted_spans`).
+
+    Added after the rules' merge, never fed into it, because `_past_marker` is not monotone in a
+    span's end (`_with_runs`): an armor can start before a credential's name whose value it holds,
+    and merged with the rules it would write that value as ``[redacted]`` and lose what a second
+    reading of its marker took, a token after it included. So the redactions the rules made are
+    merged again with these spans, by `_redactions` itself: every one of them is held whole, a span
+    that starts where a credential's value starts is written as `REDACTED_VALUE` and takes what a
+    second reading of it would take, and nothing the rules redacted is ever kept."""
+    added = sorted(spans)
+    if not added:
+        return list(redactions)  # the rules' redactions, exactly
+    made = ((start, end) for start, end, _ in redactions)
+    return list(_redactions(text, values, heapq.merge(made, added)))
 
 
 def _shifted(spans: Iterable[tuple[int, int]], offset: int) -> Iterator[tuple[int, int]]:
@@ -1334,7 +1540,6 @@ def _literal_spans(rule: re.Pattern[str], text: str, values: set[int]) -> Iterat
         pos = end
 
 
-_ONE_GAP_CHAR = re.compile(_GAP_CHAR)
 _GAP_AFTER = re.compile(_GAP_CHAR + r"+\Z")
 
 
