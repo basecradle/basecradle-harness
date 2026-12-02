@@ -147,10 +147,52 @@ def test_an_armor_never_reaches_past_the_next_begin_line():
     assert scrub(text) == f"{REDACTED}\nthe rest was lost.\nAnd the other one:\n{REDACTED}\nDone."
 
 
-def test_an_armor_that_closes_and_never_opened_loses_its_body():
-    # The resume of a reply whose saved fragment already lost its BEGIN line (issue #1020).
-    text = "\n".join([*LINES[2:], LAST, "-----END PRIVATE KEY-----", "That is the key."])
-    assert scrub(text) == f"{REDACTED}\nThat is the key."
+@pytest.mark.parametrize("sep", ["\n", "\r\n", "\\n", "\\r\\n", "\\\\n"], ids=repr)
+def test_an_armor_that_closes_and_never_opened_loses_its_body(sep):
+    # The resume of a reply whose saved fragment already lost its BEGIN line (issue #1020), its
+    # line breaks raw, or escaped as a JSON string (once or twice) writes them.
+    text = sep.join([*LINES[2:], LAST, "-----END PRIVATE KEY-----", "That is the key."])
+    kept = "" if "\\" in sep else sep  # an escaped break after the armor goes with it
+    assert scrub(text) == f"{REDACTED}{kept}That is the key."
+
+
+@pytest.mark.parametrize("sep", ["\n", "\\n"], ids=repr)
+def test_an_armor_that_opens_and_never_closes_loses_its_body_whatever_breaks_its_lines(sep):
+    text = sep.join(["-----BEGIN PRIVATE KEY-----", *LINES[:3], "and then the reply stopped."])
+    kept = "" if "\\" in sep else sep  # an escaped break after the armor goes with it
+    assert scrub(text) == f"{REDACTED}{kept}and then the reply stopped."
+
+
+def test_a_key_resumed_inside_a_json_string_goes_whole_and_the_record_parses():
+    record = json.dumps({"pem": KEY + "\n", "next": 1})
+    for cut in range(len('{"pem": "') + 1, len(record) - len('", "next": 1}'), 23):
+        written = "".join(scrub_parts([record[:cut], record[cut:]]))
+        _no_body(written)
+    assert json.loads(scrub(record)) == {"pem": REDACTED, "next": 1}
+    tail = json.dumps({"pem": "\n".join([*LINES[1:], LAST, "-----END PRIVATE KEY-----", ""])})
+    assert json.loads(scrub(tail)) == {"pem": REDACTED}
+
+
+def _pgp(body_chars: int, header: str = "Comment: John Doe <john@example.com>") -> tuple[str, str]:
+    run = "".join(LINES) * (body_chars // len("".join(LINES)) + 1)
+    body = "\n".join(run[i : min(i + 64, body_chars)] for i in range(0, body_chars, 64))
+    lines = ["-----BEGIN PGP PRIVATE KEY BLOCK-----", header, "", body, "=Ab3d"]
+    return "\n".join([*lines, "-----END PGP PRIVATE KEY BLOCK-----"]), body
+
+
+@pytest.mark.parametrize("body_chars", [3_000, 15_000, 30_000, 29_962, 60_000])
+@pytest.mark.parametrize(
+    "header", ["Comment: John Doe <john@example.com>", "Proc-Type: 4,ENCRYPTED"]
+)
+def test_an_armor_longer_than_the_bound_with_a_header_still_goes_whole(body_chars, header):
+    # Past `maximum_length` the closed reading does not hold, so the other two read it: the BEGIN
+    # line takes its headers and the body after them; the END line takes the checksum, the short
+    # last line before it, and the body back to the bound.
+    key, body = _pgp(body_chars, header)
+    written = scrub(f"key:\n{key}\nend")
+    for line in body.split("\n"):
+        assert line not in written
+    assert written.startswith("key:\n[redacted]") and written.endswith("\nend")
 
 
 def test_a_lone_end_line_goes_with_the_word_before_it():
@@ -181,6 +223,21 @@ def test_prose_after_a_quote_that_never_closes_is_kept_byte_for_byte():
     assert scrub(text) == f"PASSWORD={REDACTED_VALUE}\nThe rest of the reply.\nAnd more of it."
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # An apostrophe inside a word of later prose is not the value's close.
+        "I exported PASSWORD='temp123\n" + "a note\n" * 90 + "That's all.\nTail kept?",
+        "Set GH_TOKEN=don't know yet\nI'll ask @john.",
+        'API_KEY="abc was wrong.\nLater @john said "fine".\nkeep this',
+    ],
+)
+def test_a_quote_that_closes_inside_a_word_of_prose_closes_nothing(text):
+    head, _, rest = text.partition("\n")
+    name = head[: head.index("=") + 1].split()[-1]
+    assert scrub(text) == f"{head[: head.index(name)]}{name}{REDACTED_VALUE}\n{rest}"
+
+
 def test_a_quote_closed_before_the_break_is_not_read_on():
     # The quote closed on its own line, so the apostrophe on the next is prose, not its close.
     text = "PASSWORD='abc'\nI think it's fine\nmore"
@@ -190,8 +247,8 @@ def test_a_quote_closed_before_the_break_is_not_read_on():
 def test_only_a_lone_quote_open_at_the_break_is_read_on():
     # A quote inside an opener (a parenthesis, `$(`) is a word's text, not a value's quote, and
     # an apostrophe in the prose after it must not close it.
-    text = "A_TOKEN=(can't say\nThe rest, isn't it.\nok"
-    assert scrub(text) == f"A_TOKEN={REDACTED_VALUE}\nThe rest, isn't it.\nok"
+    text = "A_TOKEN=(can't say\nThe users' accounts.\nok"
+    assert scrub(text) == f"A_TOKEN={REDACTED_VALUE}\nThe users' accounts.\nok"
 
 
 def test_a_marker_the_scrub_wrote_reads_back_as_itself():
