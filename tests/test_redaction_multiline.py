@@ -136,6 +136,13 @@ def test_a_header_line_with_no_body_after_it_is_kept(text):
     assert scrub(text) == f"{head}{REDACTED}{rest}"
 
 
+def test_more_than_eight_headers_end_the_reading_at_the_begin_line():
+    # The stated residual of a linear reading: a cut armor with nine headers keeps its body.
+    headers = "\n".join(f"Comment: line {n}" for n in range(9))
+    text = "\n".join(["-----BEGIN PGP PRIVATE KEY BLOCK-----", headers, "", *LINES])
+    assert scrub(text) == text.replace("-----BEGIN PGP PRIVATE KEY BLOCK-----", REDACTED)
+
+
 def test_a_header_value_holding_a_backslash_is_still_read():
     # A Windows path in a long armor's header must not end the reading before the body.
     key, body = _pgp(27_000, "Comment: C:\\keys\\me.asc")
@@ -191,7 +198,7 @@ def test_an_armor_that_closes_and_never_opened_loses_its_body(sep):
     assert scrub(text) == f"{REDACTED}{kept}That is the key."
 
 
-@pytest.mark.parametrize("sep", ["\n", "\\n"], ids=repr)
+@pytest.mark.parametrize("sep", ["\n", "\r\n", "\\n", "\\r\\n"], ids=repr)
 def test_an_armor_that_opens_and_never_closes_loses_its_body_whatever_breaks_its_lines(sep):
     text = sep.join(["-----BEGIN PRIVATE KEY-----", *LINES[:3], "and then the reply stopped."])
     kept = "" if "\\" in sep else sep  # an escaped break after the armor goes with it
@@ -219,15 +226,22 @@ def _pgp(body_chars: int, header: str = "Comment: John Doe <john@example.com>") 
 @pytest.mark.parametrize(
     "header", ["Comment: John Doe <john@example.com>", "Proc-Type: 4,ENCRYPTED"]
 )
-def test_an_armor_longer_than_the_bound_with_a_header_still_goes_whole(body_chars, header):
+@pytest.mark.parametrize("form", ["lf", "crlf", "json-crlf"])
+def test_an_armor_longer_than_the_bound_with_a_header_still_goes_whole(body_chars, header, form):
     # Past `maximum_length` the closed reading does not hold, so the other two read it: the BEGIN
     # line takes its headers and the body after them; the END line takes the checksum, the short
-    # last line before it, and the body back to the bound.
+    # last line before it, and the body back to the bound. A CR LF, raw or escaped, is one break.
     key, body = _pgp(body_chars, header)
-    written = scrub(f"key:\n{key}\nend")
+    text = f"key:\n{key}\nend"
+    if form != "lf":
+        text = text.replace("\n", "\r\n")
+    if form == "json-crlf":
+        text = json.dumps({"k": text})
+    written = scrub(text)
     for line in body.split("\n"):
         assert line not in written
-    assert written.startswith("key:\n[redacted]") and written.endswith("\nend")
+    if form == "lf":
+        assert written.startswith("key:\n[redacted]") and written.endswith("\nend")
 
 
 def test_a_lone_end_line_goes_with_the_word_before_it():

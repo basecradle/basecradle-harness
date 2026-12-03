@@ -517,9 +517,9 @@ _TRAILING_BEARER = re.compile(rf"(?<![A-Za-z0-9]){_SCHEME}\Z")
 #   long for the closed reading): the BEGIN line, its header lines (`_ARMOR_HEADERS`: ``Comment:``,
 #   ``Proc-Type:``, when a body line follows them), and the body after them, each line a run of
 #   `_ARMOR_BODY_LINE` or more body characters after a separator (`_ARMOR_SEP`). The text after that
-#   body is kept as it was, so a lone BEGIN line quoted in prose costs that line, a word of sixteen
-#   or more body characters right after it, and up to `_ARMOR_HEADER_LINES` lines opening with a
-#   header's name before such a word. A cut key's last line, if shorter than that, is kept.
+#   body is kept as it was, so a lone BEGIN line quoted in prose costs that line, each word of
+#   sixteen or more body characters that follows it with only blanks or line breaks between, and up
+#   to `_ARMOR_HEADER_LINES` lines opening with a header's name before such a word. A cut key's last line, if shorter than that, is kept.
 # - **Closes and never opened** (the resume of a reply whose saved fragment already lost its BEGIN
 #   line, issue #1020): the END line and the body before it, the line beside it of any length (a
 #   last line, an OpenPGP checksum, and when it is a checksum the line before it too) and each
@@ -542,12 +542,13 @@ _ARMOR_BODY_AFTER = re.compile(f"(?:{_ARMOR_SEP}+{_ARMOR_BODY_CHAR}{{{_ARMOR_BOD
 _ARMOR_BODY_CHARS = re.compile(_ARMOR_BODY_CHAR)
 #: An armor's header lines right after its BEGIN line (RFC 1421's ``Proc-Type:``, RFC 4880's
 #: ``Comment:``), at most `_ARMOR_HEADER_LINES` of them: each after exactly one line break, raw or
-#: escaped, so prose after a lone BEGIN line on the same line, or after a blank line, is never one.
+#: escaped (a CR LF counts once), so prose after a lone BEGIN line on the same line, or after a
+#: blank line, is never one.
 #: Its value ends at a line break, raw or escaped; a backslash before anything else is its text.
 #: They are taken only when a body line follows them (`_armor_spans`).
 _ARMOR_HEADER_LINES = 8
 _ARMOR_HEADERS = re.compile(
-    rf"(?:(?:\r\n|[\r\n]|\\+[nr]){_ARMOR['header']}:[ \t](?:[^\r\n\\]|\\+[^\\nr\r\n])*)"
+    rf"(?:(?:\r\n|[\r\n]|\\+r\\+n|\\+[nr]){_ARMOR['header']}:[ \t](?:[^\r\n\\]|\\+[^\\nr\r\n])*)"
     rf"{{0,{_ARMOR_HEADER_LINES}}}"
 )
 #: An OpenPGP armor checksum (RFC 4880 6.2): ``=`` and four base64 characters, a line of its own.
