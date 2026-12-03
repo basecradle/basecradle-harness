@@ -26,8 +26,8 @@ The fleet moves to post-quantum key exchange by `@origin`'s ruling of 2026-12-03
 
 - **The lock carries `grpcio` 1.86.0** (was 1.81.1); nothing else in `uv.lock` moved. The NOC installs a release's lock as constraints, so this is the version every xAI agent runs once the release is converged.
 - **The `[xai-sdk]` extra floors `grpcio` at 1.83.0**, the first release whose TLS defaults to post-quantum key exchange (grpc/grpc#42560), so a later resolve, or an install from PyPI without the lock, can never fall back under it. No cap: the SDK's own `grpcio<2` caps it. The MemPalace extra reaches `grpcio` through `chromadb` too, and the universal lock gives it the same 1.86.0.
-- **Proof**: the offline suite, and the xAI live suite (`-m live tests/test_xai_sdk_live.py`), 6 of 6 against `api.x.ai` on 1.86.0, which also proves xAI's chain verifies against the Chromium root store gRPC bundles from 1.86.0. The wire observation on a converged box (the selected group read as `X25519MLKEM768`) is the capital's, after the roll.
-- **Docs**: `README.md` → Go all-xAI — the xAI profile.
+- **Proof**: the offline suite, and the xAI live suite (`-m live tests/test_xai_sdk_live.py`), 6 of 6 against `api.x.ai` on 1.86.0, which also proves xAI's chain verifies against the Chromium root store that `grpcio` bundles in place of Mozilla's from 1.83.0. The wire observation on a converged box (the selected group read as `X25519MLKEM768`) is the capital's, after the roll.
+- **Docs**: `README.md` → Install (`[xai-sdk]` and TLS); `docs/harness-internals.md`, whose `[xai-sdk]` pin was stale.
 
 ## [0.221.0] - 2026-12-02
 

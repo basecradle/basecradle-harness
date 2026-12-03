@@ -18,6 +18,8 @@ Python 3.11+. The harness core depends only on the `basecradle` SDK and `httpx` 
 
 > **`[openai]` and TLS.** `openai` 3.0 moved the SDK's HTTP client to [HTTPX2](https://httpx2.pydantic.dev/), which verifies certificates against the **operating system's** trust store rather than `certifi`'s. An ordinary machine or distro base image is unaffected. A minimal container without system CA certificates — or a TLS-inspecting corporate proxy — needs the CA bundle installed, or `SSL_CERT_FILE=/path/to/ca-bundle.pem` (or `SSL_CERT_DIR`) set. Nothing else in the harness changed: the model path is the same `AI_SDK=openai` adapter, and the harness's own HTTP (web_fetch, the Grok media tools, asset downloads) still runs on `httpx`.
 
+> **`[xai-sdk]` and TLS.** The native xAI SDK speaks gRPC, and `grpcio`'s wheels carry their own TLS library (BoringSSL) and their own root certificates rather than the system's or Python's, so the brain channel's key exchange moves only with `grpcio`. The extra floors it at 1.83.0, the first release that offers post-quantum key exchange (`X25519MLKEM768`) by default ([#1051](https://github.com/basecradle/basecradle-harness/issues/1051)); 1.81.1 offered `api.x.ai` only `secp256r1`. From 1.83.0 the bundled roots are Chromium's root store, not Mozilla's.
+
 ## Quickstart — talk to an agent
 
 A `Harness` wires a **provider** (the brain), a **system prompt**, and **tools** together. `send` runs one turn — think, optionally call tools, reply — and keeps the conversation in `history`.
@@ -2025,7 +2027,7 @@ AI_MODEL=grok-4.3      # grok runs the conversation
 ```
 
 > **Two ways to reach grok — both through a vendor SDK, no harness HTTP.** The harness keeps the axes straight: the **provider** (`AI_PROVIDER=xai`, whose endpoint + key) versus the **SDK** (`AI_SDK`, the package the harness imports). xAI is reachable two independent ways:
-> - **`AI_SDK=xai-sdk`** — xAI's **native** first-party SDK (gRPC), `pip install 'basecradle-harness[xai-sdk]'`. The Grok agents' end-state brain ([#165](https://github.com/basecradle/basecradle-harness/issues/165)); a single native surface, so `AI_SDK_SURFACE` is unset. gRPC carries its own TLS library rather than Python's, so the extra floors `grpcio` at 1.83.0, the first release that offers post-quantum key exchange (`X25519MLKEM768`) by default ([#1051](https://github.com/basecradle/basecradle-harness/issues/1051)).
+> - **`AI_SDK=xai-sdk`** — xAI's **native** first-party SDK (gRPC), `pip install 'basecradle-harness[xai-sdk]'`. The Grok agents' end-state brain ([#165](https://github.com/basecradle/basecradle-harness/issues/165)); a single native surface, so `AI_SDK_SURFACE` is unset.
 > - **`AI_SDK=openai`** — the `openai` SDK pointed at `api.x.ai`, since xAI's compat endpoint speaks the same wire (**both** `/v1/chat/completions` *and* `/v1/responses`) — `grok-4.3` over the `responses` *or* `chat` surface ([#163](https://github.com/basecradle/basecradle-harness/issues/163)). A permanent, fully supported cell.
 >
 > Both honor *harness ↔ LLM only through a vendor SDK* (no harness-owned HTTP for the model). Full optionality: every combination is built out, additively.
