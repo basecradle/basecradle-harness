@@ -422,7 +422,7 @@ def _model_facing_strings():
     other surface — the brief, the nudges, the guidance the engine feeds back — where the word
     would be a lie the model then reasons from.
     """
-    from basecradle_harness import _arguments, _brain_check, _memory, _mempalace, _session
+    from basecradle_harness import _arguments, _brain_check, _memory, _mempalace, _repeats, _session
     from basecradle_harness._brief import (
         render_brain,
         render_budget,
@@ -502,6 +502,8 @@ def _model_facing_strings():
         # Issue #779: what a call whose arguments cannot bind to the tool gets back, both seams.
         "argument refusal": _arguments.refusal("tasks", _ARGUMENT_FAULT),
         "argument refusal (re-issue)": _arguments.refusal("tasks", _ARGUMENT_FAULT, reissue=True),
+        # Issue #1038: what a call refused the same way too often in a row gets instead of running.
+        "repeated refusal": _repeats.notice("tasks", _repeats.LIMIT),
         # A resume replays the transcript up to the interruption, so the model reads this one as
         # its own account of what happened to it (issue #490) — which puts it squarely on this
         # surface, whatever its `system` role suggests.

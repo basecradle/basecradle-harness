@@ -82,6 +82,8 @@ from basecradle_harness._observability import (
     truncated,
 )
 from basecradle_harness._provider import Provider
+from basecradle_harness._repeats import REASON as REPEATED_REFUSAL
+from basecradle_harness._repeats import Repeats
 from basecradle_harness._retry import Retry, _default_backoff, connection_reason, log_brain_failure
 from basecradle_harness._server_tools import bound as bound_server_tools
 from basecradle_harness._server_tools import with_records
@@ -488,6 +490,7 @@ class Engine:
         self.reserve_used = False  # this run's verdict, until the budget says otherwise
         self.output_truncated = False  # ditto, until a vendor says it stopped for want of room
         shown: list[Message] = []  # image turns injected this run, evicted before returning
+        repeats = Repeats()  # this turn's streak of one refused call, repeated (issue #1038)
         # The eviction must happen however the loop ends — including the reserve/error
         # path — or a viewed image's base64 lingers in the (mutated-in-place) transcript
         # and is re-sent on every later turn, the cost this exists to avoid.
@@ -525,7 +528,7 @@ class Engine:
                     pictures: list[ImageContent] = []
                     clips: list[VideoContent] = []
                     for call in reply.tool_calls:
-                        result = self._run_tool(call.name, call.arguments)
+                        result = self._run_tool(call.name, call.arguments, repeats=repeats)
                         text, images, videos = _split_result(result)
                         messages.append(Message.tool(tool_call_id=call.id, content=text))
                         _progress(on_progress)
@@ -1117,8 +1120,41 @@ class Engine:
         text, _, _ = _split_result(self._run_tool(name, arguments, reissue=True))
         return text
 
-    def _run_tool(self, name: str, arguments: dict, *, reissue: bool = False) -> str | ToolResult:
+    def _run_tool(
+        self,
+        name: str,
+        arguments: dict,
+        *,
+        reissue: bool = False,
+        repeats: Repeats | None = None,
+    ) -> str | ToolResult:
+        """Run one tool call — unless the turn has already seen it refused too often in a row.
+
+        `repeats` is the turn's streak (issue #1038, `_repeats`): a call identical to one refused the
+        same way `_repeats.LIMIT` times in a row is not run, and the model is told so in words that
+        are not the error it has stopped hearing. ``None`` (the recovery's re-issue, and a caller
+        outside the loop) runs every call, as before.
+        """
+        if repeats is not None and (notice := repeats.refusal(name, arguments)) is not None:
+            self._log_tool(
+                name,
+                self._clock(),
+                reason=REPEATED_REFUSAL,
+                error="the same call was refused the same way in a row too often; not run",
+            )
+            return notice
+        result, reason = self._dispatch(name, arguments, reissue=reissue)
+        if repeats is not None:
+            repeats.record(name, arguments, reason, _split_result(result)[0])
+        return result
+
+    def _dispatch(
+        self, name: str, arguments: dict, *, reissue: bool = False
+    ) -> tuple[str | ToolResult, str | None]:
         """Run one tool call, turning any failure into a result the model can read.
+
+        Returns the result and the ``reason=`` its `tool` line carried (``None`` for a call that did
+        its work), which is how the turn's streak of refusals is kept.
 
         Errors are fed back as the tool's output rather than raised: a model that
         called a missing tool or passed bad arguments can see what went wrong and
@@ -1139,18 +1175,19 @@ class Engine:
             # configured built-in gets targeted guidance back to its working (automatic) path;
             # a genuinely unknown name still gets the generic error below.
             if name in self.server_builtins:
-                self._log_tool(
+                return _server_builtin_guidance(name), self._log_tool(
                     name,
                     started,
                     reason="server_side",
                     error=f"{name!r} is server-side, not a function",
                 )
-                return _server_builtin_guidance(name)
             if name in self.withheld_tools:
-                self._log_tool(name, started, reason="withheld", error=f"{name!r} is withheld")
-                return f"Error: {self.withheld_tools[name]}"
-            self._log_tool(name, started, reason="unknown_tool", error=f"no tool named {name!r}")
-            return f"Error: no tool named {name!r}."
+                return f"Error: {self.withheld_tools[name]}", self._log_tool(
+                    name, started, reason="withheld", error=f"{name!r} is withheld"
+                )
+            return f"Error: no tool named {name!r}.", self._log_tool(
+                name, started, reason="unknown_tool", error=f"no tool named {name!r}"
+            )
         executor = getattr(tool, "executor", HARNESS_EXECUTOR)
         # The harness's own elision marker, copied out of the model's context into a call it is
         # making (issue #576): run it, and a fragment goes out saying "the full value was sent".
@@ -1158,30 +1195,28 @@ class Engine:
         # arrive here — told apart only in what the model is told happened (`refusal`).
         marker = archive_marker(arguments)
         if marker is not None:
-            self._log_tool(
+            return refusal(marker, reissue=reissue), self._log_tool(
                 name,
                 started,
                 executor=executor,
                 reason="elision_marker",
                 error="arguments carry a harness elision marker",
             )
-            return refusal(marker, reissue=reissue)
         # A call that cannot bind to `run()` — an unknown, missing or misspelled argument (issue
         # #779) — is refused in words that name what the tool takes, rather than let Python's own
         # `TypeError`, which names none of it, become the result the model has to correct from.
         fault = _arguments.problem(tool, arguments)
         if fault is not None:
-            self._log_tool(
+            return _arguments.refusal(name, fault, reissue=reissue), self._log_tool(
                 name, started, executor=executor, reason="invalid_arguments", error=fault
             )
-            return _arguments.refusal(name, fault, reissue=reissue)
         # The meter a tool that buys vendor work records it on (`_observability.metered`), so the
         # run's one `tool` line carries the vendor, model and fee (issue #758).
         with tool_meter() as meter:
             try:
                 result = tool.run(**arguments)
             except Exception as exc:  # noqa: BLE001 - any tool failure becomes model-readable
-                self._log_tool(
+                return f"Error running {name!r}: {exc}", self._log_tool(
                     name,
                     started,
                     executor=executor,
@@ -1189,9 +1224,7 @@ class Engine:
                     reason="exception",
                     error=str(exc),
                 )
-                return f"Error running {name!r}: {exc}"
-        self._log_tool(name, started, executor=executor, meter=meter)
-        return result
+        return result, self._log_tool(name, started, executor=executor, meter=meter)
 
     def _log_tool(
         self,
@@ -1202,8 +1235,11 @@ class Engine:
         meter: ToolMeter | None = None,
         reason: str | None = None,
         error: str | None = None,
-    ) -> None:
+    ) -> str | None:
         """The run's one `tool` line — plus a WARNING carrying the error text when it failed.
+
+        Returns the line's ``reason=`` (``None`` when it said ``outcome=ok``): the one verdict on the
+        run, whether the engine refused it, the tool raised, or the tool's meter recorded a failure.
 
         The INFO line is the ledger entry (name, executor, duration, outcome — and the vendor work
         the tool's meter recorded) that says a tool ran at all; the WARNING is what a log filter set
@@ -1236,6 +1272,7 @@ class Engine:
             cut_at=meter.cut_at if meter is not None else None,
             **work,
         )
+        return reason
 
 
 def _unique_call_ids(reply: Message) -> Message:

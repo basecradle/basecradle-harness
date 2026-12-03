@@ -335,7 +335,7 @@ def test_a_failed_memory_search_is_not_a_clean_no_matches(caplog, tmp_path, fake
 
 
 #: The engine's own refusals: it writes their `tool` line itself, with their slug.
-_WRITES_ITS_OWN_LINE = {"_engine.py", "_arguments.py", "_elision.py"}
+_WRITES_ITS_OWN_LINE = {"_engine.py", "_arguments.py", "_elision.py", "_repeats.py"}
 _FAILURE_WORDS = ("Error", "Couldn't", "Cannot", "Refused")
 
 

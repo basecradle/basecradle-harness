@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.222.0] - 2026-12-02
+
+### Added: a refused tool call, repeated, stops being run (issue #1038)
+
+On 2026-11-28 an agent's model called `tasks` with `action=create` and no `instructions` 43 times in one turn, was refused 43 times with the same words, and burned the turn to its step cap (`steps=48/48`) on a context of more than 300,000 tokens, leaving the job it woke for undone. The step cap bounds a turn's total work; nothing bounded the same refused call, repeated, and a model stuck in that shape does not hear the error it is handed again.
+
+- **After three identical refusals in a row, the identical call is not run** (`_repeats.LIMIT`). Identical means the same tool, the same arguments (a digest of their canonical JSON, so key order does not matter), the same `reason` and the same result text. The model is told, instead of the error it has stopped hearing, that this exact call was refused three times in a row, will not be run again in this turn, and what to do instead: change the arguments, take another approach, or say what went wrong with the `messages` tool and go on. The turn goes on to its next step.
+- **A call that differs is always run.** Any other call, run or refused, ends the streak, and so does the same call succeeding, so a model correcting itself is never stopped and a call another call may have changed the answer to is judged fresh. A failure whose words change (a vendor error carrying a request id) never forms a streak. Stated cost of that strictness: a model alternating a broken call with a working one is not caught, and the step cap still bounds it.
+- **Per turn.** The streak lives for one `Engine.run`, the unit the step cap bounds; the recovery's re-issue of a dead wake's creates (`Engine.run_tool`) never reads or writes one.
+- **Telemetry**: each call refused this way writes the ordinary `tool` line, `executor=harness outcome=error reason=repeated_refusal`, with its WARNING companion. `repeated_refusal` joins the `tool` head's reason vocabulary in `docs/telemetry.md`, so the fleet counts both that the guard fired and how long a model kept at it.
+- **Docs**: `README.md` → The step budget, live counter, and reserve summary.
 ## [0.221.0] - 2026-12-02
 
 ### Fixed: a secret that spans lines is redacted whole (issue #1039)
