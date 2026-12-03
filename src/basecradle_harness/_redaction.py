@@ -641,7 +641,7 @@ def _armor_line_before(text: str, line_end: int, floor: int) -> tuple[int, int]:
                 at -= 1
         starts.append(at)
     for length in range(len(starts), 0, -1):
-        if not _inside_an_escape(text, starts[length - 1], floor):
+        if not _inside_an_escape(text, starts[length - 1]):
             return starts[length - 1], length
     return line_end, 0
 
@@ -650,22 +650,20 @@ def _armor_line_before(text: str, line_end: int, floor: int) -> tuple[int, int]:
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
-def _inside_an_escape(text: str, at: int, floor: int) -> bool:
-    """Whether `at` stands inside a JSON escape, reading no further back than `floor`: the text
-    before it ends with a backslash, or with a backslash, a ``u`` and at most three hexadecimal
-    digits. A backslash before the backslash (``\\\\u00e9``) changes nothing, as at every depth
-    of escaping the armor reads."""
-    if at > floor and text[at - 1] == "\\":
+def _inside_an_escape(text: str, at: int) -> bool:
+    """Whether `at` stands inside a JSON escape: the text before it ends with a backslash, or with
+    a backslash, a ``u`` and at most three hexadecimal digits. A backslash before the backslash
+    (``\\\\u00e9``) changes nothing, as at every depth of escaping the armor reads.
+
+    It reads past the reading's reach (at most five characters before `at`), because it only
+    ever refuses a start and never takes anything: a body read back to its full reach can stop
+    right after a backslash, and judging the reach as the text's start split the escape there."""
+    if at > 0 and text[at - 1] == "\\":
         return True
     digits = at
-    while digits > floor and at - digits < 4 and text[digits - 1] in _HEX_DIGITS:
+    while digits > 0 and at - digits < 4 and text[digits - 1] in _HEX_DIGITS:
         digits -= 1
-    return (
-        at - digits < 4
-        and digits - 2 >= floor
-        and text[digits - 1] == "u"
-        and text[digits - 2] == "\\"
-    )
+    return at - digits < 4 and digits >= 2 and text[digits - 1] == "u" and text[digits - 2] == "\\"
 
 
 def _armor_sep_before(text: str, at: int, floor: int) -> int:

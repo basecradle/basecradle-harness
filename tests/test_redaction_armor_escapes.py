@@ -105,6 +105,20 @@ def test_a_cut_or_deep_unicode_escape_is_kept_whole(escape, kept):
     assert scrub(text) == kept + REDACTED
 
 
+@pytest.mark.parametrize("before", ["x\t", "\u00e9", "x/"], ids=repr)
+@pytest.mark.parametrize("dump", [json.dumps, php], ids=["json", "php"])
+def test_a_body_read_back_to_its_full_reach_never_splits_an_escape_there(before, dump):
+    # The reading back reaches `maximum_length` characters before the END line. Where an escape
+    # straddles that point, the line still never starts inside it.
+    from basecradle_harness._redaction import _ARMOR_REACH
+
+    for shift in range(-6, 7):
+        body = "A" * (_ARMOR_REACH - len(dump(before)) + 2 + shift)
+        written = scrub(dump({"k": before + body + "\n" + END}))
+        json.loads(written)  # raises if the escape was split
+        assert body[:-64] not in written
+
+
 # --- 2. an escaped slash is a body character, an escaped blank a separator ------------------------
 
 
