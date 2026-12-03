@@ -222,7 +222,8 @@ def test_nesting_no_interpreter_stack_could_hold_is_read_whole():
             "GH_TOKEN=don't do that.\n\nThe rest of the reply.",
             "GH_TOKEN='<a redacted value>'\n\nThe rest of the reply.",
         ),
-        ('A_TOKEN="spans\na line" tail', "A_TOKEN='<a redacted value>'\na line\" tail"),
+        # A quote that closes on a later line takes the lines up to its close (issue #1039).
+        ('A_TOKEN="spans\na line" tail', "A_TOKEN='<a redacted value>' tail"),
         (
             "x=1 A_KEY=1 y=2 B_SECRET=2",
             "x=1 A_KEY='<a redacted value>' y=2 B_SECRET='<a redacted value>'",

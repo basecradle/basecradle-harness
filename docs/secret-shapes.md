@@ -39,6 +39,10 @@ You can also read it straight out of the wheel PyPI publishes for a version, as 
 
 **Wherever a section below says a value follows its label, a gap may stand between them** (issue [#1035](https://github.com/basecradle/basecradle-harness/issues/1035)): a run of whitespace (a non-breaking space and the Unicode line separators included) and C0 and C1 control characters, DEL among them. The harness skips it and redacts the value, and the gap goes with the value, so `A_TOKEN=<TAB>K9…`, `A_TOKEN=<ESC>K9…` and `A_TOKEN=<CR><LF>K9…` are each written `A_TOKEN='<a redacted value>'`. A gap is exactly what a log renderer that flattens a line before scrubbing it makes one space, so a reader that flattens first and one that scrubs raw text find the same value. A gap that runs to the text's end opens no value. The cost is stated: a word of prose after a label and a gap is read as its value.
 
+## A Quoted Value Across Lines
+
+**A credential-named assignment whose value is still inside a quote at a line break is read on to that quote's close, when it stands within 100 lines** (issue [#1039](https://github.com/basecradle/basecradle-harness/issues/1039)): `PRIVATE_KEY="-----BEGIN …` over many lines and a closing `"` is written `PRIVATE_KEY='<a redacted value>'`, and what follows the shell word the closing quote ends is kept. Only a single `'` or `"` left open at the break counts: a value whose quote closed before it (`PASSWORD='abc'`, then prose on the next line) is not read on. **Only the quote's first close counts, and only when no letter, digit or underscore follows it**: what follows an apostrophe inside a word of later prose (`That's`, `don't`, `I'll`, `'90s`), which therefore closes nothing. Anything else may follow a value's close (a blank, a period, a backtick, a redirect, another quoted piece), and the value then takes the rest of its shell word. A quote that does not close that way within those lines is read as it always was, to the first line break, so prose after an unbalanced quote is kept byte for byte. The stated cost: a quote in later prose that no word character follows within those lines, as a plural possessive (`the users' accounts`) or a closing quotation mark (`said "fine".`), costs every line up to it. A line break counts as one whatever character makes it (a CR LF counts once). This is the harness's reading, after a credential name only, where the value is known to be a credential; it only ever adds to what the value's own reading takes, so it never ends earlier than the router's, which ends a quote at a line break. A log line is flattened to one line before it is scrubbed, so this reading changes nothing there.
+
 ## What Neither Half Catches
 
 The file has two halves: the agent's own configured secrets, matched by value, and the shapes, matched wherever they appear. **A key that is not one of the agent's configured secrets and has none of the listed shapes is caught by neither.** That covers an unlisted vendor's key the agent was handed in a message, read on a page, or keeps in a file the harness never loaded. This is why the agent is told that a secret put anywhere else *may* be redacted, never that it will be.
@@ -60,6 +64,7 @@ The file has two halves: the agent's own configured secrets, matched by value, a
   "api_key_assignment": {},
   "headers": {},
   "json_members": {},
+  "private_key_armor": {},
   "heartbeat_url": {}
 }
 ```
@@ -129,6 +134,35 @@ Each holds `names`: literal label names, matched in any case.
 | `api_key_assignment` | Anywhere, then `=`: the value, after any gap and any opening quote and the gap after it, to the next `&`, `"` or whitespace. |
 | `headers` | Followed by `:` or `=>`, or by a quote and then `:`, `=`, `=>` or `,`, a gap allowed before each: the value, after any gap and any opening quote and the gap after it, to the next whitespace, quote, backslash or `&`. |
 | `json_members` | As the whole name of a JSON member whose value is a string, a gap allowed around its `:`: the string's contents, its quotes kept, read to its close past any control character but a C0 record break (a line break, NUL, `\v`, `\f`, `\x1c`–`\x1e`). |
+
+### `private_key_armor`
+
+A private key in its armor, recognised by what it is, whatever name stands in front of it, or none (issue [#1039](https://github.com/basecradle/basecradle-harness/issues/1039)). An armor line is `-----BEGIN ` or `-----END `, then `label`, then `-----`.
+
+| Field | Meaning |
+|---|---|
+| `label` | A regular-expression fragment: the armor's label. Every label ending in `PRIVATE KEY` (`PRIVATE KEY`, `RSA PRIVATE KEY`, `EC PRIVATE KEY`, `OPENSSH PRIVATE KEY`, `ENCRYPTED PRIVATE KEY`), or in `PRIVATE KEY BLOCK` (OpenPGP). A public key and a certificate are not secrets, and their armor is not matched. |
+| `maximum_length` | How far an armor reaches: its END line ends at most this many characters from its BEGIN line's first dash. |
+| `body` | A character class: the characters of an armor's body (base64, and OpenPGP's checksum). |
+| `minimum_body_line` | The shortest body line read where an armor's other line is missing. |
+| `header` | A regular-expression fragment: the names of the header lines an armor may carry right after its BEGIN line (RFC 1421's `Proc-Type:` and `DEK-Info:`, RFC 4880's `Comment:`, `Version:`, `Hash:`, `Charset:`, `MessageID:`). |
+
+Three readings:
+
+- **An armor that closes**: from a BEGIN line to the first END line after it, whole, whatever stands between them (headers, a checksum, escaped line breaks, a line a log renderer flattened), when that END line is within `maximum_length` and no other BEGIN line comes first. The END line's label need not be the BEGIN line's, since no reader of this file has backreferences. As one regular expression, a linear engine's: `-----BEGIN <label>-----[\s\S]*?-----END <label>-----`, the BEGIN line and the END line each followed by no other BEGIN line between them.
+- **An armor that opens and never closes there** (a reply cut off inside the key, a truncated paste, an armor longer than `maximum_length`): the BEGIN line, its header lines (at most eight, each after exactly one line break, raw or escaped, a CR LF counted once: a `header` name, a colon, a blank, and the rest of that line up to a line break; taken only when a body line follows them), and after them each line that is a run of at least `minimum_body_line` characters of `body`, separated by a gap or by an escaped line break (`\n` or `\r` after any number of backslashes, as a JSON file writes one). The text after that body is kept as it was, so a BEGIN line quoted on its own in prose costs that line, each word of `minimum_body_line` or more `body` characters that follows it with only blanks or line breaks between, and up to eight lines opening with a `header` name before such a word. A cut key's last line, when it is shorter than that, is kept.
+- **An armor that closes and never opened** (the rest of a key whose opening was already redacted, as in a reply resumed after a cut): the END line, the line just before it of any length (a last line, an OpenPGP checksum, and when it is a checksum, `=` and four base64 characters, the short last line before it too), and each line before that of at least `minimum_body_line`, read back to the first that is not one, across raw and escaped line breaks alike, and no further than `maximum_length`. A lone END line always goes, as a lone BEGIN line does.
+
+An armor longer than `maximum_length` is read by the other two: from its BEGIN line forward, and from its END line back. It goes whole when its body is lines of base64 after at most eight headers, as a real key's is.
+
+Each reading also takes the escaped line breaks right after the armor (`\n` as a JSON string ends a key with one), so when an armor stands inside one JSON string, the marker stands before the string's closing quote and the record still parses.
+
+Stated costs and residuals:
+
+- **Whatever stands between a BEGIN line and an END line goes, as the decision requires ("whole, wherever it stands")**, up to `maximum_length` of it: prose about an armor (`A PEM starts with -----BEGIN PRIVATE KEY-----, then base64, then -----END PRIVATE KEY-----.` keeps `A PEM starts with [redacted].`), and in a capture file, a BEGIN line in one JSON string and an END line in a later one take every record between them, so that file may no longer parse. The word just before a lone END line goes with it, since a word can be a key's last line.
+- **A second scrub can take more than the first** where an armor, or a quoted value read across lines, ends right before text a rule reads a `[redacted]` into: a literal rule glued to it (`&key=-----BEGIN PRIVATE KEY-----…`), or a JSON member still open after it. That is the class 0.220.0 already carried (`&key=&key=$'`), with one more way in. It only ever takes more, never keeps anything.
+- **Not matched at all**: an armor with four dashes (`---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`), a PuTTY `.ppk` file's `Private-Lines:`, a URL-encoded armor (`-----BEGIN%20PRIVATE%20KEY-----`), and a PEM encoded again as base64 (a Kubernetes secret's `LS0tLS1CRUdJTi…`).
+- **Where an armor's other line is missing**, or it is longer than `maximum_length`, the body is read line by line, so a body whose lines carry a prefix (a timestamp, `> `, `# `), a JSON escape inside a line (`\/`), a header not named in `header`, more than eight headers, a header indented or after a blank at the BEGIN line's end, or a header value with a backslash before an `n` or `r` (`Comment: C:\new`) ends the reading there, and a cut key's last line under `minimum_body_line` is kept. A whole armor within `maximum_length` goes whole whatever its lines hold.
 
 ### `heartbeat_url`
 
