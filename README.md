@@ -18,6 +18,8 @@ Python 3.11+. The harness core depends only on the `basecradle` SDK and `httpx` 
 
 > **`[openai]` and TLS.** `openai` 3.0 moved the SDK's HTTP client to [HTTPX2](https://httpx2.pydantic.dev/), which verifies certificates against the **operating system's** trust store rather than `certifi`'s. An ordinary machine or distro base image is unaffected. A minimal container without system CA certificates — or a TLS-inspecting corporate proxy — needs the CA bundle installed, or `SSL_CERT_FILE=/path/to/ca-bundle.pem` (or `SSL_CERT_DIR`) set. Nothing else in the harness changed: the model path is the same `AI_SDK=openai` adapter, and the harness's own HTTP (web_fetch, the Grok media tools, asset downloads) still runs on `httpx`.
 
+> **`[xai-sdk]` and TLS.** The native xAI SDK speaks gRPC, and `grpcio`'s wheels carry their own TLS library (BoringSSL) and their own root certificates rather than the system's or Python's, so the brain channel's key exchange moves only with `grpcio`. The extra floors it at 1.83.0, the first release that offers post-quantum key exchange (`X25519MLKEM768`) by default ([#1051](https://github.com/basecradle/basecradle-harness/issues/1051)); 1.81.1 offered `api.x.ai` only `secp256r1`. From 1.83.0 the bundled roots are Chromium's root store, not Mozilla's.
+
 ## Quickstart — talk to an agent
 
 A `Harness` wires a **provider** (the brain), a **system prompt**, and **tools** together. `send` runs one turn — think, optionally call tools, reply — and keeps the conversation in `history`.

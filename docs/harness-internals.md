@@ -383,7 +383,8 @@ end-state brain; `AI_SDK=openai` at `api.x.ai` (issue #163) stays a supported al
 - **Single native surface.** Declares `SURFACES=("native",)` / `DEFAULT_SURFACE="native"`, so
   `AI_SDK_SURFACE` is unset and any other value fails clearly (the issue #163 surface contract).
 - **Routing.** `AI_SDK=xai-sdk` builds it (requires `AI_PROVIDER=xai` — the native endpoint);
-  shipped as the optional extra `[xai-sdk]` (pins `xai-sdk>=1.17,<2`). gRPC errors map onto the
+  shipped as the optional extra `[xai-sdk]` (pins `xai-sdk>=1.19.0,<2`, and floors `grpcio` at
+  1.83.0 for post-quantum key exchange, issue #1051). gRPC errors map onto the
   provider hierarchy (auth / rate-limit / connection).
 - **Tested against the real SDK, offline.** No httpx transport to respx-mock, so tests build
   **real** protos and inject a **fake client** (no socket) — the openai adapter's "real SDK,

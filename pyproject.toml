@@ -74,7 +74,14 @@ openai = ["openai>=3.3.1,<4"]
 # gRPC client — grok chat + tool calling + Live Search, natively, no OpenAI-wire shim. Floor is
 # the release the suite last ran against (Dependabot raises it); major-capped so a breaking 2.0 never
 # auto-upgrades. Kept out of the base install so the core stays light; an xai-sdk agent installs it.
-xai-sdk = ["xai-sdk>=1.19.0,<2"]
+# `grpcio` is declared beside it only to carry a floor: it is the SDK's own transport (the SDK
+# requires `grpcio>=1.72.1,<2`) and it carries its own TLS library, so the brain channel's key
+# exchange moves with `grpcio` and with nothing the operating system or Python provides. 1.83.0 is
+# the first release that offers post-quantum key exchange by default (grpc/grpc#42560); 1.81.1
+# offered `api.x.ai` only `secp256r1`. The fleet moved to post-quantum key exchange by @origin's
+# ruling of 2026-12-03 (issue #1051), so a resolve may never fall back under it. No cap: the SDK's
+# own range caps it.
+xai-sdk = ["xai-sdk>=1.19.0,<2", "grpcio>=1.83.0"]
 # The OpenRouter SDK (AI_SDK=openrouter): a first-class native adapter over OpenRouter's own
 # first-party Python SDK — the brain for the @glm-5.2 peer (z-ai/glm-5.2) and any OpenRouter
 # model. Floor is the release the suite last ran against (Dependabot raises it). A
