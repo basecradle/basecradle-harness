@@ -14,14 +14,25 @@ call** has been refused **the same way** `LIMIT` times in a row:
   canonical JSON (key order does not matter, nothing else is forgiven).
 - **The same way** is the same ``reason`` and the same result text, the words the model was handed.
   A failure whose text varies (a vendor error carrying a request id) never forms a streak, and that
-  is deliberate: the guard is about a call that cannot come out differently, which is exactly what
+  is deliberate: the guard is about a call that will not come out differently, which is what
   identical words for identical arguments say.
+- **A refusal**, never a fault at the far end that the shared retry policy calls transient
+  (`_retry.RETRYABLE_REASONS`: a rate limit, a vendor's 5xx, a dropped or timed-out transport, a
+  mangled body). Those can clear with no other call in between, so they never start or extend a
+  streak; nor does a call whose arguments cannot be digested at all (`_call`).
 - **In a row** is the turn's dispatch order: any other call, run or refused, ends the streak, and so
   does the same call succeeding. A call that differs from the streak's is always run, so a model
   that corrects itself is never stopped, and a call another call may have changed the answer to is
   never judged by what it got before. The cost of that strictness is stated rather than hidden: a
   model alternating a broken call with a working one is not caught here, and the step cap still
   bounds it.
+
+**A nudge, not a bound — stated so nobody reads more into it.** A refused repeat still costs the
+step it was made in, and the model is still called on the whole context at the next step; what
+changes is what it is told. Ending the turn early would be the harness forcing the model's inaction,
+which it never does (`_unspoken`), so a model that keeps repeating the call after the notice is
+still bounded by the step cap alone, as before. The notice is the one lever left: different words,
+naming the loop, where the same error had stopped being heard.
 
 Counted per turn (one `Engine.run`), because the turn is the unit the step cap bounds and the
 incident was a turn burning to that cap; a new turn arrives with new input, and is judged fresh.
@@ -37,10 +48,12 @@ import hashlib
 import json
 from typing import Any
 
+from basecradle_harness._retry import RETRYABLE_REASONS
+
 #: How many identical refusals in a row a call gets before the next identical one is not run.
 #: Three: one refusal is the model learning the tool's rule, a second is a careless retry, and a
-#: third with byte-identical arguments and an identical answer is the loop. Small on purpose,
-#: because what it saves is a model call on the whole context per repeat.
+#: third with byte-identical arguments and an identical answer is the loop. Small on purpose: the
+#: sooner the model reads words that name the loop, the more of its step budget is left when it does.
 LIMIT = 3
 
 #: The ``reason=`` slug of the `tool` line for a call refused here (`docs/telemetry.md` → `tool`).
@@ -66,7 +79,10 @@ class Repeats:
         `LIMIT`. A refusal here changes nothing: the streak stands, so every further identical call
         in the turn is refused the same way, and the first different one is run and ends it.
         """
-        if self._count < LIMIT or self._last is None or self._last[0] != _call(name, arguments):
+        if self._count < LIMIT or self._last is None:
+            return None
+        call = _call(name, arguments)
+        if call is None or call != self._last[0]:
             return None
         return notice(name, self._count)
 
@@ -74,12 +90,14 @@ class Repeats:
         """Note how a call that ran (or that the engine refused for its own reason) came out.
 
         `reason` is the ``tool`` line's: ``None`` for a call that did its work, which ends any
-        streak. `text` is what the model was handed back.
+        streak, as does a transient fault or a call with no digest: neither can be part of one.
+        `text` is what the model was handed back.
         """
-        if reason is None:
+        call = _call(name, arguments)
+        if reason is None or reason in RETRYABLE_REASONS or call is None:
             self._last, self._count = None, 0
             return
-        outcome = (_call(name, arguments), reason, _digest(text))
+        outcome = (call, reason, _digest(text))
         if outcome == self._last:
             self._count += 1
         else:
@@ -96,21 +114,27 @@ def notice(name: str, count: int) -> str:
     return (
         f"Error: {name!r} was not run, and nothing was sent. This exact call, with these same "
         f"arguments, has already been refused {count} times in a row with the same error, so it "
-        f"will not be run again in this turn: making it again cannot change the answer. Read that "
-        f"error once more and change the arguments to fix what it names, or take another approach. "
+        f"will not be run again in this turn: making it again the same way is very unlikely to "
+        f"change the answer. Read that error once more and change the arguments to fix what it "
+        f"names, or take another approach. "
         f"If you cannot, and it matters to anyone, say what went wrong on a timeline with the "
         f"`messages` tool, then go on with the rest of your work."
     )
 
 
-def _call(name: str, arguments: Any) -> str:
-    """The digest of one call: the tool's name and its arguments' canonical JSON."""
+def _call(name: str, arguments: Any) -> str | None:
+    """The digest of one call: the tool's name and its arguments' canonical JSON — or ``None``.
+
+    ``None`` for arguments with no canonical form: keys JSON cannot sort, a structure that loops, or
+    one nested past the interpreter's recursion limit. Such a call is never part of a streak, so it
+    is never refused here; this runs outside `Engine._dispatch`'s error net, so it must not raise.
+    """
     try:
         canonical = json.dumps(
             arguments, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=repr
         )
-    except (TypeError, ValueError):  # keys that cannot be sorted, or a structure that loops
-        canonical = repr(arguments)
+    except (TypeError, ValueError, RecursionError):
+        return None
     return _digest(f"{name}\0{canonical}")
 
 

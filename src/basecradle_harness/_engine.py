@@ -1136,9 +1136,15 @@ class Engine:
         outside the loop) runs every call, as before.
         """
         if repeats is not None and (notice := repeats.refusal(name, arguments)) is not None:
+            # Under the executor the call's own refusals named, so one loop is one series.
+            try:
+                executor = getattr(self.tools.get(name), "executor", HARNESS_EXECUTOR)
+            except KeyError:  # an unknown name: the harness answered it, as it did each time
+                executor = HARNESS_EXECUTOR
             self._log_tool(
                 name,
                 self._clock(),
+                executor=executor,
                 reason=REPEATED_REFUSAL,
                 error="the same call was refused the same way in a row too often; not run",
             )

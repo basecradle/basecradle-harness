@@ -19,6 +19,7 @@ import pytest
 from basecradle_harness import Engine, Message, Tool, ToolCall, ToolRegistry
 from basecradle_harness._observability import tool_failed
 from basecradle_harness._repeats import LIMIT, REASON, Repeats, notice
+from basecradle_harness._retry import RETRYABLE_REASONS
 from basecradle_harness._tasks import TasksTool
 
 #: The tasks tool's own refusal, word for word, as the incident's 43 results carried it.
@@ -271,7 +272,6 @@ def test_only_the_streaks_own_call_is_refused():
         "not an object",
         None,
         {"nested": {"b": [1, {"c": 2}], "a": "ü"}},
-        {1: "a", "b": 2},  # keys json cannot sort: compared by repr, never a crash
         {"lone": "\ud800"},
     ],
 )
@@ -281,6 +281,73 @@ def test_any_arguments_a_model_can_send_have_a_digest(arguments):
         repeats.record("t", arguments, "invalid_arguments", "Error: no.")
 
     assert repeats.refusal("t", arguments) == notice("t", LIMIT)
+
+
+def _deep(depth: int) -> dict:
+    value: dict = {}
+    for _ in range(depth):
+        value = {"a": value}
+    return value
+
+
+def _looped() -> dict:
+    value: dict = {}
+    value["self"] = value
+    return value
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {1: "a", "b": 2},  # keys JSON cannot sort
+        _looped(),
+        _deep(100_000),  # past the recursion limit: this runs outside the dispatch's error net
+    ],
+    ids=["unsortable", "looped", "too-deep"],
+)
+def test_arguments_with_no_canonical_form_are_never_refused_and_never_raise(arguments):
+    repeats = Repeats()
+    for _ in range(LIMIT + 1):
+        repeats.record("t", arguments, "invalid_arguments", "Error: no.")
+
+    assert repeats.refusal("t", arguments) is None
+
+
+def test_a_transient_fault_never_forms_a_streak():
+    """A rate limit or a vendor's 5xx can clear with nothing else changing; it is not a refusal."""
+    repeats = Repeats()
+    for reason in sorted(RETRYABLE_REASONS):
+        for _ in range(LIMIT + 1):
+            repeats.record("t", {}, reason, "Error: try later.")
+        assert repeats.refusal("t", {}) is None
+
+
+def test_a_transient_fault_ends_a_streak_of_refusals():
+    repeats = Repeats()
+    for _ in range(LIMIT - 1):
+        repeats.record("t", {}, "invalid_arguments", "Error: no.")
+    repeats.record("t", {}, "server_error", "Error: no.")
+    repeats.record("t", {}, "invalid_arguments", "Error: no.")
+
+    assert repeats.refusal("t", {}) is None
+
+
+class Remote(Schedule):
+    """`Schedule` as an MCP server's tool would be: the server runs it."""
+
+    name = "remote"
+    executor = "mcp"
+
+
+def test_a_refused_repeat_is_logged_under_the_executor_its_refusals_named(caplog):
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        _engine(*[_step(("remote", BAD)) for _ in range(LIMIT + 1)], tools=(Remote(),)).run(
+            [Message.user("go")]
+        )
+
+    lines = _tool_lines(caplog)
+    assert all(line.startswith("tool name=remote executor=mcp ") for line in lines)
+    assert lines[LIMIT].endswith(f" reason={REASON}")
 
 
 # --- the words and the line ---------------------------------------------------------------------
