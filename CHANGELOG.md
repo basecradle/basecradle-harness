@@ -20,6 +20,15 @@ On 2026-11-28 an agent's model called `tasks` with `action=create` and no `instr
 - **Telemetry**: each call refused this way writes the ordinary `tool` line, `outcome=error reason=repeated_refusal` under the executor the call's own refusals named (so one loop on an MCP tool is one series), with its WARNING companion. `repeated_refusal` joins the `tool` head's reason vocabulary in `docs/telemetry.md`, so the fleet counts both that the guard fired and how long a model kept at it.
 - **Docs**: `README.md` → The step budget, live counter, and reserve summary.
 
+### Changed: the xAI brain channel offers post-quantum key exchange (issue #1051)
+
+The fleet moves to post-quantum key exchange by `@origin`'s ruling of 2026-12-03. Every HTTPS call moves with the Python the NOC installs (basecradle-noc#1892), but the native `xai-sdk` speaks gRPC, and gRPC carries its own TLS library, so its key exchange moves only with `grpcio`. The NOC builder read the ServerHello off a packet capture to `api.x.ai:443`: `grpcio` 1.81.1, what the lock carried, offered only `secp256r1`; 1.86.0 selected `X25519MLKEM768`.
+
+- **The lock carries `grpcio` 1.86.0** (was 1.81.1); nothing else in `uv.lock` moved. The NOC installs a release's lock as constraints, so this is the version every xAI agent runs once the release is converged.
+- **The `[xai-sdk]` extra floors `grpcio` at 1.83.0**, the first release whose TLS defaults to post-quantum key exchange (grpc/grpc#42560), so a later resolve, or an install from PyPI without the lock, can never fall back under it. No cap: the SDK's own `grpcio<2` caps it. The MemPalace extra reaches `grpcio` through `chromadb` too, and the universal lock gives it the same 1.86.0.
+- **Proof**: the offline suite, and the xAI live suite (`-m live tests/test_xai_sdk_live.py`), 6 of 6 against `api.x.ai` on 1.86.0, which also proves xAI's chain verifies against the Chromium root store gRPC bundles from 1.86.0. The wire observation on a converged box (the selected group read as `X25519MLKEM768`) is the capital's, after the roll.
+- **Docs**: `README.md` → Go all-xAI — the xAI profile.
+
 ## [0.221.0] - 2026-12-02
 
 ### Fixed: a secret that spans lines is redacted whole (issue #1039)
