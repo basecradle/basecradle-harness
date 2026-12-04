@@ -83,6 +83,7 @@ from basecradle_harness._wake import (
     _incoming_event_text,
     _now_line,
     _orphaned,
+    _pace_ceiling_seconds_from_env,
     _pace_chars_per_sec_from_env,
     _pace_enabled_from_env,
     _pace_floor_seconds_from_env,
@@ -3801,7 +3802,9 @@ def test_every_wake_of_one_process_is_counted(platform, tmp_path):
     assert _counted(tmp_path) == 2
 
 
-def test_a_wake_killed_mid_hold_leaves_its_trip_for_the_next_wake_to_finish(platform, tmp_path):
+def test_a_wake_killed_mid_hold_leaves_its_trip_for_the_next_wake_to_finish(
+    platform, tmp_path, caplog
+):
     """The reset is written *after* the hold, never before. A wake the box kills while it waits has
     not served its cooldown, so its trip must still stand for the next wake with work to finish —
     and the message it was carrying, claimed and never shown to the model, is answered then."""
@@ -3825,9 +3828,19 @@ def test_a_wake_killed_mid_hold_leaves_its_trip_for_the_next_wake_to_finish(plat
     assert MarkStore(tmp_path).get(TIMELINE_UUID) == M1
 
     clock.advance(20)
-    posted = _wake_with_breaker(tmp_path, provider, clock, max_wakes=1).wake()
+    caplog.clear()
+    seen: list[list[str]] = []
+    clock.on_sleep = lambda: seen.append([m for m in caplog.messages if m.startswith("Holding")])
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        posted = _wake_with_breaker(tmp_path, provider, clock, max_wakes=1).wake()
 
     assert clock.slept == [40.0]
+    # A standing trip writes no trip line, so its hold is announced before it starts (issue #1061).
+    announced = (
+        f"Holding 40.0s for the wake breaker before answering on timeline {TIMELINE_UUID}: a "
+        "trip there is still standing, and this is the rest of its 60s cooldown."
+    )
+    assert seen == [[announced]]
     assert len(posted) == 1
     assert provider.prompts[-1] == "[2026-06-04T00:00:00.000Z] john: two"
     assert MarkStore(tmp_path).get(TIMELINE_UUID) == M2
@@ -4274,8 +4287,8 @@ def test_the_floor_applies_to_a_very_short_message():
 
 def test_delay_scales_with_message_length():
     """Twice the characters → twice the read-time (above the floor), a true length scaling."""
-    short, short_sleep = _pacer()
-    long, long_sleep = _pacer()
+    short, short_sleep = _pacer(ceiling_seconds=120)
+    long, long_sleep = _pacer(ceiling_seconds=120)
 
     assert short.pace(_pace_msg("x" * 510)) == 30.0  # 510 / 17
     assert long.pace(_pace_msg("x" * 1020)) == 60.0  # 1020 / 17 — proportionally longer
@@ -4343,6 +4356,143 @@ def test_a_nonpositive_rate_degrades_to_the_floor():
 
     assert pacer.pace(_pace_msg("x" * 400)) == 20.0  # falls back to the floor, no ZeroDivisionError
     assert sleep.calls == [20.0]
+
+
+# --- the ceiling, and the line before every wait (issue #1061) ---------------
+#
+# The read-time is a message's length over a rate, and the platform accepts a message of any
+# length: on 0.222.0 one 540,452-character message from an AI peer owed 31,791 s, and the wake slept
+# in `clock_nanosleep` with no line until the capital stopped it. These pin the ceiling that bounds
+# that wait and the line that announces every wait before it starts.
+
+#: The size of the message that put `@pinky` to sleep on 2026-12-04 (issue #1061, run 2).
+_STUCK_CHARS = 540_452
+
+
+def _pace_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("Read-pacing:")]
+
+
+def test_the_message_that_slept_for_hours_now_waits_the_ceiling():
+    """540,452 characters read at 17/s is 31,791s; the 45s ceiling is what the wake waits."""
+    pacer, sleep = _pacer()
+
+    assert pacer.pace(_pace_msg("x" * _STUCK_CHARS)) == 45.0
+    assert sleep.calls == [45.0]
+
+
+def test_the_ceiling_binds_only_above_its_read_time():
+    """At 17 chars/s the 45s ceiling binds from 765 characters: 765 waits 45s, 764 waits less."""
+    at, at_sleep = _pacer()
+    under, under_sleep = _pacer()
+
+    assert at.pace(_pace_msg("x" * 765)) == 45.0
+    assert under.pace(_pace_msg("x" * 764)) == 764 / 17
+    assert at_sleep.calls == [45.0]
+    assert under_sleep.calls == [764 / 17]
+
+
+def test_the_ceiling_wins_over_the_floor():
+    """A ceiling set below the floor is still a ceiling: the short message waits the ceiling."""
+    pacer, sleep = _pacer(ceiling_seconds=5)
+
+    assert pacer.pace(_pace_msg("ok")) == 5.0
+    assert sleep.calls == [5.0]
+
+
+def test_age_is_subtracted_from_the_ceiling_too():
+    """A capped message already 10s old owes the rest of the ceiling, never more."""
+    pacer, sleep = _pacer(now=PACE_CREATED.replace(second=10))
+
+    assert pacer.pace(_pace_msg("x" * _STUCK_CHARS)) == 35.0
+    assert sleep.calls == [35.0]
+
+
+def test_a_wait_cut_by_the_ceiling_is_logged_before_it_starts(caplog):
+    """The line names the message, its author, its length, its read-time and the ceiling."""
+    message = _pace_msg("x" * _STUCK_CHARS)
+    message.content.uuid = M0
+    message.user.handle = "briggs"
+    seen: list[list[str]] = []
+    pacer = ReadPacer(clock=lambda: PACE_CREATED, sleep=lambda _s: seen.append(_pace_lines(caplog)))
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        pacer.pace(message)
+
+    expected = (
+        f"Read-pacing: waiting 45.0s before answering message {M0} from @briggs (540452 "
+        "characters): its read time of 31791.3s at 17 characters per second is cut to the 45s "
+        "ceiling."
+    )
+    assert seen == [[expected]]  # logged before the sleep began, not after it
+    assert _pace_lines(caplog) == [expected]
+
+
+def test_a_wait_at_the_read_time_or_the_floor_is_logged_with_its_reason(caplog):
+    """Every wait has a line, whichever rule set it."""
+    read = _pace_msg("x" * 510)
+    floor = _pace_msg("ok", created_at="2026-06-03T23:59:55.000Z")  # 5s old: waits the rest
+    for message, uuid in ((read, M0), (floor, M1)):
+        message.content.uuid = uuid
+        message.user.handle = "briggs"
+    pacer, _sleep = _pacer()
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        pacer.pace(read)
+        pacer.pace(floor)
+
+    at_read = (
+        f"Read-pacing: waiting 30.0s before answering message {M0} from @briggs (510 characters): "
+        "its read time at 17 characters per second is 30.0s."
+    )
+    at_floor = (
+        f"Read-pacing: waiting 15.0s before answering message {M1} from @briggs (2 characters): "
+        "the 20s floor applies."
+    )
+    assert _pace_lines(caplog) == [at_read, at_floor]
+
+
+def test_a_floor_above_the_ceiling_is_named_as_the_floor(caplog):
+    """A ceiling below the floor cuts the floor, and the line says so: no read-time is claimed."""
+    message = _pace_msg("ok")
+    message.content.uuid = M0
+    message.user.handle = "briggs"
+    pacer, _sleep = _pacer(ceiling_seconds=5)
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        pacer.pace(message)
+
+    cut = (
+        f"Read-pacing: waiting 5.0s before answering message {M0} from @briggs (2 characters): "
+        "the 20s floor is cut to the 5s ceiling."
+    )
+    assert _pace_lines(caplog) == [cut]
+
+
+def test_no_wait_logs_no_line(caplog):
+    """A message already older than its read-time, or a human's, waits nothing and says nothing."""
+    pacer, sleep = _pacer(now=PACE_CREATED.replace(minute=5))
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        pacer.pace(_pace_msg("x" * 400))
+        pacer.pace(_pace_msg("x" * 400, kind="human"))
+
+    assert sleep.calls == []
+    assert _pace_lines(caplog) == []
+
+
+def test_a_wake_answers_a_message_of_any_size_after_one_logged_wait(platform, tmp_path, caplog):
+    """End to end: the message that slept for hours reaches the model after one 45s wait."""
+    serve_messages(platform, page(peer_ai_message(uuid=M0, body="x" * _STUCK_CHARS)))
+    pacer, sleep = _pacer()
+    agent, provider = build_wake(tmp_path, pacer=pacer)
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        agent.wake()
+
+    assert sleep.calls == [45.0]
+    assert len(provider.prompts) == 1  # the model was called
+    assert len(_pace_lines(caplog)) == 1
 
 
 # --- pacing wired through a real wake (the reply path) ------------------------
@@ -4451,18 +4601,23 @@ def test_pace_env_tunables_override_the_defaults(monkeypatch):
     """`HARNESS_PACE_CHARS_PER_SEC`/`_FLOOR_SECONDS` override the real defaults; blank → default."""
     monkeypatch.delenv("HARNESS_PACE_CHARS_PER_SEC", raising=False)
     monkeypatch.delenv("HARNESS_PACE_FLOOR_SECONDS", raising=False)
+    monkeypatch.setenv("HARNESS_PACE_CEILING_SECONDS", " ")  # blank → the default
     assert _pace_chars_per_sec_from_env() == 17.0  # the real default (issue #226)
     assert _pace_floor_seconds_from_env() == 20.0
+    assert _pace_ceiling_seconds_from_env() == 45.0  # the real default (issue #1061)
 
     monkeypatch.setenv("HARNESS_PACE_CHARS_PER_SEC", "50")
     monkeypatch.setenv("HARNESS_PACE_FLOOR_SECONDS", "3")
+    monkeypatch.setenv("HARNESS_PACE_CEILING_SECONDS", "90")
     assert _pace_chars_per_sec_from_env() == 50.0
     assert _pace_floor_seconds_from_env() == 3.0
+    assert _pace_ceiling_seconds_from_env() == 90.0
 
     # from_env threads them into a live pacer.
     pacer = ReadPacer.from_env(clock=lambda: PACE_CREATED, sleep=RecordingSleep())
     assert pacer.chars_per_sec == 50.0
     assert pacer.floor_seconds == 3.0
+    assert pacer.ceiling_seconds == 90.0
 
 
 def test_a_disabled_env_makes_from_env_pace_nothing(monkeypatch):

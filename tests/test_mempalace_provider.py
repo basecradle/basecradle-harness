@@ -300,6 +300,13 @@ def test_still_busy_after_the_last_retry_leaves_the_record_unfiled_and_the_next_
         provider.observe(_exchange(item=M0))
 
     assert provider.slept == list(LOCK_RETRY_SECONDS)
+    # Every wait is announced before it starts (issue #1061), naming the exchange and the delay.
+    waits = [m for m in caplog.messages if m.startswith("MemPalace's lock is held")]
+    assert waits == [
+        f"MemPalace's lock is held by another writer: retrying the filing of "
+        f"basecradle:{TIMELINE}:{M0}:1 in {delay}s (retry {n} of {len(LOCK_RETRY_SECONDS)})."
+        for n, delay in enumerate(LOCK_RETRY_SECONDS, start=1)
+    ]
     assert convo_miner.filed == []
     assert provider.records.read(TIMELINE, M0).filed is False
     assert provider.records.unfiled() == [(TIMELINE, M0)]

@@ -64,6 +64,7 @@ evolves, and an out-of-range value comes back as a *legible* xAI error, not a ge
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from typing import Any
@@ -84,6 +85,8 @@ from basecradle_harness._media import (
 from basecradle_harness._observability import metered, tool_failed, tool_target
 from basecradle_harness._platform import PlatformTool, explain
 from basecradle_harness._secret import reveal, secret
+
+_log = logging.getLogger("basecradle_harness")
 
 #: xAI's API root. These tools are xAI-native; this changes only for a proxy, never to reach
 #: another vendor (the key is the agent's xAI key).
@@ -699,6 +702,14 @@ class GrokGenerateVideoTool(_GrokMediaTool):
         status, so the model can tell the user what happened.
         """
         deadline = time.monotonic() + self._poll_max_wait
+        # Every wait in a wake is announced before it starts (issue #1061): a clip can take
+        # minutes, and the tool's own line comes only when it returns.
+        _log.info(
+            "Waiting for xAI video job %s: polling every %gs for up to %gs.",
+            request_id,
+            self._poll_interval,
+            self._poll_max_wait,
+        )
         while True:
             body = self._request(key, "GET", f"videos/{request_id}")
             status = body.get("status")

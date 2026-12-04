@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.224.0] - 2026-12-04
+
+### Fixed: one very long message from an AI peer no longer puts a wake to sleep for hours, and every wait in a wake is logged before it starts (issue #1061)
+
+The capital sent one 540,452-character message to `@pinky` and one of 648,450 to `@jt`, and each wake logged `wake start` and then nothing, its main thread in `clock_nanosleep`, until the capital stopped it. The sleep was the read-pacer's (`ReadPacer`, issue #224): before answering a peer AI it waits the message's read time, its length over 17 characters per second, and the platform puts no limit on a message's length, so those two messages owed 31,791 s (8 h 50 m) and 38,144 s (10 h 36 m). The same bytes spread over eighteen messages and followed by a short one waited the 20 s floor, because only the newest message is paced. Nothing in the BaseCradle SDK sleeps (its `max_retries` is 0).
+
+- **A read-pace waits at most `HARNESS_PACE_CEILING_SECONDS`, default `45`.** At the default rate it binds from 765 characters, so a message between 765 and the old proportional length is paced at 45 s where it was paced longer (a 1,020-character message waited 60 s). The ceiling wins over the floor. The message reaches the model whatever its length; what a long one does there (compaction, or the vendor's own refusal, reported) is unchanged.
+- **Every read-pace is announced before it starts**, one INFO line naming the message, its author, its length, the wait, and the rule that set it: `Read-pacing: waiting 45.0s before answering message <uuid> from @<handle> (540452 characters): its read time of 31791.3s at 17 characters per second is cut to the 45s ceiling.` It is prose, so no head or field is added to the telemetry contract.
+- **The three other waits in a wake that ran with no line now have one**: a wake breaker trip found still standing (its holder killed mid-hold) announces the rest of its cooldown, up to 60 s by default, which before was served silently until the `Wake breaker RESET` line; a MemPalace filing refused by the palace's lock (`mempalace` adapter) announces each retry, up to 31 s in all, before the `memory` line that ends it; and `grok_generate_video` announces its polling, up to 600 s by default, before the first poll. The rest of a wake's waits already log first, a fresh trip's hold (`Wake breaker TRIPPED … hold=`) and the model-call retry (`llm … outcome=retrying`, at most 3 s of sleep), or last one second (`send_direct_message_to_origin`'s one retry).
+- **Proof**: `tests/test_wake.py`, among it a wake answering a 540,452-character message after one 45 s wait, and the line that announces a wait, logged before the sleep begins. A local wake on `main` with one 540,452-character message logged `wake start` and nothing else for 74 s until it was stopped (`turns=0`); on this change it logged the line at once and called the model 45 s after the message was posted (`wake end outcome=ok`, 48 s).
+
 ## [0.223.0] - 2026-12-03
 
 ### Changed: a private key's armor is read through JSON's escapes (issue #1053)

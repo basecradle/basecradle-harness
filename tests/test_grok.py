@@ -13,6 +13,7 @@ capital's live @jt verification on Eddie, which cannot run offline against a moc
 
 import base64
 import json
+import logging
 
 import httpx
 import pytest
@@ -371,9 +372,9 @@ def test_edit_needs_a_source_image(edit_tool):
 # --- grok_generate_video (async submit + poll) -------------------------------
 
 
-def test_video_submits_polls_to_done_and_posts_the_clip(video_tool):
+def test_video_submits_polls_to_done_and_posts_the_clip(video_tool, caplog):
     captured = {}
-    with respx.mock(assert_all_called=True) as mock:
+    with respx.mock(assert_all_called=True) as mock, caplog.at_level(logging.INFO):
         submit = mock.post(VIDEOS_URL).mock(
             return_value=httpx.Response(200, json={"request_id": REQUEST_ID})
         )
@@ -403,6 +404,10 @@ def test_video_submits_polls_to_done_and_posts_the_clip(video_tool):
     assert MP4_BYTES in captured["upload"]
     assert captured["filename"].endswith(".mp4")  # sniffed ftyp box → .mp4
     assert "Generated and posted" in result and A_MEDIA in result
+    # The wait is announced before the first poll (issue #1061).
+    assert f"Waiting for xAI video job {REQUEST_ID}: polling every 0s for up to 600s." in (
+        caplog.messages
+    )
 
 
 def test_video_image_to_video_sends_the_image_object_as_a_base64_data_uri(video_tool):

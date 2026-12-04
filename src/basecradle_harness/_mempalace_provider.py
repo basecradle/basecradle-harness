@@ -364,6 +364,16 @@ class MemPalaceProvider(MemPalaceMemoryProvider):
                 if attempts > len(LOCK_RETRY_SECONDS):
                     self._log(record, result=_BUSY, attempts=attempts, pieces=len(pieces))
                     return _BUSY
+                # Every wait in a wake is announced before it starts (issue #1061): the retries
+                # add up to 31 seconds, and the `memory` line comes only after the last of them.
+                _log.info(
+                    "MemPalace's lock is held by another writer: retrying the filing of %s in %ds "
+                    "(retry %d of %d).",
+                    record.name(1),
+                    LOCK_RETRY_SECONDS[attempts - 1],
+                    attempts,
+                    len(LOCK_RETRY_SECONDS),
+                )
                 self._sleep(LOCK_RETRY_SECONDS[attempts - 1])
             except ImportError:
                 raise
