@@ -25,7 +25,8 @@ Checked, the records say:
 Recording (this script, run with no argument) adds what is new: a case without a reading gets one
 at the section's number, and a changed field digest or case gets a new entry there. It never writes
 over an entry at the section's number that no longer holds (move the number first), never rewrites
-an older one, and writes nothing while `check` would still fail (a number moved with nothing to show
+an older one, never records a case read differently at a number an earlier recording already
+wrote (that is a change under an unchanged number), and writes nothing while `check` would still fail (a number moved with nothing to show
 for it: add a case that shows the change). A reading refined again in the pull request that moved
 its number finds that number's entries already written: restore the records from ``main`` and record
 again, so a pull request moves a number once.
@@ -223,9 +224,13 @@ def record(shapes: Mapping[str, Any], records: dict[str, Any]) -> list[str]:
             continue
         targets = [(entry["fields"], fields_digest(section))]
         targets += [(case.setdefault("read", {}), read(case["text"])) for case in entry["cases"]]
+        # A number already recorded at was moved by an earlier recording: a change found under it
+        # now is a change under an unchanged number, left for `check` to refuse, never written as
+        # if the number had moved for it.
+        moved_now = str(number) not in {key for history, _ in targets for key in history}
         for history, now in targets:
             newest = _newest(history, number)
-            if newest is None or (newest[1] != now and newest[0] < number):
+            if newest is None or (moved_now and newest[1] != now and newest[0] < number):
                 history[str(number)] = now
     return refusals or check(shapes, records)
 
