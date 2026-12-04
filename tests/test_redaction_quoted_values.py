@@ -517,3 +517,18 @@ def test_the_widened_opener_stays_linear() -> None:
         started = time.perf_counter()
         scrub(text)
         assert time.perf_counter() - started < 2.0, text[:40]
+
+
+def test_an_opener_s_long_gap_is_read_once() -> None:
+    """An opener's gap is stripped from its quote by one walk back (`_closes`), never by a pattern
+    anchored at the end, which retried from every gap character: 400,000 characters of headers whose
+    openers hold 4,000 control characters each took about three seconds on 0.222.0."""
+    hostile = [
+        ("x-api-key:" + "\x1b" * 4_000 + 'b\\"') * 100,
+        ("api_key=" + "\x1b" * 4_000 + '\\"') * 100,
+        ("x-api-key:" + "\x1b" * 2_000 + '"' + "\x1b" * 2_000 + "]") * 100,
+    ]
+    for text in hostile:
+        started = time.perf_counter()
+        scrub(text)
+        assert time.perf_counter() - started < 1.0, text[:40]

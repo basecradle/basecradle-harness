@@ -44,6 +44,12 @@ The parity test of #1055 found 454 of its 12,000 fuzzed texts where the servers'
 - **No field moved** (`format_version` stays 1), and `docs/secret-shapes.md` and `README.md` state no opener depth, which is each reader's own.
 - **Docs**: `docs/telemetry.md` → the header's escaped quote, whose record of #935 still said both readings take a quote after none or an odd run.
 
+### Fixed: an opener's long gap no longer makes a scrub quadratic
+
+Found while working issue #1057. Deciding whether a header's or an `api_key=` value's opener stands at the close of the string it sits in (issue #939) stripped the opener's trailing gap with a pattern anchored at the text's end, which retries from every gap character, so an opener holding a long run of control characters cost the square of its length: 400,000 characters of `x-api-key:`, 4,000 control characters and `b\"`, repeated, took about three seconds on 0.222.0 and five after #1057. The gap is now walked back once, and that text takes about 0.15 seconds. What is redacted is unchanged.
+
+- **Proof**: `tests/test_redaction_quoted_values.py` → `test_an_opener_s_long_gap_is_read_once`, which fails on the code before this change.
+
 ## [0.222.0] - 2026-12-02
 
 ### Added: a refused tool call, repeated, stops being run (issue #1038)
