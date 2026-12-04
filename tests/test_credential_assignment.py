@@ -806,6 +806,43 @@ def test_the_escaped_piece_is_read_as_the_router_reads_it():
     assert _held_to_the_router(_ESCAPED_TEXT_PIECES, 1058, 3000) > 5_000
 
 
+def test_both_readings_are_united_as_the_router_unites_them(monkeypatch):
+    # Seeded fuzz of the one shape where the reading without the piece takes what the piece's
+    # reading keeps (basecradle-router#578 at `443aee6`): an escaped value, then a later name the
+    # value it lengthened can take as a quote's text. `redact_credentials` writes the router's bytes
+    # wherever no wide gap opens a value, and read with the piece alone it parts from them, so the
+    # fuzz reaches the shape.
+    rng = random.Random(578)
+
+    def fuzz(count: int) -> str:
+        return "".join(rng.choice(_ESCAPED_TEXT_PIECES) for _ in range(count))
+
+    def quote() -> str:
+        return "\\" * rng.choice([1, 3, 7]) + '"'
+
+    names = ["'B_TOKEN='", '"B_TOKEN="', "B_TOKEN=", "'DB_PASSWORD=x"]
+    texts = []
+    for _ in range(20_000):
+        text = (
+            f"{fuzz(rng.randint(0, 2))}A_TOKEN={quote()}{fuzz(rng.randint(0, 4))}{quote()}"
+            f"{fuzz(rng.randint(0, 3))}{rng.choice(names)}{fuzz(rng.randint(0, 4))}"
+        )
+        separators = [i + 1 for i, c in enumerate(text) if c == "="]
+        separators += [m.end() for m in re.finditer("(?i)bearer", text)]
+        if not any(_wide_gap_at(text, at) for at in separators):
+            texts.append(text)
+    assert len(texts) > 10_000
+    routers = [router_reading.redact_credentials(text) for text in texts]
+    for text, written in zip(texts, routers, strict=True):
+        assert redact_credentials(text) == written, repr(text)
+    monkeypatch.setattr(
+        _redaction,
+        "_assignments",
+        lambda text, limit=None: _redaction._credential_spans(text, limit),
+    )
+    assert sum(redact_credentials(t) != w for t, w in zip(texts, routers, strict=True)) >= 1
+
+
 # --- every rule reads the text as it came (issue #929) -------------------------------------------
 
 
