@@ -135,6 +135,11 @@ Each holds `names`: literal label names, matched in any case.
 | `headers` | Followed by `:` or `=>`, or by a quote and then `:`, `=`, `=>` or `,`, a gap allowed before each: the value, after any gap and any opening quote and the gap after it, to the next whitespace, quote, backslash or `&`. |
 | `json_members` | As the whole name of a JSON member whose value is a string, a gap allowed around its `:`: the string's contents, its quotes kept, read to its close past any control character but a C0 record break (a line break, NUL, `\v`, `\f`, `\x1c`–`\x1e`). |
 
+A `headers` or `api_key_assignment` value is also read whole two more ways, beside the reading above and never in its place, so a value holding a blank goes whole (issue [#1055](https://github.com/basecradle/basecradle-harness/issues/1055), the servers' readings of basecradle-router#564):
+
+- **A value its label opened with a quote** (`"`, `'`, a `headers` value's `b'`, or a quote escaped by `2**d - 1` backslashes, `d` from 1 to 4) goes to that quote's close, which stays. A `"` reads JSON's escapes; a `'` and an escaped quote never cross a bare `"`, and an escaped quote closes only after exactly its opener's backslashes. The close must stand at a word's end: a space, a tab, `,`, `}`, `)`, `]`, `;`, a record break or the text's end after it, and after any close but a raw `"`'s also a `"` or a backslash. A quote that closes nowhere else opens nothing (`msg="set api_key=" next=1`), and the value is the reading above alone.
+- **An `api_key_assignment` value that opens with a closed `${…}`**, after any gap and any quote, escaped or not: the expansion, its blanks included, then the rest of the value as the reading above takes it.
+
 ### `private_key_armor`
 
 A private key in its armor, recognised by what it is, whatever name stands in front of it, or none (issue [#1039](https://github.com/basecradle/basecradle-harness/issues/1039)). An armor line is `-----BEGIN ` or `-----END `, then `label`, then `-----`.
