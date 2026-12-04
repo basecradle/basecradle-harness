@@ -80,6 +80,32 @@ def x_name(blank: str) -> str:
 
 
 X_API_KEY_QUOTED = f"{x_name(GAP)}{GAP}*b?{QUOTED_VALUE}"
+
+# The header's own reading, as the servers read it (before the gap and with it), used only to hold
+# the header's name, which reads its quote after any run of backslashes, to the servers'
+# (`test_a_header_s_name_reads_its_quote_after_any_run_of_backslashes`).
+BLANK = r"\s"
+
+
+def x_label(blank: str) -> str:
+    return rf"""{x_name(blank)}{blank}*(?:b?\\*["\x27])?"""
+
+
+X_RUN = r"""[^\s"\x27&\\]"""
+X_WORD = r"""(?:[^\s"\x27&\\`\x24]|\x24[^\s"\x27&\\({])[^\s"\x27&\\]*"""
+
+
+def x_api_key(blank: str) -> str:
+    label = x_label(blank)
+    glued = rf"""{X_RUN}*?(?i:bearer){blank}+[A-Za-z0-9._~+/-]{{8,}}"""
+    return (
+        f"{label}(?:(?:(?i:bearer){blank}+)*{X_RUN}*?(?:(?i:bearer){blank}+{X_RUN}*?)?{label})*"
+        rf"""(?:(?:(?i:bearer){blank}+)+(?:{glued}|{X_WORD})|{glued}|{X_RUN}+)"""
+    )
+
+
+X_API_KEY = x_api_key(BLANK)
+X_API_KEY_GAP = x_api_key(GAP)
 API_RUN = r"""(?:[^&\s"\\]|\\+[^&\s"\\])"""
 API_LABEL = "api[-_]?key="
 _EXPANSION = r"\x24\{(?:[^{}\"\\" + BRK + r"]|\\[^" + BRK + r"])*\}"
@@ -89,6 +115,7 @@ API_KEY_EXPANSION = (
 API_KEY_QUOTED = f"(?i)(?P<label>{API_LABEL}){GAP}*(?:{KEPT}|{QUOTED_VALUE})"
 
 _SERVER_RULES = tuple(re.compile(p) for p in (X_API_KEY_QUOTED, API_KEY_EXPANSION, API_KEY_QUOTED))
+_SERVER_HEADER_RULES = tuple(re.compile(p) for p in (X_API_KEY, X_API_KEY_GAP))
 
 
 def server_spans(text: str, values: set[int]) -> list[tuple[int, int]]:
@@ -196,6 +223,25 @@ def test_a_quote_that_does_not_close_at_a_word_s_end_opens_nothing(text: str, ke
     the value's first blank is the rule's own reading's to judge, as before."""
     assert server_spans(text, harness_redactions(text)[0]) == []
     assert kept in scrub(text)
+
+
+@pytest.mark.parametrize("run", range(9))
+@pytest.mark.parametrize("separator", [":", ": ", "=>", ",", "="])
+@pytest.mark.parametrize("value", ["K9v1", '"K9v1 K9v2"', "'K9v1 K9v2'", "null, next"])
+def test_a_header_s_name_reads_its_quote_after_any_run_of_backslashes(
+    run: int, separator: str, value: str
+) -> None:
+    """A header's name reads its quote after any run of backslashes, an even one included, as the
+    servers' name does, in the header's own reading and the quoted one alike: every span the
+    servers' header readings take here, the harness redacts."""
+    escape = "\\" * run
+    text = f'{{"x-api-key{escape}"{separator}{value}}}'
+    values, redactions = harness_redactions(text)
+    taken = [m.span() for rule in _SERVER_HEADER_RULES for m in rule.finditer(text)]
+    taken += server_spans(text, values)
+    assert taken
+    for s, e in taken:
+        assert any(rs <= s and e <= re_ for rs, re_ in redactions), (text, (s, e))
 
 
 def test_a_json_line_still_parses_with_its_quoted_keys_gone() -> None:

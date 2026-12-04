@@ -1602,9 +1602,10 @@ def _past_marker(text: str, at: int) -> int:
 # ends in a credential's name keeps it (``API_KEY='…'``), its value then one with the assignment's.
 # The header's name is the header rule's own (`_X_API_LABEL`), which reads its quote after any run
 # of backslashes, as the servers' does. **Where the harness differs, it takes more**: a marker
-# already standing in a quoted value is read as a value, where the servers keep it (a value the
-# harness writes there reads back as itself through the assignment rule, so a second scrub still
-# changes nothing). Each
+# already standing in a quoted value is read as a value, where the servers keep it (the marker the
+# harness writes after a credential's name reads back as itself through the assignment rule). As
+# with every rule here, a second scrub can take more, never less: a value redacted inside a quoted
+# one can leave that quote closing at a word's end, so its reading takes the rest. Each
 # reading is linear: no value crosses a bare ``"``, a ``'``'s crosses no quote at all, an escaped
 # quote's crosses no quote of its own kind but one escaped deeper than its own (an escaped ``'``'s
 # no ``"`` at all), and an expansion crosses no ``{``, ``}`` or ``"``. Each opener therefore stops the reading of the last one of its
