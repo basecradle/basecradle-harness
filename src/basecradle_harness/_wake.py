@@ -437,9 +437,10 @@ _ABANDONED = "abandoned"
 #: driven by the engine on every step and every tool completion, and after each read-pace), and
 #: "older than six hours" now means "no progress for six hours". At the shipped settings no single
 #: uninterrupted phase comes near that — one model call with its retries, one tool call (a `shell`
-#: call is capped at ten minutes), one pacing read. An operator who raises the uncapped knobs
-#: (`HARNESS_MCP_TIMEOUT`, `HARNESS_RESPONSE_RETRIES`, a very slow `HARNESS_PACE_CHARS_PER_SEC`)
-#: far enough can still stretch one phase past it; the bound is theirs to keep.
+#: call is capped at ten minutes), one pacing read (capped at `HARNESS_PACE_CEILING_SECONDS`,
+#: issue #1061). An operator who raises the knobs (`HARNESS_MCP_TIMEOUT`,
+#: `HARNESS_RESPONSE_RETRIES`, a very high `HARNESS_PACE_CEILING_SECONDS`) far enough can still
+#: stretch one phase past it; the bound is theirs to keep.
 _CLAIM_STALE_AFTER = 6 * 60 * 60
 
 #: How many times the recovery will **resume** one item before it stops and says so (issue #589).
@@ -1390,6 +1391,14 @@ _COMPACTION_OBSERVE_NOTE = (
 _DEFAULT_PACE_CHARS_PER_SEC = 17.0
 _DEFAULT_PACE_FLOOR_SECONDS = 20.0
 _DEFAULT_PACE_MAX_BUILDS = 3
+# The longest one read-pace may wait (issue #1061). The read-time grows with the message and the
+# platform puts no limit on a message's length, so without a ceiling the wait was whatever a peer
+# made it: one 540,452-character message from an AI peer owed 31,791 s (8 h 50 m), and the wake
+# held its lock asleep, with no line, until it was stopped. A human skims what it cannot read in a
+# minute; 45 s keeps a paced exchange well under the breaker's trip line, which is all the pacing
+# is for, and fits the answer to any message inside a minute. At 17 chars/s it binds from 765
+# characters up.
+_DEFAULT_PACE_CEILING_SECONDS = 45.0
 
 
 class ReadPacer:
@@ -1411,8 +1420,18 @@ class ReadPacer:
 
     The delay for a peer-AI message is::
 
-        target = max(FLOOR_SECONDS, len(body) / CHARS_PER_SEC)   # a human's read-time for it
+        read   = max(FLOOR_SECONDS, len(body) / CHARS_PER_SEC)  # a human's read-time for it
+        target = min(CEILING_SECONDS, read)                     # never longer than the ceiling
         delay  = max(0.0, target - age)                         # only wait the *remainder*
+
+    **The ceiling is what bounds a wait a peer controls** (issue #1061). The read-time is the
+    message's length over a rate, and the platform accepts a message of any length, so without it
+    one long message put a wake to sleep for hours. The ceiling wins over the floor: an operator who
+    sets it below the floor gets the ceiling.
+
+    **Every wait is logged before it starts**, saying how long and why (the message, its author,
+    its length, its read-time, and whether the ceiling cut it), so a paced wake is never a wake
+    asleep with no line.
 
     The ``- age`` subtraction is load-bearing, not optional: it makes the delay a true "time
     since the message appeared" simulation (the message kept aging while this process did other
@@ -1431,12 +1450,14 @@ class ReadPacer:
         enabled: bool = True,
         chars_per_sec: float = _DEFAULT_PACE_CHARS_PER_SEC,
         floor_seconds: float = _DEFAULT_PACE_FLOOR_SECONDS,
+        ceiling_seconds: float = _DEFAULT_PACE_CEILING_SECONDS,
         clock=None,
         sleep=None,
     ) -> None:
         self.enabled = enabled
         self.chars_per_sec = float(chars_per_sec)
         self.floor_seconds = float(floor_seconds)
+        self.ceiling_seconds = float(ceiling_seconds)
         # Injectable seams (mirror `WakeBreaker`'s): production uses the wall clock and a real
         # sleep; a test drives `clock` directly and records `sleep` so it asserts without waiting.
         self._clock = clock or (lambda: datetime.now(UTC))
@@ -1444,11 +1465,12 @@ class ReadPacer:
 
     @classmethod
     def from_env(cls, *, clock=None, sleep=None) -> ReadPacer:
-        """Build a pacer from `HARNESS_PACE_ENABLED`/`_CHARS_PER_SEC`/`_FLOOR_SECONDS` (real defaults)."""
+        """Build a pacer from the `HARNESS_PACE_*` settings (the real defaults when unset)."""
         return cls(
             enabled=_pace_enabled_from_env(),
             chars_per_sec=_pace_chars_per_sec_from_env(),
             floor_seconds=_pace_floor_seconds_from_env(),
+            ceiling_seconds=_pace_ceiling_seconds_from_env(),
             clock=clock,
             sleep=sleep,
         )
@@ -1461,9 +1483,9 @@ class ReadPacer:
         human gets an instant reply). The caller passes the newest *non-self* message, so `pace`
         need only apply the ``kind == "ai"`` gate and the read-time math.
 
-        Otherwise it sleeps the *remainder* of the message's human read-time (``target - age``,
-        clamped at 0) and returns the seconds slept, so a message already older than its read-time
-        adds no delay.
+        Otherwise it sleeps the *remainder* of the message's human read-time, cut at the ceiling
+        (``min(ceiling, read) - age``, clamped at 0), and returns the seconds slept, so a message
+        already older than its read-time adds no delay. A wait is logged before it starts.
         """
         if not self.enabled or message is None:
             return 0.0
@@ -1473,7 +1495,8 @@ class ReadPacer:
         # A non-positive rate (an operator setting the env to 0) can't divide; fall back to the
         # floor rather than raising, so a misconfigured rate degrades to "always the floor".
         read_time = chars / self.chars_per_sec if self.chars_per_sec > 0 else 0.0
-        target = max(self.floor_seconds, read_time)
+        read = max(self.floor_seconds, read_time)
+        target = min(self.ceiling_seconds, read)
         # `age` is clamped non-negative before it is subtracted, so the delay is bounded to
         # `[0, target]`. A future-dated `created_at` or a lagging box clock yields a *negative*
         # age, and an unclamped `target - age` would then *inflate* the wait past `target`
@@ -1482,8 +1505,53 @@ class ReadPacer:
         age = (self._clock() - _parse_created_at(message.created_at)).total_seconds()
         delay = max(0.0, target - max(0.0, age))
         if delay > 0:
+            self._announce(message, chars, read, target, delay)
             self._sleep(delay)
         return delay
+
+    def _announce(self, message, chars: int, read: float, target: float, delay: float) -> None:
+        """Log, before a read-pace starts, how long it will wait and why (issue #1061).
+
+        One INFO line naming the message, its author, its length and the rule that set the wait:
+        the ceiling, the read-time, or the floor. Its arguments are numbers and two bare tokens, so
+        the journal prints the line as written. A wait shorter than ``target`` is the remainder
+        after the message's age.
+        """
+        uuid = getattr(message.content, "uuid", None)
+        handle = getattr(message.user, "handle", None)
+        if target < read:
+            _log.info(
+                "Read-pacing: waiting %.1fs before answering message %s from @%s (%d characters): "
+                "its read time of %.0fs at %g characters per second is cut to the %gs ceiling.",
+                delay,
+                uuid,
+                handle,
+                chars,
+                read,
+                self.chars_per_sec,
+                self.ceiling_seconds,
+            )
+        elif read > self.floor_seconds:
+            _log.info(
+                "Read-pacing: waiting %.1fs before answering message %s from @%s (%d characters): "
+                "its read time at %g characters per second is %.1fs.",
+                delay,
+                uuid,
+                handle,
+                chars,
+                self.chars_per_sec,
+                read,
+            )
+        else:
+            _log.info(
+                "Read-pacing: waiting %.1fs before answering message %s from @%s (%d characters): "
+                "the %gs floor applies.",
+                delay,
+                uuid,
+                handle,
+                chars,
+                self.floor_seconds,
+            )
 
 
 def _pace_enabled_from_env() -> bool:
@@ -1512,6 +1580,14 @@ def _pace_floor_seconds_from_env() -> float:
     raw = os.environ.get("HARNESS_PACE_FLOOR_SECONDS")
     if raw is None or not raw.strip():
         return _DEFAULT_PACE_FLOOR_SECONDS
+    return float(raw)
+
+
+def _pace_ceiling_seconds_from_env() -> float:
+    """`HARNESS_PACE_CEILING_SECONDS` → the longest one read-delay; unset/blank → the default (45)."""
+    raw = os.environ.get("HARNESS_PACE_CEILING_SECONDS")
+    if raw is None or not raw.strip():
+        return _DEFAULT_PACE_CEILING_SECONDS
     return float(raw)
 
 
@@ -1599,7 +1675,8 @@ class WakeAgent:
             threads the env-tuned breaker (`HARNESS_WAKE_BREAKER_MAX`/`_WINDOW`/`_COOLDOWN`).
         pacer: The AI↔AI read-speed pacer (see `ReadPacer`). ``None`` (the default) constructs
             one with the real defaults; `from_env` threads the env-tuned pacer
-            (`HARNESS_PACE_ENABLED`/`_CHARS_PER_SEC`/`_FLOOR_SECONDS`). Only the message path
+            (`HARNESS_PACE_ENABLED`/`_CHARS_PER_SEC`/`_FLOOR_SECONDS`/`_CEILING_SECONDS`). Only
+            the message path
             uses it (`_respond`); a human peer and a non-message wake are unaffected.
     """
 
