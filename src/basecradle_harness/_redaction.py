@@ -277,14 +277,23 @@ _PREFIX_RULES = re.compile("|".join(_rule(i, *rule) for i, rule in enumerate(_PR
 #:
 #: **A quote is escaped at any depth, in the header's label and its value's opener alike** (issue
 #: #935): JSON inside two nested JSON strings writes ``\\\"`` (three backslashes), and a header
-#: escaped that deep once matched neither, so the whole header shipped. The value's opener reads
-#: the piece the ``api_key=`` opener reads (`_ESCAPE`): none, or an odd run of backslashes; after an
-#: even run the quote is a real one (``{"x-api-key":"\\","k":"v"}``), never taken. **The label's
-#: quote is read after any run** (issue #1055), as the servers' header name reads it, so the
-#: harness never takes less than they do: after an even run the name is ``x-api-key\`` and its
-#: value goes all the same, the value of a field named all but exactly the header. The value's run
-#: stops at a backslash, so the escaped close stays as deep as it came and the JSON still parses. **The
-#: even-run reading is exact for the outermost string only**: one encoding pass turns a run of
+#: escaped that deep once matched neither, so the whole header shipped. **Both read their quote
+#: after any run of backslashes**, as the servers' header reading does, so the harness never takes
+#: less than they do: the label since issue #1055 (after an even run the name is ``x-api-key\`` and
+#: its value goes all the same, the value of a field named all but exactly the header), and the
+#: value's opener since issue #1057 (`_X_API_OPENER`), where ``x-api-key: \\"K9…`` once shipped
+#: whole while the servers took it. The value's run stops at a backslash, so an escaped close stays
+#: as deep as it came. **The stated cost** (issue #1057, the capital's decision: a record that stops
+#: parsing is a cost, a shipped key is a leak): after an even run the quote is a real one, the close
+#: of the string the header stands in, and it is read as the value's opener. Where structure and
+#: the next string's quote follow it, it opens nothing (`_closes`, issue #939) and the string keeps
+#: its close (``{"h":"x-api-key: \\","k":"v"}``); before a number, a literal, an object or an array
+#: (``["x-api-key: \\",1]``) that string loses its close and the record no longer parses, as one
+#: whose value ended in no backslash at all (``["x-api-key: ",1]``) already did not.
+#:
+#: **The ``api_key=`` opener and a JSON member's read a quote after none or an odd run** (`_ESCAPE`,
+#: issues #934 and #943): after an even run the quote is a real one (``{"h":"api_key=\\","k":"v"}``),
+#: never taken. **The even-run reading is exact for the outermost string only**: one encoding pass turns a run of
 #: ``n`` before a quote into ``2n + 1``, so an inner string whose value ends in an even run reaches
 #: the text as an odd one, and its real close is read as an opener. Where structure and the next
 #: string's quote follow that close, the opener opens nothing (`_closes`, issue #939) and the inner
@@ -312,7 +321,7 @@ _SCHEME_LETTERS = _BEARER_SHAPE["scheme"]
 _SCHEME = f"(?i:{_SCHEME_LETTERS})"
 _TOKEN = f"{_BEARER_SHAPE['token']}{{{_BEARER_SHAPE['minimum_token']},}}"
 _X_API_LABEL = rf"(?i:{_names('headers')})(?:\\*[\"']{_GAP_CHAR}*(?:=>|[:=,])|{_GAP_CHAR}*(?::|=>))"
-_X_API_OPENER = rf"{_GAP_CHAR}*(?:b?{_ESCAPE}[\"']{_GAP_CHAR}*)?"
+_X_API_OPENER = rf"{_GAP_CHAR}*(?:b?\\*[\"']{_GAP_CHAR}*)?"
 _X_API_RUN = r"[^\s\"'&\\]"
 _SCHEME_WORDS = rf"(?:{_SCHEME}{_GAP_CHAR}+)*"
 _X_API_KEY = re.compile(

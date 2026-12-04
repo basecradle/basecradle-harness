@@ -918,9 +918,11 @@ def test_an_x_api_key_header_escaped_deeper_than_once_is_redacted(text, scrubbed
 
 @pytest.mark.parametrize("value", ["\\", "\\\\", "x\\", "K9\\\\"])
 @pytest.mark.parametrize("separators", [(",", ":"), (", ", ": ")])
-def test_a_header_quote_after_an_even_run_of_backslashes_is_no_opener(value, separators):
-    # As for `api_key=` (#934): the quote after an even run closes the JSON string, and taken as an
-    # escaped opener the value ran on past it, and the line no longer parsed.
+def test_a_header_close_after_an_even_run_before_the_next_member_opens_nothing(value, separators):
+    # The quote after an even run closes the JSON string. Since #1057 the header's value opener reads
+    # it as an opener, as the servers' does, and before the next member's structure and quote it
+    # opens nothing (`_closes`, #939), so the line still parses (the cost where it does not:
+    # `test_the_stated_cost_a_real_close_after_an_even_run_is_read_as_the_opener`).
     line = json.dumps({"h": f"x-api-key: {value}", "k": "v"}, separators=separators)
     assert json.loads(scrub(line))["k"] == "v"
 
