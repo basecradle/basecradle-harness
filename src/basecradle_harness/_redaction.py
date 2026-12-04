@@ -1745,9 +1745,6 @@ def _literal_spans(rule: re.Pattern[str], text: str, values: set[int]) -> Iterat
         pos = end
 
 
-_GAP_AFTER = re.compile(_GAP_CHAR + r"+\Z")
-
-
 def _reach_back(text: str, at: int, floor: int, reach: int) -> int:
     """Where a label that ends at `at` may start, at the earliest: `reach` characters back, a gap
     character (`_GAP_CHAR`) not counted, since a label may hold a gap of any length, and no further
@@ -1817,7 +1814,10 @@ def _closes(match: re.Match[str]) -> bool:
     (``api_key=\\"\\\\"``, a quote and an escaped backslash), since structure, never a backslash,
     follows a close. The query rule's value has no opener (issue #939 left it as it was), so this
     never judges it."""
-    opener = _GAP_AFTER.sub("", match.groupdict().get("opener") or "")  # its quote, not its gap
+    opener = match.groupdict().get("opener") or ""
+    # Its quote, not its gap: walked back once, since a pattern anchored at the end (``gap+\Z``)
+    # retries from every gap character and is quadratic in a long gap.
+    opener = opener[: _before_escapes_and_gaps(opener, len(opener), 0, escapes=False)]
     if not opener or opener[-1] != '"':
         return False
     value = match.group("value").rstrip("\\")
