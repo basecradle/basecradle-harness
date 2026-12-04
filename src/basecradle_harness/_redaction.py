@@ -762,9 +762,10 @@ _NAME_END_REACH = max(len(word) for word in CREDENTIAL_WORDS) + len(CREDENTIAL_T
 #
 # A credential's value is read here exactly as the router reads it (basecradle-router#506 and #510,
 # merged as `a8e8f5f`: `logfmt._shell_word_end` and `logfmt._value_end`; issue #934; a JSON-escaped
-# quote, basecradle-router#580 at `dae92be`, issue #1058), so both writers on a box leave the same
-# bytes where a value stood; `tests/router_reading.py` carries the router's functions verbatim and
-# `tests/test_credential_assignment.py` holds the two readings equal on fuzzed text. Two additions
+# quote, basecradle-router#580, read a second time without it, #578 at `443aee6`; issue #1058), so
+# both writers on a box leave the same bytes where a value stood; `tests/router_reading.py` carries
+# the router's functions verbatim and `tests/test_credential_assignment.py` holds the two readings
+# equal on fuzzed text. Two additions
 # change nothing the reading returns: `limit`, which only `bounded` passes (the reading goes no
 # further than it, and a value that reaches it is reported as ending there), and `opened`, through
 # which `_quoted_spans` learns what a word left open at a record break (issue #1039).
@@ -1230,20 +1231,39 @@ def redact_credentials(text: str) -> str:
     of a credential name standing in it outside a quote (the review of #926). An empty value (a
     space, a record break or the text's end follows the ``=``) has nothing to hide and is left as it
     is. Linear in `text`, and idempotent: a marker where the canary's run would end after it is a
-    whole value. The router's function of the same name, byte for byte in what it returns
-    (basecradle-router#506), and one of the rules `scrub` takes the union of."""
+    whole value. Every value is read twice, with a JSON-escaped piece and without one, and one marker
+    is written over every character either reading hides (`_assignments`, issue #1058). The router's
+    function of the same name, byte for byte in what it returns (basecradle-router#506), and one of
+    the rules `scrub` takes the union of."""
     out: list[str] = []
     pos = 0
-    for _, start, end in _credential_spans(text):
+    for _, start, end in _assignments(text):
+        if end == start:
+            continue  # an empty value hides nothing
         if start <= pos:  # a value inside the last one's, or one it touches (`_credential_spans`)
             pos = max(pos, end)
             continue
         out.append(text[pos:start])
-        if end > start:
-            out.append(REDACTED_VALUE)
+        out.append(REDACTED_VALUE)
         pos = end
     out.append(text[pos:])
     return "".join(out)
+
+
+def _assignments(text: str, limit: int | None = None) -> Iterator[tuple[int, int, int]]:
+    """Every credential-named assignment `_credential_spans` reads, read twice: with a JSON-escaped
+    piece (`_escaped_quote_end`) and without one, the two readings merged in order of their names.
+
+    A piece only ever lengthens a value, but a value it lengthens can take a later name as a quote's
+    text (``A_TOKEN=\\"a b\\",'B_TOKEN=' K9…``, whose word now runs to the blank after
+    ``'B_TOKEN='``), and that name is then never searched, where the reading without the piece finds
+    it and reads its own value on (issue #1058). So every reader of the assignments takes both:
+    `redact_credentials` writes one marker over every character either hides, as the router's does
+    (basecradle-router#578 at `443aee6`, whose second pass is its reading before the piece),
+    `scrub` merges both into its spans, and `bounded` backs a cut off every value either reaches."""
+    return heapq.merge(
+        _credential_spans(text, limit, pieces=True), _credential_spans(text, limit, pieces=False)
+    )
 
 
 #: One character of the run every **length-gated** redaction rule matches — this module's
@@ -1322,9 +1342,9 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
 
     - **A credential-named assignment** (issue #918), reached when the cut halves its
       `REDACTED_VALUE` or its value runs to the cut's very edge, where the ``…`` would be glued to
-      it. The assignments are the ones `redact_credentials` reads, found as it finds them, so a name
-      inside another's value (``A_TOKEN='B_TOKEN=x y …``) is that value's text and never stands for
-      it.
+      it. The assignments are the ones `redact_credentials` reads, found as it finds them, by both
+      of its readings (`_assignments`), so a name inside another's value (``A_TOKEN='B_TOKEN=x y
+      …``) is that value's text and never stands for it.
     - **A literal rule's label** (issue #931): ``?token=``, ``api_key=``, an ``x-api-key:`` header,
       a heartbeat URL or a credential-named JSON member up to its value's opener (issue #943),
       reached when the head, its trailing blanks gone, ends past the label and inside what its
@@ -1343,7 +1363,7 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
     glued before it), never keep a label that should go. Returns the cut and where the value of the last assignment it keeps ends, or
     ``None`` when it keeps none."""
     found: list[tuple[int, int, int]] = []  # an assignment's name start, -1 and its value end
-    for name_start, start, end in _credential_spans(text, cut):
+    for name_start, start, end in _assignments(text, cut):
         if end == start < cut and _GAP.match(text, start, cut).end() >= cut:
             end = cut  # nothing but a gap to the cut: a later scrub reads the `…` as the value
         found.append((name_start, -1, end))
@@ -1528,24 +1548,17 @@ def scrub_parts_counted(parts: Sequence[str]) -> tuple[list[str], list[int]]:
 
 def _spans(text: str) -> tuple[set[int], Iterator[tuple[int, int]]]:
     """Every rule's spans of `text`, in order, and where each credential name's value starts in it,
-    empty values included: what `_redactions` merges (`scrub_counted`).
-
-    **The assignment rule is read twice, with a JSON-escaped piece and without one** (issue #1058).
-    A piece (`_escaped_quote_end`) only ever lengthens a value, but a value it lengthens can take a
-    later name as a quote's text (``A_TOKEN=\\"a b\\",'B_TOKEN=' K9…``, whose word now runs to the
-    blank after ``'B_TOKEN='``), and that name is then never searched, where the reading without the
-    piece found it and read its own value on. The scrub takes the union of the two readings, so it
-    never takes less than either: `redact_credentials` is the router's reading alone."""
+    empty values included: what `_redactions` merges (`scrub_counted`). The assignments are read
+    both ways `redact_credentials` reads them (`_assignments`)."""
     values: set[int] = set()
     assignments: list[tuple[int, int]] = []
-    for pieces in (True, False):
-        for _, start, end in _credential_spans(text, pieces=pieces):
-            values.add(start)
-            if end > start:
-                assignments.append((start, end))
+    for _, start, end in _assignments(text):
+        values.add(start)
+        if end > start:
+            assignments.append((start, end))
     spans = heapq.merge(
         _value_spans(text),
-        sorted(assignments),
+        assignments,
         (_heartbeat_span(match) for match in _HEARTBEAT_RUN.finditer(text)),
         _literal_spans(_X_API_KEY, text, values),
         _literal_spans(_QUERY, text, values),

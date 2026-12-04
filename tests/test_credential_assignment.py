@@ -513,7 +513,7 @@ def test_the_routers_reading_is_carried_byte_for_byte():
     source = Path(router_reading.__file__).read_text(encoding="utf-8")
     excerpt = source.split("import re\n\n", 1)[1]
     digest = hashlib.sha256(excerpt.encode()).hexdigest()
-    assert digest == "c4a86521d7305a0f68efa1c6ed6292068782c2269e84e9795a2f70005d40800c"
+    assert digest == "4090886f9dbb3661e959093bffe781f869df9145a38a9b2dda0e760005316f8e"
     assert digest in source
 
 
@@ -562,6 +562,13 @@ def _held_to_the_router(pieces: list[str], seed: int, texts: int) -> int:
             assert _value_end(text, start, gaps=False) == routers, (repr(text), start)
             word = router_reading._shell_word_end(text, start)
             assert _shell_word_end(text, start) == word, (repr(text), start)
+            # The reading without a JSON-escaped piece, the router's second pass (#578, `443aee6`).
+            assert _value_end(text, start, gaps=False, pieces=False) == (
+                router_reading._value_end(text, start, pieces=False)
+            ), (repr(text), start)
+            assert _shell_word_end(text, start, pieces=False) == (
+                router_reading._shell_word_end(text, start, pieces=False)
+            ), (repr(text), start)
             assert ours >= routers, (repr(text), start)
             if not wide and not _wide_gap_at(text, start):
                 assert ours == routers, (repr(text), start)
@@ -658,7 +665,7 @@ def test_the_routed_shapes_are_read_as_the_router_reads_them(text, redacted, can
     ],
 )
 def test_a_json_escaped_value_goes_whole(text, redacted, canary):
-    # The router's cases (basecradle-router#580, at `dae92be`), written alike by both writers.
+    # The router's cases (basecradle-router#580, at `443aee6`), written alike by both writers.
     for redact in (redact_credentials, router_reading.redact_credentials, scrub):
         assert redact(text) == redacted
     assert redact_credentials(redacted) == redacted == scrub(redacted)
@@ -707,8 +714,8 @@ def test_a_marker_read_again_and_a_quoted_token_take_the_piece_whole(text, scrub
     ("text", "scrubbed"),
     [
         # A value the piece lengthens takes a later name as a quote's text, and the reading never
-        # searches that name; the scrub also reads without the piece, finds the name, and takes
-        # its value, so it never keeps what 0.224.0 took.
+        # searches that name; each writer also reads without the piece, finds the name, and takes
+        # its value, so none keeps what 0.224.0 took (the router's at `443aee6` alike).
         (
             f"A_TOKEN=\\\"a b\\\",'B_TOKEN=' {FAKE_TOKEN}",
             "A_TOKEN='<a redacted value>'",
@@ -725,8 +732,9 @@ def test_a_marker_read_again_and_a_quoted_token_take_the_piece_whole(text, scrub
         ),
     ],
 )
-def test_the_scrub_reads_the_value_without_the_piece_too(text, scrubbed, canary):
-    assert scrub(text) == scrubbed
+def test_every_writer_reads_the_value_without_the_piece_too(text, scrubbed, canary):
+    for redact in (redact_credentials, router_reading.redact_credentials, scrub):
+        assert redact(text) == scrubbed, redact
     assert silent(canary, scrubbed)
 
 
