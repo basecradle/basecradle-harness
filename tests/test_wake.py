@@ -3802,7 +3802,9 @@ def test_every_wake_of_one_process_is_counted(platform, tmp_path):
     assert _counted(tmp_path) == 2
 
 
-def test_a_wake_killed_mid_hold_leaves_its_trip_for_the_next_wake_to_finish(platform, tmp_path):
+def test_a_wake_killed_mid_hold_leaves_its_trip_for_the_next_wake_to_finish(
+    platform, tmp_path, caplog
+):
     """The reset is written *after* the hold, never before. A wake the box kills while it waits has
     not served its cooldown, so its trip must still stand for the next wake with work to finish —
     and the message it was carrying, claimed and never shown to the model, is answered then."""
@@ -3826,9 +3828,19 @@ def test_a_wake_killed_mid_hold_leaves_its_trip_for_the_next_wake_to_finish(plat
     assert MarkStore(tmp_path).get(TIMELINE_UUID) == M1
 
     clock.advance(20)
-    posted = _wake_with_breaker(tmp_path, provider, clock, max_wakes=1).wake()
+    caplog.clear()
+    seen: list[list[str]] = []
+    clock.on_sleep = lambda: seen.append([m for m in caplog.messages if m.startswith("Holding")])
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        posted = _wake_with_breaker(tmp_path, provider, clock, max_wakes=1).wake()
 
     assert clock.slept == [40.0]
+    # A standing trip writes no trip line, so its hold is announced before it starts (issue #1061).
+    announced = (
+        f"Holding 40.0s for the wake breaker before answering on timeline {TIMELINE_UUID}: a "
+        "trip there is still standing, and this is the rest of its 60s cooldown."
+    )
+    assert seen == [[announced]]
     assert len(posted) == 1
     assert provider.prompts[-1] == "[2026-06-04T00:00:00.000Z] john: two"
     assert MarkStore(tmp_path).get(TIMELINE_UUID) == M2
@@ -4409,7 +4421,7 @@ def test_a_wait_cut_by_the_ceiling_is_logged_before_it_starts(caplog):
 
     expected = (
         f"Read-pacing: waiting 45.0s before answering message {M0} from @briggs (540452 "
-        "characters): its read time of 31791s at 17 characters per second is cut to the 45s "
+        "characters): its read time of 31791.3s at 17 characters per second is cut to the 45s "
         "ceiling."
     )
     assert seen == [[expected]]  # logged before the sleep began, not after it
@@ -4438,6 +4450,23 @@ def test_a_wait_at_the_read_time_or_the_floor_is_logged_with_its_reason(caplog):
         "the 20s floor applies."
     )
     assert _pace_lines(caplog) == [at_read, at_floor]
+
+
+def test_a_floor_above_the_ceiling_is_named_as_the_floor(caplog):
+    """A ceiling below the floor cuts the floor, and the line says so: no read-time is claimed."""
+    message = _pace_msg("ok")
+    message.content.uuid = M0
+    message.user.handle = "briggs"
+    pacer, _sleep = _pacer(ceiling_seconds=5)
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        pacer.pace(message)
+
+    cut = (
+        f"Read-pacing: waiting 5.0s before answering message {M0} from @briggs (2 characters): "
+        "the 20s floor is cut to the 5s ceiling."
+    )
+    assert _pace_lines(caplog) == [cut]
 
 
 def test_no_wait_logs_no_line(caplog):

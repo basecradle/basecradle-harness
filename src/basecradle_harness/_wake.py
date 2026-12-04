@@ -1513,22 +1513,33 @@ class ReadPacer:
         """Log, before a read-pace starts, how long it will wait and why (issue #1061).
 
         One INFO line naming the message, its author, its length and the rule that set the wait:
-        the ceiling, the read-time, or the floor. Its arguments are numbers and two bare tokens, so
+        the ceiling (cutting the read-time, or a floor set above it), the read-time, or the floor. Its arguments are numbers and two bare tokens, so
         the journal prints the line as written. A wait shorter than ``target`` is the remainder
         after the message's age.
         """
         uuid = getattr(message.content, "uuid", None)
         handle = getattr(message.user, "handle", None)
-        if target < read:
+        if target < read and read > self.floor_seconds:
             _log.info(
                 "Read-pacing: waiting %.1fs before answering message %s from @%s (%d characters): "
-                "its read time of %.0fs at %g characters per second is cut to the %gs ceiling.",
+                "its read time of %.1fs at %g characters per second is cut to the %gs ceiling.",
                 delay,
                 uuid,
                 handle,
                 chars,
                 read,
                 self.chars_per_sec,
+                self.ceiling_seconds,
+            )
+        elif target < read:
+            _log.info(
+                "Read-pacing: waiting %.1fs before answering message %s from @%s (%d characters): "
+                "the %gs floor is cut to the %gs ceiling.",
+                delay,
+                uuid,
+                handle,
+                chars,
+                self.floor_seconds,
                 self.ceiling_seconds,
             )
         elif read > self.floor_seconds:
@@ -2450,6 +2461,16 @@ class WakeAgent:
                     cooldown=self.breaker.cooldown,
                     hold=decision.hold,
                 ),
+            )
+        elif decision.hold > 0:
+            # A trip found standing (its holder was killed mid-hold) is served without a trip line
+            # of its own, so the wait is announced here before it starts (issue #1061).
+            _log.warning(
+                "Holding %.1fs for the wake breaker before answering on timeline %s: a trip there "
+                "is still standing, and this is the rest of its %gs cooldown.",
+                decision.hold,
+                self.timeline_uuid,
+                self.breaker.cooldown,
             )
         self._breaker_hold(decision.hold)
         self._breaker_held = decision.hold > 0
