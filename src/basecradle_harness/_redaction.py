@@ -1701,10 +1701,14 @@ def _literal_spans(rule: re.Pattern[str], text: str, values: set[int]) -> Iterat
     A label's value may open with a gap (`_GAP`, issue #1035), and a control character is also a
     character of the value's run, so a label in the value can stand before a gap of any length the
     value took. Each place is therefore taken before the backslashes **and** the gap characters
-    that end the value there, and `_LITERAL_REACH` is searched before that.
+    that end the value there, and `_LITERAL_REACH` is searched before that. **A gap inside the
+    label costs no reach** (`_reach_back`, issue #1057): a header's label may hold one of any length
+    between its name and its separator, and between its separator and its value's ``b``
+    (``x-api-key<gap>:``, ``x-api-key:<gap>b``), and a fixed count of characters back left such a
+    label's name outside the search, so the value after it went to no rule.
 
-    So only `_LITERAL_REACH` before each is searched, and the rule stays linear. In order, since each
-    span starts no earlier than the one before it ends."""
+    So only `_LITERAL_REACH` characters before each, gap characters not counted, are searched, and
+    the rule stays linear. In order, since each span starts no earlier than the one before it ends."""
     reach, labelled = _LITERAL_REACH[rule], "label" in rule.groupindex
     pos = 0
     while (match := _literal_search(rule, text, pos)) is not None:
@@ -1712,10 +1716,10 @@ def _literal_spans(rule: re.Pattern[str], text: str, values: set[int]) -> Iterat
         while True:
             floor = last.start("value")
             stop = _before_escapes_and_gaps(text, end, floor)
-            places: list[Iterable[int]] = [range(max(floor, stop - reach), end)]
+            places: list[Iterable[int]] = [range(_reach_back(text, stop, floor, reach), end)]
             if (glued := last.start("glued")) >= 0:
                 start = _before_escapes_and_gaps(text, glued, floor)
-                places.append(range(max(floor, start - reach), glued))
+                places.append(range(_reach_back(text, start, floor, reach), glued))
             inner = next(
                 (
                     m
@@ -1742,6 +1746,17 @@ def _literal_spans(rule: re.Pattern[str], text: str, values: set[int]) -> Iterat
 
 
 _GAP_AFTER = re.compile(_GAP_CHAR + r"+\Z")
+
+
+def _reach_back(text: str, at: int, floor: int, reach: int) -> int:
+    """Where a label that ends at `at` may start, at the earliest: `reach` characters back, a gap
+    character (`_GAP_CHAR`) not counted, since a label may hold a gap of any length, and no further
+    back than `floor` (`_literal_spans`)."""
+    while at > floor and reach > 0:
+        at -= 1
+        if not _ONE_GAP_CHAR.match(text, at):
+            reach -= 1
+    return at
 
 
 def _before_escapes_and_gaps(text: str, at: int, floor: int, *, escapes: bool = True) -> int:

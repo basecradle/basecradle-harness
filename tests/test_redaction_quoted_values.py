@@ -475,7 +475,33 @@ def test_every_header_span_the_harness_leaves_to_the_servers_is_sorted_by_cause(
             for cause in set(_leftover_causes(text)):
                 assert cause != "unsorted", text
                 counts[cause] = counts.get(cause, 0) + 1
-    assert set(counts) <= {"structure", "control"}
+    # Both causes are reached, so the sort is held to something (266 and 41 texts when written).
+    assert counts["structure"] > 100
+    assert counts["control"] > 10
+
+
+@pytest.mark.parametrize("gap", [0, 1, 7, 8, 12, 40])
+@pytest.mark.parametrize("run", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "inner",
+    [
+        'x-api-key{gap}:{escape}"',
+        'x-api-key:{gap}b{escape}"',
+        "x-api-key{gap}=>{gap}{escape}'",
+    ],
+)
+def test_a_label_holding_a_gap_inside_a_value_is_read_on(gap: int, run: int, inner: str) -> None:
+    """A header's label may hold a gap of any length (issue #1035), and where one stands inside
+    another header's value, the read-on (`_literal_spans`) reaches its name whatever the gap's
+    length: a gap costs it no reach (issue #1057). Until then a gap of eight control characters put
+    the name out of reach, and the key after it shipped while the servers took it."""
+    escape = "\\" * run
+    text = 'x-api-key: \\\\"' + inner.format(gap="\x01" * gap, escape=escape) + "K9abcdefgh n=1"
+    assert "K9abcdefgh" not in scrub(text)
+    _, redactions = harness_redactions(text)
+    for rule in _SERVER_HEADER_RULES:
+        for m in rule.finditer(text):
+            assert any(rs <= m.start() and m.end() <= re_ for rs, re_ in redactions), (text, m)
 
 
 def test_the_widened_opener_stays_linear() -> None:
