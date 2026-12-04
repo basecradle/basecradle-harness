@@ -364,3 +364,156 @@ def test_the_readings_stay_linear() -> None:
         started = time.perf_counter()
         scrub(text)
         assert time.perf_counter() - started < 2.0, text[:40]
+
+
+# --- the header value's opener reads its quote after any run of backslashes (issue #1057) -------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The issue's two rows: after an even run the servers take the value, and so does the harness.
+        ('x-api-key: \\\\"K9abcdef', REDACTED),
+        ("x-api-key: \\\\'K9abcdef n=1", f"{REDACTED} n=1"),
+        # Four backslashes, a bytes literal's quote, and the separators after a quoted name.
+        ('x-api-key => \\\\\\\\"K9abcdef', REDACTED),
+        ("x-api-key: b\\\\'K9abcdef", REDACTED),
+        ("'x-api-key', \\\\'K9abcdef", f"'{REDACTED}"),
+    ],
+)
+def test_a_header_value_s_opener_reads_its_quote_after_an_even_run(
+    text: str, expected: str
+) -> None:
+    assert scrub(text) == expected
+    assert scrub(expected) == expected
+
+
+@pytest.mark.parametrize("run", range(9))
+@pytest.mark.parametrize("label", ["x-api-key:", "x-api-key: ", "X_API_KEY =>", '"x-api-key": '])
+@pytest.mark.parametrize("quote", ['"', "'", "b'"])
+def test_a_header_value_s_opener_reads_its_quote_after_any_run_of_backslashes(
+    run: int, label: str, quote: str
+) -> None:
+    """Every span the servers' header readings take of a value opened by a quote after `run`
+    backslashes, the harness redacts, and the key never ships."""
+    escape = "\\" * run
+    text = f"{label}{quote[:-1]}{escape}{quote[-1]}K9abcdef n=1"
+    _, redactions = harness_redactions(text)
+    taken = [m.span() for rule in _SERVER_HEADER_RULES for m in rule.finditer(text)]
+    assert taken
+    for s, e in taken:
+        assert any(rs <= s and e <= re_ for rs, re_ in redactions), (text, (s, e))
+    assert "K9abcdef" not in scrub(text)
+
+
+def test_the_stated_cost_a_real_close_after_an_even_run_is_read_as_the_opener() -> None:
+    """The capital's decision on issue #1057: after an even run the quote is the close of the string
+    the header stands in. Where structure and the next string's quote follow it, it opens nothing
+    (issue #939) and the record parses; before a number, a literal, an object or an array, the
+    string loses its close, as one whose value ended in no backslash already did."""
+    kept = '{"h":"x-api-key: \\\\","k":"v"}'
+    assert scrub(kept) == kept
+    assert json.loads(scrub(kept)) == {"h": "x-api-key: \\", "k": "v"}
+    for line in ('["x-api-key: \\\\",1]', '["x-api-key: \\\\",null]', '["x-api-key: ",1]'):
+        assert scrub(line) == f'["{REDACTED}'
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(scrub(line))
+
+
+#: A header's name, wherever it stands in a span the servers take (`_leftover_causes`).
+_X_NAME = re.compile(x_name(GAP))
+_GAP_CHAR = re.compile(GAP)
+_STRUCTURE = frozenset(",:}]")
+
+
+def _leftover_causes(text: str) -> list[str]:
+    """Why each span the servers' header readings take of `text` is not inside a redaction `scrub`
+    writes, read from the characters of it no redaction covers, a header's name taken out:
+
+    - ``structure``: what is left is JSON's structure (``,``, ``:``, ``}``, ``]``) beside quotes,
+      backslashes and gaps. The servers read a value of structure after a quote; the harness reads
+      that quote as the close of the string the header stands in, which opens nothing (`_closes`,
+      issue #939), because taking it would break the record and holds no key.
+    - ``control``: what is left is control characters beside quotes, backslashes and blanks. The
+      servers' reading before the gap (`BLANK`, which they keep beside the gap reading) takes a
+      control character after the separator as a value; the harness reads it as a gap (issue
+      #1035), and what follows it opened nothing.
+
+    Anything else is ``unsorted``: a span the harness ends earlier than the servers do for a reason
+    no one has named."""
+    _, redactions = harness_redactions(text)
+    covered = {i for s, e in redactions for i in range(s, e)}
+    causes = []
+    for rule in _SERVER_HEADER_RULES:
+        for match in rule.finditer(text):
+            s, e = match.span()
+            if any(rs <= s and e <= re_ for rs, re_ in redactions):
+                continue
+            names = {i for m in _X_NAME.finditer(text, s, e) for i in range(m.start(), m.end())}
+            left = [text[i] for i in range(s, e) if i not in covered and i not in names]
+            core = {c for c in left if c not in "\\\"'" and not _GAP_CHAR.fullmatch(c)}
+            if core and core <= _STRUCTURE:
+                causes.append("structure")
+            elif not core and any(_GAP_CHAR.fullmatch(c) and not c.isspace() for c in left):
+                causes.append("control")
+            else:
+                causes.append("unsorted")
+    return causes
+
+
+def test_every_header_span_the_harness_leaves_to_the_servers_is_sorted_by_cause() -> None:
+    """On the parity fuzz (12,000 texts), every span the servers' header readings take that no
+    redaction `scrub` writes holds is left for a named cause, and none leaves a character of a key:
+    only a header's name and JSON's structure, or a control character, beside quotes, backslashes and
+    blanks (issue #1057). Before the opener read its quote after any run, 454 texts were left, many
+    of them holding the key the fuzz plants."""
+    counts: dict[str, int] = {}
+    for seed in range(4):
+        rng = random.Random(f"quoted-values:{seed}")
+        for _ in range(3000):
+            text = _fuzz_text(rng)
+            for cause in set(_leftover_causes(text)):
+                assert cause != "unsorted", text
+                counts[cause] = counts.get(cause, 0) + 1
+    # Both causes are reached, so the sort is held to something (266 and 41 texts when written).
+    assert counts["structure"] > 100
+    assert counts["control"] > 10
+
+
+@pytest.mark.parametrize("gap", [0, 1, 7, 8, 12, 40])
+@pytest.mark.parametrize("run", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "inner",
+    [
+        'x-api-key{gap}:{escape}"',
+        'x-api-key:{gap}b{escape}"',
+        "x-api-key{gap}=>{gap}{escape}'",
+    ],
+)
+def test_a_label_holding_a_gap_inside_a_value_is_read_on(gap: int, run: int, inner: str) -> None:
+    """A header's label may hold a gap of any length (issue #1035), and where one stands inside
+    another header's value, the read-on (`_literal_spans`) reaches its name whatever the gap's
+    length: a gap costs it no reach (issue #1057). Until then a gap of eight control characters put
+    the name out of reach, and the key after it shipped while the servers took it."""
+    escape = "\\" * run
+    text = 'x-api-key: \\\\"' + inner.format(gap="\x01" * gap, escape=escape) + "K9abcdefgh n=1"
+    assert "K9abcdefgh" not in scrub(text)
+    _, redactions = harness_redactions(text)
+    for rule in _SERVER_HEADER_RULES:
+        for m in rule.finditer(text):
+            assert any(rs <= m.start() and m.end() <= re_ for rs, re_ in redactions), (text, m)
+
+
+def test_the_widened_opener_stays_linear() -> None:
+    """A run of backslashes of any length is read once per label, quote or no quote after it."""
+    hostile = [
+        'x-api-key: \\\\"' * 20_000,
+        "x-api-key: " + "\\" * 200_000 + '"',
+        ("x-api-key: " + "\\" * 2_000) * 100,
+        'x-api-key: \\\\",x-api-key: \\\\"]' * 10_000,
+        '"x-api-key\\\\": \\\\"' * 10_000,
+    ]
+    for text in hostile:
+        started = time.perf_counter()
+        scrub(text)
+        assert time.perf_counter() - started < 2.0, text[:40]
