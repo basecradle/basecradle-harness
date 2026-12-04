@@ -1,7 +1,8 @@
 """The router's credential reading, carried verbatim for the parity test (issues #929, #934, #1058).
 
 Below the import is lines 115-693 of basecradle-router `src/basecradle_router/logfmt.py` at
-`dae92be` (basecradle-router pull request 583, for basecradle-router#578 and #580), byte for byte:
+`dae92be` (basecradle-router pull request 583, for basecradle-router#578 and #580; the file's blob
+there is `c701de58c75d5db08838bd755f4d1fbc08b26406`, which a squash-merge keeps), byte for byte:
 the whole file's sha256 there is `8f0ee1218af38670a75a8cc26d9e9b43dfb6b29bdca98e1e259d7684d23486e6`,
 and the excerpt's is `c4a86521d7305a0f68efa1c6ed6292068782c2269e84e9795a2f70005d40800c`, which
 `tests/test_credential_assignment.py` checks. It is never edited here: when the router's reading changes, the excerpt is copied again

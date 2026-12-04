@@ -703,6 +703,33 @@ def test_a_marker_read_again_and_a_quoted_token_take_the_piece_whole(text, scrub
     assert silent(canary, scrubbed)
 
 
+@pytest.mark.parametrize(
+    ("text", "scrubbed"),
+    [
+        # A value the piece lengthens takes a later name as a quote's text, and the reading never
+        # searches that name; the scrub also reads without the piece, finds the name, and takes
+        # its value, so it never keeps what 0.224.0 took.
+        (
+            f"A_TOKEN=\\\"a b\\\",'B_TOKEN=' {FAKE_TOKEN}",
+            "A_TOKEN='<a redacted value>'",
+        ),
+        (
+            f'A_TOKEN=\\"a b\\"\\\\"B_TOKEN=" {FAKE_TOKEN}',
+            "A_TOKEN='<a redacted value>'",
+        ),
+        # The raw quote after a piece's close is the JSON string's: a value's quote read across a
+        # record break is one the value itself opened, so the next record is kept whole.
+        (
+            '{"m":"x A_TOKEN=\\"a b\\""}\n{"@ts":"2026-12-04","msg":"keep2 keep3"}',
+            '{"m":"x A_TOKEN=\'<a redacted value>\'\n{"@ts":"2026-12-04","msg":"keep2 keep3"}',
+        ),
+    ],
+)
+def test_the_scrub_reads_the_value_without_the_piece_too(text, scrubbed, canary):
+    assert scrub(text) == scrubbed
+    assert silent(canary, scrubbed)
+
+
 def test_a_json_escaped_value_is_read_in_linear_time():
     started = time.monotonic()
     # Each place is crossed by at most one failed reading per depth.

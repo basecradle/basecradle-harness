@@ -839,7 +839,12 @@ def _escaped_quote_end(text: str, at: int) -> int | None:
 
 
 def _shell_word_end(
-    text: str, start: int, limit: int | None = None, opened: list[str] | None = None
+    text: str,
+    start: int,
+    limit: int | None = None,
+    opened: list[str] | None = None,
+    *,
+    pieces: bool = True,
 ) -> tuple[int, bool]:
     """Where the shell word from `start` ends: at a blank outside every quote, or the end.
 
@@ -889,7 +894,7 @@ def _shell_word_end(
                 stack.pop()
             i += 1
         elif c == "\\":
-            if not top and (escaped := _escaped_quote_end(text, i)) is not None:
+            if pieces and not top and (escaped := _escaped_quote_end(text, i)) is not None:
                 i = escaped
                 continue
             if not top and text.startswith("\t", i + 1):
@@ -1070,7 +1075,12 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
     the reading itself, so every value is still read, and every name found, exactly as before. A
     name that stands inside the first word of a value already read is that word's text, and is not
     read again, so the text is read once (``A_TOKEN= (`` many times over would otherwise read every
-    open parenthesis to the text's end); each quote's close is looked for within its cap."""
+    open parenthesis to the text's end); each quote's close is looked for within its cap.
+
+    **The word is read without a JSON-escaped piece** (`_escaped_quote_end`, issue #1058): after a
+    piece's close the raw ``"`` that closes a JSON string opens a quote, and reading on to its close
+    would take the record break and the head of the next record. Read without the piece, a quote
+    open at the break is one the value itself opened, as before the piece."""
     spans: list[tuple[int, int]] = []
     scanned = 0  # how far a value's first word has been read: one inside it is that word's text
     for start in sorted(values):
@@ -1078,7 +1088,7 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
         if at >= len(text) or start < scanned or _a_whole_marker(text, at):
             continue
         opened: list[str] = []
-        word_end = scanned = _shell_word_end(text, at, opened=opened)[0]
+        word_end = scanned = _shell_word_end(text, at, opened=opened, pieces=False)[0]
         if len(opened) != 1 or (rest := _QUOTE_REST.get(opened[0])) is None:
             continue
         region = len(text)
@@ -1088,7 +1098,7 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
                 break
         close = rest.match(text, word_end, region)
         if close is not None and not _inside_a_word(text, close.end()):
-            spans.append((start, _shell_word_end(text, close.end())[0]))
+            spans.append((start, _shell_word_end(text, close.end(), pieces=False)[0]))
     return spans
 
 
@@ -1105,7 +1115,9 @@ def _run_end(text: str, at: int, stop: int) -> int:
     return _CANARY_RUN.match(text, at, stop).end() if at < stop else stop
 
 
-def _value_end(text: str, start: int, limit: int | None = None, *, gaps: bool = True) -> int:
+def _value_end(
+    text: str, start: int, limit: int | None = None, *, gaps: bool = True, pieces: bool = True
+) -> int:
     """Where a credential's value from `start` ends: past every word the value reaches, each read
     whole as a shell word, and past the canary's run.
 
@@ -1152,7 +1164,7 @@ def _value_end(text: str, start: int, limit: int | None = None, *, gaps: bool = 
                 return end  # nothing after the tabs is the value's: a blank, a stop or a break
             at = tabs
         while True:  # the words it reaches
-            word_end, at_a_name = _shell_word_end(text, at, stop)
+            word_end, at_a_name = _shell_word_end(text, at, stop, pieces=pieces)
             end = max(end, word_end)
             if at_a_name or end >= stop:
                 break  # a credential name's `=`: its value is read as one from here
@@ -1181,7 +1193,9 @@ def _value_end(text: str, start: int, limit: int | None = None, *, gaps: bool = 
     return stop
 
 
-def _credential_spans(text: str, limit: int | None = None) -> Iterator[tuple[int, int, int]]:
+def _credential_spans(
+    text: str, limit: int | None = None, *, pieces: bool = True
+) -> Iterator[tuple[int, int, int]]:
     """Every credential-named assignment before `limit`: where its name starts, where its value
     starts (the character after the ``=``) and where the value ends (`_value_end`, read no further
     than `limit`), in order of their names; an empty value's two are equal.
@@ -1198,8 +1212,8 @@ def _credential_spans(text: str, limit: int | None = None) -> Iterator[tuple[int
     pos = reach = 0
     while (match := _CREDENTIAL_NAME.search(text, pos, stop)) is not None:
         start = match.end()
-        routers = _value_end(text, start, limit, gaps=False)
-        end = routers if start < reach else _value_end(text, start, limit)
+        routers = _value_end(text, start, limit, gaps=False, pieces=pieces)
+        end = routers if start < reach else _value_end(text, start, limit, pieces=pieces)
         reach = max(reach, end)
         yield match.start(), start, end
         pos = routers
@@ -1514,16 +1528,24 @@ def scrub_parts_counted(parts: Sequence[str]) -> tuple[list[str], list[int]]:
 
 def _spans(text: str) -> tuple[set[int], Iterator[tuple[int, int]]]:
     """Every rule's spans of `text`, in order, and where each credential name's value starts in it,
-    empty values included: what `_redactions` merges (`scrub_counted`)."""
+    empty values included: what `_redactions` merges (`scrub_counted`).
+
+    **The assignment rule is read twice, with a JSON-escaped piece and without one** (issue #1058).
+    A piece (`_escaped_quote_end`) only ever lengthens a value, but a value it lengthens can take a
+    later name as a quote's text (``A_TOKEN=\\"a b\\",'B_TOKEN=' K9…``, whose word now runs to the
+    blank after ``'B_TOKEN='``), and that name is then never searched, where the reading without the
+    piece found it and read its own value on. The scrub takes the union of the two readings, so it
+    never takes less than either: `redact_credentials` is the router's reading alone."""
     values: set[int] = set()
     assignments: list[tuple[int, int]] = []
-    for _, start, end in _credential_spans(text):
-        values.add(start)
-        if end > start:
-            assignments.append((start, end))
+    for pieces in (True, False):
+        for _, start, end in _credential_spans(text, pieces=pieces):
+            values.add(start)
+            if end > start:
+                assignments.append((start, end))
     spans = heapq.merge(
         _value_spans(text),
-        assignments,
+        sorted(assignments),
         (_heartbeat_span(match) for match in _HEARTBEAT_RUN.finditer(text)),
         _literal_spans(_X_API_KEY, text, values),
         _literal_spans(_QUERY, text, values),
