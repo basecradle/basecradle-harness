@@ -761,13 +761,81 @@ _NAME_END_REACH = max(len(word) for word in CREDENTIAL_WORDS) + len(CREDENTIAL_T
 # --- the router's reading (basecradle-router `logfmt`, issue #929) --------------------------------
 #
 # A credential's value is read here exactly as the router reads it (basecradle-router#506 and #510,
-# merged as `a8e8f5f`: `logfmt._shell_word_end` and `logfmt._value_end`; issue #934), so both
-# writers on a box leave the same bytes where a value stood; `tests/router_reading.py` carries the
-# router's functions verbatim and `tests/test_credential_assignment.py` holds the two readings
-# equal on fuzzed text. Two additions change nothing the reading returns: `limit`, which only
-# `bounded` passes (the reading goes no further than it, and a value that reaches it is reported as
-# ending there), and `opened`, through which `_quoted_spans` learns what a word left open at a
-# record break (issue #1039).
+# merged as `a8e8f5f`: `logfmt._shell_word_end` and `logfmt._value_end`; issue #934; a JSON-escaped
+# quote, basecradle-router#580 at `dae92be`, issue #1058), so both writers on a box leave the same
+# bytes where a value stood; `tests/router_reading.py` carries the router's functions verbatim and
+# `tests/test_credential_assignment.py` holds the two readings equal on fuzzed text. Two additions
+# change nothing the reading returns: `limit`, which only `bounded` passes (the reading goes no
+# further than it, and a value that reaches it is reported as ending there), and `opened`, through
+# which `_quoted_spans` learns what a word left open at a record break (issue #1039).
+
+#: The depths an escaped quote is read at, each opened by a run of ``2**d - 1`` backslashes: what a
+#: JSON writer leaves before a quote it escapes, once and up to three times over. One set for both
+#: readings of an escaped quote, a credential's value (`_escaped_quote_end`) and a value a label
+#: opens with a quote (`_QUOTED_VALUE`), as the servers read them (basecradle-router#564, #580).
+_QUOTE_DEPTHS = (1, 2, 3, 4)
+_ESCAPED_QUOTE_RUNS = frozenset(2**depth - 1 for depth in _QUOTE_DEPTHS)
+
+#: What ends a word after a quoted value's close: a blank, a ``,``, ``}``, ``)``, ``]`` or ``;``, or
+#: a record break.
+_WORD_ENDS = " \t,})];" + _BREAK_CHARS
+
+#: What may follow an escaped quote's close, so that it closes there: a word's end, or the close of
+#: the string it stands in (a ``"`` or a backslash), as every close but a raw ``"``'s is read.
+_ESCAPED_CLOSE_ENDS = frozenset(_WORD_ENDS + '"\\')
+
+#: What an escaped quote's piece never holds: a record break, a bare ``"``, and what opens a context
+#: in the shell word outside every quote (``'``, a backquote, ``(``, which ``$'`` and ``$(`` begin
+#: with; ``${`` is the other), so the shell word never reads on past the piece's close.
+_ESCAPED_SHUT = frozenset("\"'`(" + _BREAK_CHARS)
+
+
+def _escaped_quote_end(text: str, at: int) -> int | None:
+    """Where the piece an escaped double quote opens at `at` ends, past its close; or ``None`` when
+    nothing opens there (issue #1058, basecradle-router#580).
+
+    A whole run of ``2**d - 1`` backslashes (no backslash before it) and a ``"`` opens a
+    JSON-escaped piece at depth ``d``, and a quote after exactly that run closes it, where a word's
+    end or the string's close follows. Inside it, a backslash run before anything but a quote is the
+    piece's, and so is a quote escaped deeper than its own (an odd run longer than the opener's). It
+    never crosses a bare ``"``, the line's own, a quote escaped less deeply, or a record break; nor
+    anything the shell word would open there (`_ESCAPED_SHUT`, ``${``, a quote after an even run):
+    so the shell word only ever ends inside the piece at a blank the piece crosses, and leaves its
+    close where the piece does, and the value is never shorter than without it. One that meets any
+    of them before its close opens nothing, and the backslash is read as an escape. A run's tail
+    opens nothing (``\\\\\\"`` is no depth-1 quote after an escaped backslash), so every place a
+    piece of a depth opens stops every reading of that depth: each place is crossed by at most one
+    failed reading per depth, and the reading is linear. The router's function of the same name,
+    byte for byte in what it returns."""
+    if at and text[at - 1] == "\\":
+        return None
+    n = len(text)
+    j = at
+    while j < n and text[j] == "\\":
+        j += 1
+    run = j - at
+    if run not in _ESCAPED_QUOTE_RUNS or j >= n or text[j] != '"':
+        return None
+    j += 1
+    while j < n:
+        c = text[j]
+        if c in _ESCAPED_SHUT or text.startswith("${", j):
+            return None
+        if c != "\\":
+            j += 1
+            continue
+        k = j
+        while k < n and text[k] == "\\":
+            k += 1
+        if k < n and text[k] == '"':
+            if k - j > run and (k - j) % 2:
+                j = k + 1  # a quote escaped deeper than its own: the piece's
+                continue
+            if k - j == run and (k + 1 == n or text[k + 1] in _ESCAPED_CLOSE_ENDS):
+                return k + 1
+            return None
+        j = k  # a run before no quote: the piece's
+    return None
 
 
 def _shell_word_end(
@@ -781,9 +849,15 @@ def _shell_word_end(
     tab outside every quote: the backslash is then the word's last character, since the canary's
     run crosses the tab and a scheme word after it is the value's, basecradle-router#502's review).
     Only a space, a tab or a newline ends an unquoted word, as in the shell, so no other character
-    can cut a value short. A quote or a substitution still open at a record break ends there: it is
-    prose (an apostrophe, a markdown backquote) far more often than a value that spans lines.
-    Iterative, with its own stack, so no depth of nesting can exhaust the interpreter's.
+    can cut a value short. Outside every quote, a JSON-escaped double quote (``\\"``, at any of
+    `_QUOTE_DEPTHS`) opens a piece that goes to its close (`_escaped_quote_end`, issue #1058), so a
+    value a JSON writer escaped (``API_KEY=\\"a b\\"``) goes whole; the word goes on after the close
+    as a shell word, so a ``"`` there (the close of the string the piece stands in) opens a quote, as
+    before, and the record after it goes with the value: never shorter than before. A piece that
+    never closes, or that holds what the word would open, opens nothing. A quote or a substitution
+    still open at a record break ends there: it is prose (an apostrophe, a markdown backquote) far
+    more often than a value that spans lines. Iterative, with its own stack, so no depth of nesting
+    can exhaust the interpreter's.
 
     The word also ends just past a credential name's ``=`` that stands outside every quote and
     substitution in it (``x,DB_PASSWORD=…``), and then says so: the rest of the word is that name's
@@ -815,6 +889,9 @@ def _shell_word_end(
                 stack.pop()
             i += 1
         elif c == "\\":
+            if not top and (escaped := _escaped_quote_end(text, i)) is not None:
+                i = escaped
+                continue
             if not top and text.startswith("\t", i + 1):
                 # A backslash before a tab is the word's last character (basecradle-router#502).
                 return i + 1, False
@@ -1620,12 +1697,11 @@ def _past_marker(text: str, at: int) -> int:
 # no ``"`` at all), and an expansion crosses no ``{``, ``}`` or ``"``. Each opener therefore stops the reading of the last one of its
 # kind and depth, and no place is crossed by more than one reading per kind of opener.
 _QUOTE_STOPS = re.escape(_BREAK_CHARS)
-_QUOTE_ENDS = r" \t,})\];" + _QUOTE_STOPS
-#: What follows a raw ``"``'s close, and what follows any other close.
+_QUOTE_ENDS = re.escape(_WORD_ENDS)
+#: What follows a raw ``"``'s close, and what follows any other close (`_ESCAPED_CLOSE_ENDS`). An
+#: escaped quote is read at each of `_QUOTE_DEPTHS`.
 _RAW_CLOSE_END = rf"(?:[{_QUOTE_ENDS}]|\Z)"
 _CLOSE_END = rf'(?:[{_QUOTE_ENDS}"\\]|\Z)'
-#: The depths an escaped quote is read at, each opened by ``2**d - 1`` backslashes.
-_QUOTE_DEPTHS = (1, 2, 3, 4)
 
 
 def _escaped_quoted(quote: str, name: str, depth: int) -> str:
