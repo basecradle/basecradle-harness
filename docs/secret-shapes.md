@@ -118,6 +118,8 @@ A key is `(?:prefix)run{minimum_run,}`. A match glued to a letter, digit or comb
 
 A name is `[A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE)(_BASE)?` followed by `=`. Its value, after any gap, is redacted whatever it looks like, and the name is kept. This is the fleet log canary's `credential_assignment` rule, `[A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE)(_BASE)?=[ ]*[^ ",}]{8,}`.
 
+**The value is read as the shell reads a word**, so a quoted value or a `"$(…)"` goes whole, and **so is a value a JSON writer escaped** (issue [#1058](https://github.com/basecradle/basecradle-harness/issues/1058), the router's reading since basecradle-router#580): outside every quote, a `"` after a whole run of `2**d - 1` backslashes, `d` from 1 to 4, opens a piece that goes to the quote after exactly that run, where a blank, `,`, `}`, `)`, `]`, `;`, a record break, a `"`, a backslash or the text's end follows it. Inside the piece a quote escaped more deeply is the piece's. A piece opens only where it reaches its close without first meeting a record break, a bare `"`, a `'`, a backquote, a `(`, a `${`, a quote after an even run, a quote escaped less deeply, or one at its own depth that no word's end follows, so a value is never read shorter than its word alone, and `A_TOKEN=\"K9a K9b\" next=1` is written `A_TOKEN='<a redacted value>' next=1`. After the close the word goes on as a shell word. **The stated cost**: a raw `"` there (the close of the JSON string the value stands in) opens a quote, so the rest of the record goes with the value: `{"m":"API_KEY=\"a b\"","n":"keep"}` is written `{"m":"API_KEY='<a redacted value>'`, which no longer parses. Ending the value at that quote would keep the record, and in the router's proof it shipped five fabricated secrets that this reading hides, since a shell word reads on past a `"`. **Every value is read without the piece too**, and both readings are taken, by `redact_credentials` as by the router and by the scrub: a value the piece lengthens can take a later name as a quote's text (`A_TOKEN=\"a b\",'B_TOKEN=' K9c`), which that reading never searches, and the reading without the piece finds the name and takes its value. A quote still open at a record break is read on to its close (issue [#1039](https://github.com/basecradle/basecradle-harness/issues/1039)) only where the value opened it with no piece, so the record after it is kept.
+
 ### `bearer`
 
 | Field | Meaning |
@@ -125,6 +127,8 @@ A name is `[A-Z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE)(_BASE)?` followed by
 | `scheme` | The scheme word, matched in any case, followed by a gap. |
 | `token` | A character class: the token's characters. |
 | `minimum_token` | The shortest token. A shorter one is a word (`Bearer token missing`). |
+
+A token a quote or a substitution opens (`'`, `"`, a backquote, `$'`, `$(`, `${`) is the shell word it opens, read as `credential_assignment` reads a value's word, so a JSON-escaped piece after the quote's close is the token's too (issue [#1058](https://github.com/basecradle/basecradle-harness/issues/1058)): `auth: Bearer "x"\"K9a K9b\" next=1` is written `auth: [redacted] next=1`. A token that itself begins with an escaped quote (`Bearer \"…`) is not one a quote opens, and is read as before.
 
 ### `query_parameters`, `api_key_assignment`, `headers`, `json_members`
 

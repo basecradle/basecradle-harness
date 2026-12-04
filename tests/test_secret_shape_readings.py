@@ -39,6 +39,11 @@ _SPEC.loader.exec_module(readings)
 SHAPES = json.loads(readings.SHAPES.read_text(encoding="utf-8"))
 RECORDS = json.loads(readings.RECORDS.read_text(encoding="utf-8"))
 
+#: The section the tests of the rule itself move, and its number now and one past it: read from the
+#: file, so moving the section's real number never breaks a test of the rule.
+NOW = SHAPES["bearer"]["reading_version"]
+NEXT = NOW + 1
+
 
 def _no_bearer(monkeypatch):
     """One section's reading changed in the code: the bearer rule takes nothing."""
@@ -112,9 +117,9 @@ def test_prose_is_not_a_reading(reword):
 
 def test_a_number_moved_with_nothing_to_show_fails_and_is_not_recorded():
     shapes, records = copy.deepcopy(SHAPES), copy.deepcopy(RECORDS)
-    shapes["bearer"]["reading_version"] = 2
+    shapes["bearer"]["reading_version"] = NEXT
     expected = (
-        "bearer: reading_version moved to 2 with no field or case changed or added there;"
+        f"bearer: reading_version moved to {NEXT} with no field or case changed or added there;"
         " add a case that shows the change"
     )
     assert readings.check(shapes, RECORDS) == [expected]
@@ -124,17 +129,21 @@ def test_a_number_moved_with_nothing_to_show_fails_and_is_not_recorded():
 def test_a_number_moved_far_is_named_as_one_range():
     shapes = copy.deepcopy(SHAPES)
     shapes["bearer"]["reading_version"] = 10**9
-    assert any(f"moved to 2..{10**9} with" in e for e in readings.check(shapes, RECORDS))
+    assert any(f"moved to {NEXT}..{10**9} with" in e for e in readings.check(shapes, RECORDS))
 
 
 def test_a_number_moved_with_its_reading_is_recorded_beside_the_old_one(monkeypatch):
     shapes, records = copy.deepcopy(SHAPES), copy.deepcopy(RECORDS)
-    shapes["bearer"]["reading_version"] = 2
+    shapes["bearer"]["reading_version"] = NEXT
     _no_bearer(monkeypatch)
     assert readings.record(shapes, records) == []
     assert readings.check(shapes, records) == []
-    moved = [c for c in records["sections"]["bearer"]["cases"] if "2" in c["read"]]
-    assert moved and all(c["read"]["1"] != c["read"]["2"] for c in moved)
+    moved = [c for c in records["sections"]["bearer"]["cases"] if str(NEXT) in c["read"]]
+
+    def before(read):
+        return read[str(max(int(number) for number in read if int(number) < NEXT))]
+
+    assert moved and all(before(c["read"]) != c["read"][str(NEXT)] for c in moved)
     others = {name: rec for name, rec in records["sections"].items() if name != "bearer"}
     assert others == {n: r for n, r in RECORDS["sections"].items() if n != "bearer"}
 
@@ -143,23 +152,37 @@ def test_recording_a_changed_reading_under_its_number_writes_over_nothing(monkey
     records = copy.deepcopy(RECORDS)
     _no_bearer(monkeypatch)
     refusals = readings.record(SHAPES, records)
-    assert any("what it reads changed under reading_version 1" in r for r in refusals)
+    assert any(f"what it reads changed under reading_version {NOW}" in r for r in refusals)
     assert records == RECORDS
+
+
+def test_a_number_already_recorded_at_takes_no_later_change(monkeypatch):
+    # Once a number has entries, an older case read differently since is a change under that
+    # number: refused, never recorded as if the number had moved for it.
+    shapes, records = copy.deepcopy(SHAPES), copy.deepcopy(RECORDS)
+    shapes["bearer"]["reading_version"] = NEXT
+    records["sections"]["bearer"]["cases"].append({"text": "Bearer Zq7Wv2Lp9Xc4 then"})
+    assert readings.record(shapes, records) == []
+    recorded = copy.deepcopy(records)
+    _no_bearer(monkeypatch)
+    refusals = readings.record(shapes, records)
+    assert any(f"what it reads changed under reading_version {NEXT}" in r for r in refusals)
+    assert records == recorded
 
 
 def test_a_number_moved_back_is_refused():
     shapes, records = copy.deepcopy(SHAPES), copy.deepcopy(RECORDS)
-    records["sections"]["bearer"]["fields"]["2"] = "an entry from a later number"
+    records["sections"]["bearer"]["fields"][str(NEXT)] = "an entry from a later number"
     records["sections"]["bearer"]["cases"].append({"text": "Bearer Zq7Wv2Lp9Xc4 then"})
     refusals = readings.record(shapes, records)
-    assert any(r.startswith("bearer: recorded at [2], past") for r in refusals)
+    assert any(r.startswith(f"bearer: recorded at [{NEXT}], past") for r in refusals)
 
 
 def test_a_new_case_is_recorded_at_the_sections_number():
     records = copy.deepcopy(RECORDS)
     records["sections"]["bearer"]["cases"].append({"text": "Bearer Zq7Wv2Lp9Xc4 then"})
     assert readings.record(SHAPES, records) == []
-    assert records["sections"]["bearer"]["cases"][-1]["read"] == {"1": "[redacted] then"}
+    assert records["sections"]["bearer"]["cases"][-1]["read"] == {str(NOW): "[redacted] then"}
 
 
 def _case(records, case):
@@ -177,10 +200,13 @@ def _case(records, case):
         (lambda s, r: s.update(new_shape={"reading_version": 1}), "new_shape: a section with no"),
         (lambda s, r: r["sections"].update(gone={}), "gone: a record for a section"),
         (
-            lambda s, r: r["sections"]["bearer"]["fields"].update({"5": "x"}),
-            "bearer: recorded at [5]",
+            lambda s, r: r["sections"]["bearer"]["fields"].update({str(NOW + 3): "x"}),
+            f"bearer: recorded at [{NOW + 3}]",
         ),
-        (lambda s, r: _case(r, {"text": "x", "read": {}}), "bearer: a case with no reading at 1"),
+        (
+            lambda s, r: _case(r, {"text": "x", "read": {}}),
+            f"bearer: a case with no reading at {NOW}",
+        ),
         (lambda s, r: _case(r, {"read": {"1": "x"}}), "bearer: a case with no `text`"),
         (lambda s, r: _case(r, {"text": "x", "read": "x"}), "bearer: a case whose `read` is no"),
         (lambda s, r: _case(r, {"text": "x", "read": {"v2": "x"}}), "bearer: recorded under 'v2'"),

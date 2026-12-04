@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import random
 import re
@@ -27,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from basecradle_harness import _redaction
 from basecradle_harness._engine import Engine
 from basecradle_harness._observability import (
     MAX_VALUE,
@@ -44,6 +46,7 @@ from basecradle_harness._redaction import (
     CREDENTIAL_TAIL,
     CREDENTIAL_WORDS,
     REDACTED_VALUE,
+    _shell_word_end,
     _value_end,
     bounded,
     redact_credentials,
@@ -510,7 +513,7 @@ def test_the_routers_reading_is_carried_byte_for_byte():
     source = Path(router_reading.__file__).read_text(encoding="utf-8")
     excerpt = source.split("import re\n\n", 1)[1]
     digest = hashlib.sha256(excerpt.encode()).hexdigest()
-    assert digest == "770c95555c7faca832aac087035ccb183394cbaff83b5197351acd45e73835a7"
+    assert digest == "4090886f9dbb3661e959093bffe781f869df9145a38a9b2dda0e760005316f8e"
     assert digest in source
 
 
@@ -535,15 +538,20 @@ def _wide_gap_at(text: str, at: int) -> bool:
     return _WIDE_GAP.match(text, at) is not None
 
 
-def test_redact_credentials_is_the_routers_on_fuzzed_text():
-    # Issue #1035: a value that opens with a gap holding anything but tabs, or a gap a `,` or a
-    # `}` follows, and a token after a scheme word and such a gap, are read past it, where the
-    # router's reading crosses only tabs and stops at those. Everywhere else the two readings are
-    # one, byte for byte; and everywhere, this one ends no earlier than the router's.
-    rng = random.Random(929)
+def _held_to_the_router(pieces: list[str], seed: int, texts: int) -> int:
+    """Fuzz `texts` texts of `pieces` and hold the two readings to each other; return how many
+    starts compared the two whole readings byte for byte.
+
+    Issue #1035: a value that opens with a gap holding anything but tabs, or a gap a `,` or a `}`
+    follows, and a token after a scheme word and such a gap, are read past it here in one reading,
+    and by the router in a second reading after its first (basecradle-router#561): the two gap
+    readings part there. Everywhere else the two readings are one, byte for byte. Everywhere, this
+    one ends no earlier than the router's first reading, and with no gap reading (``gaps=False``) it
+    is that reading exactly, as the shell word is (issue #1058)."""
+    rng = random.Random(seed)
     compared = 0
-    for _ in range(3000):
-        text = "".join(rng.choice(_ROUTED_PIECES) for _ in range(rng.randint(1, 14)))
+    for _ in range(texts):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 14)))
         separators = [i + 1 for i, c in enumerate(text) if c == "="]
         separators += [m.end() for m in re.finditer("(?i)bearer", text)]
         wide = any(_wide_gap_at(text, at) for at in separators)
@@ -551,6 +559,16 @@ def test_redact_credentials_is_the_routers_on_fuzzed_text():
             assert redact_credentials(text) == router_reading.redact_credentials(text), repr(text)
         for start in range(len(text) + 1):
             routers, ours = router_reading._value_end(text, start), _value_end(text, start)
+            assert _value_end(text, start, gaps=False) == routers, (repr(text), start)
+            word = router_reading._shell_word_end(text, start)
+            assert _shell_word_end(text, start) == word, (repr(text), start)
+            # The reading without a JSON-escaped piece, the router's second pass (#578, `443aee6`).
+            assert _value_end(text, start, gaps=False, pieces=False) == (
+                router_reading._value_end(text, start, pieces=False)
+            ), (repr(text), start)
+            assert _shell_word_end(text, start, pieces=False) == (
+                router_reading._shell_word_end(text, start, pieces=False)
+            ), (repr(text), start)
             assert ours >= routers, (repr(text), start)
             if not wide and not _wide_gap_at(text, start):
                 assert ours == routers, (repr(text), start)
@@ -558,7 +576,16 @@ def test_redact_credentials_is_the_routers_on_fuzzed_text():
             # A limit is the reading's only addition: its own end, or the limit if that is less.
             limit = rng.randint(start, len(text) + 1)
             assert _value_end(text, start, limit) == min(ours, limit), (repr(text), start, limit)
-    assert compared > 10_000  # the router's domain is most of the fuzz, never a corner of it
+            assert _shell_word_end(text, start, limit) == (
+                min(word[0], limit),
+                word[1] and word[0] <= limit,
+            )
+    return compared
+
+
+def test_redact_credentials_is_the_routers_on_fuzzed_text():
+    # The router's domain is most of the fuzz, never a corner of it.
+    assert _held_to_the_router(_ROUTED_PIECES, 929, 3000) > 10_000
 
 
 @pytest.mark.parametrize(
@@ -586,6 +613,234 @@ def test_the_routed_shapes_are_read_as_the_router_reads_them(text, redacted, can
     for redact in (redact_credentials, router_reading.redact_credentials, scrub):
         assert redact(text) == redacted
     assert silent(canary, redacted)
+
+
+# --- a JSON-escaped value (issue #1058, basecradle-router#580) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "redacted"),
+    [
+        # Issue #1058's three rows: the value goes whole, and the word goes on after its close as a
+        # shell word: a `"` there opens a quote, so the record after it goes too (the stated cost).
+        ('{"m":"API_KEY=\\"a b\\"","n":"keep"}', '{"m":"API_KEY=\'<a redacted value>\''),
+        (
+            '{"cmd": "export OPENAI_API_KEY=\\"K9abc K9def\\"", "rc": 0, "note": "keep this"}',
+            '{"cmd": "export OPENAI_API_KEY=\'<a redacted value>\' this"}',
+        ),
+        (
+            '{"cmd": "export API_KEY=\\"K9abc\\"", "rc": 0}',
+            '{"cmd": "export API_KEY=\'<a redacted value>\'',
+        ),
+        # Escaped twice: the piece's own depth, and a blank after it ends the word.
+        (
+            '{\\"m\\":\\"API_KEY=\\\\\\"a b\\\\\\" x\\",\\"n\\":1}',
+            '{\\"m\\":\\"API_KEY=\'<a redacted value>\' x\\",\\"n\\":1}',
+        ),
+        (
+            '{\\"m\\":\\"API_KEY=\\\\\\"a b\\\\\\"\\",\\"n\\":1}',
+            '{\\"m\\":\\"API_KEY=\'<a redacted value>\'',
+        ),
+        # A close at a word's end; the word goes on past a `,` as a shell word does.
+        ('A_TOKEN=\\"a b\\" next=1', "A_TOKEN='<a redacted value>' next=1"),
+        ('A_TOKEN=\\"a b\\",x next=1', "A_TOKEN='<a redacted value>' next=1"),
+        # A quote escaped deeper than its own is the piece's, and so is a `$` before no `{`.
+        ('A_TOKEN=\\"a \\\\\\"b\\\\\\" c\\" next=1', "A_TOKEN='<a redacted value>' next=1"),
+        ('A_TOKEN=\\"a $b c\\" next=1', "A_TOKEN='<a redacted value>' next=1"),
+        # Nothing opens: no close, a close no word's end follows, a bare quote, a record break.
+        ('A_TOKEN=\\"a b next=1', "A_TOKEN='<a redacted value>' b next=1"),
+        ('A_TOKEN=\\"a b\\"c d', "A_TOKEN='<a redacted value>' b\\\"c d"),
+        ('A_TOKEN=\\"a "b\\" c', "A_TOKEN='<a redacted value>' \"b\\\" c"),
+        ('A_TOKEN=\\"a\nb\\" c', "A_TOKEN='<a redacted value>'\nb\\\" c"),
+        # Nor where the shell word would open a context inside it, so it is never read shorter
+        # than before: a `'`, a backquote, a `(`, a `${`, a quote after an even run.
+        ('A_TOKEN=\\"it\'s a\\" next=1', "A_TOKEN='<a redacted value>'"),
+        ('A_TOKEN=\\"a `b`\\" next=1', "A_TOKEN='<a redacted value>' `b`\\\" next=1"),
+        ('A_TOKEN=\\"a (b)\\" next=1', "A_TOKEN='<a redacted value>' (b)\\\" next=1"),
+        ('A_TOKEN=\\"a ${b}\\" next=1', "A_TOKEN='<a redacted value>' ${b}\\\" next=1"),
+        ('A_TOKEN=\\"a \\\\"b\\" next=1', "A_TOKEN='<a redacted value>' \\\\\"b\\\" next=1"),
+        # Inside a quote or a substitution `\\"` is the shell's escape, as before: a piece there
+        # could cross the context's close, and the word would no longer leave it where it did.
+        ('A_TOKEN=$(echo \\"a) b\\") next=1', "A_TOKEN='<a redacted value>' b\\\") next=1"),
+    ],
+)
+def test_a_json_escaped_value_goes_whole(text, redacted, canary):
+    # The router's cases (basecradle-router#580, at `443aee6`), written alike by both writers.
+    for redact in (redact_credentials, router_reading.redact_credentials, scrub):
+        assert redact(text) == redacted
+    assert redact_credentials(redacted) == redacted == scrub(redacted)
+    assert silent(canary, redacted)
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3, 4])
+def test_a_value_a_json_writer_escaped_goes_whole_at_every_depth(depth):
+    # The value's every word goes, and where a blank follows its close the record still parses at
+    # every depth with its other members, as `json.dumps` writes it once and then over again.
+    value: object = {"cmd": 'export API_KEY="K9fabricated K9second" && next', "note": "keep"}
+    for _ in range(depth):
+        value = json.dumps(value)
+    for redact in (redact_credentials, scrub):
+        out = redact(str(value))
+        assert "K9fabricated" not in out and "K9second" not in out, out
+        for _ in range(depth):
+            out = json.loads(out)
+        assert out == {"cmd": "export API_KEY='<a redacted value>' && next", "note": "keep"}
+
+
+@pytest.mark.parametrize(
+    ("text", "scrubbed"),
+    [
+        # A span another rule ends just before an escaped quote: the marker is read again with
+        # what follows it, and that word now takes the piece whole (`_past_marker`), where it once
+        # stopped at the piece's first blank and shipped the rest.
+        (
+            f'OPENAI_API_KEY=x-api-key: {FAKE_TOKEN}\\"a b\\" next=1',
+            "OPENAI_API_KEY='<a redacted value>' next=1",
+        ),
+        (
+            f'{{"m":"OPENAI_API_KEY=x-api-key: x\\"{FAKE_TOKEN} b\\" n","k":1}}',
+            '{"m":"OPENAI_API_KEY=\'<a redacted value>\' n","k":1}',
+        ),
+        # A token a quote opens is the shell word it opens, a JSON-escaped piece in it included.
+        (f'auth: Bearer "x"\\"{FAKE_JWT} K9second\\" next=1', "auth: [redacted] next=1"),
+    ],
+)
+def test_a_marker_read_again_and_a_quoted_token_take_the_piece_whole(text, scrubbed, canary):
+    assert scrub(text) == scrubbed == scrub(scrubbed)
+    assert silent(canary, scrubbed)
+
+
+@pytest.mark.parametrize(
+    ("text", "scrubbed"),
+    [
+        # A value the piece lengthens takes a later name as a quote's text, and the reading never
+        # searches that name; each writer also reads without the piece, finds the name, and takes
+        # its value, so none keeps what 0.224.0 took (the router's at `443aee6` alike).
+        (
+            f"A_TOKEN=\\\"a b\\\",'B_TOKEN=' {FAKE_TOKEN}",
+            "A_TOKEN='<a redacted value>'",
+        ),
+        (
+            f'A_TOKEN=\\"a b\\"\\\\"B_TOKEN=" {FAKE_TOKEN}',
+            "A_TOKEN='<a redacted value>'",
+        ),
+        # The raw quote after a piece's close is the JSON string's: a value's quote read across a
+        # record break is one the value itself opened, so the next record is kept whole.
+        (
+            '{"m":"x A_TOKEN=\\"a b\\""}\n{"@ts":"2026-12-04","msg":"keep2 keep3"}',
+            '{"m":"x A_TOKEN=\'<a redacted value>\'\n{"@ts":"2026-12-04","msg":"keep2 keep3"}',
+        ),
+    ],
+)
+def test_every_writer_reads_the_value_without_the_piece_too(text, scrubbed, canary):
+    for redact in (redact_credentials, router_reading.redact_credentials, scrub):
+        assert redact(text) == scrubbed, redact
+    assert silent(canary, scrubbed)
+
+
+def test_a_json_escaped_value_is_read_in_linear_time():
+    started = time.monotonic()
+    # Each place is crossed by at most one failed reading per depth.
+    for piece in (
+        'A_TOKEN=\\"a ',
+        '\\"a\\"a',
+        '\\\\\\"a \\"',
+        '\\\\\\\\\\\\\\"x\\\\\\"',
+        '\\"a\\\\',
+    ):
+        for text in (piece * 20_000, "A_TOKEN=" + piece * 20_000):
+            redact_credentials(text)
+            scrub(text)
+            bounded(text, len(text) - 1)
+    # A run's tail opens nothing, so no reading of one depth crosses the next opener of it; and a
+    # run of backslashes is read in pairs, never counted again at each (basecradle-router#580).
+    for text in (
+        "A_TOKEN=" + '\\\\\\"a' * 40_000,
+        "A_TOKEN=" + '\\"a\\\\' * 40_000,
+        "A_TOKEN=x" + "\\" * 200_000,
+        "A_TOKEN=x" + "\\" * 200_001 + '"a b\\" n',
+    ):
+        redact_credentials(text)
+        scrub(text)
+    assert time.monotonic() - started < 10.0
+
+
+#: The pieces of a fuzzed text around a JSON-escaped value: escaped quotes at every depth, what the
+#: shell word opens on, the closes' ends, and a fabricated credential to count, one of no shape any
+#: other rule knows, so only the value's reading can hide it.
+_ESCAPED_TEXT_PIECES = [
+    "A_TOKEN=", "API_KEY=", "Bearer ", '\\"', '\\\\\\"', "\\" * 7 + '"', '\\\\"', '"', "'", "`",
+    "(", ")", "${", "}", "$", ",", ";", "]", " ", "\t", "\n", "\\", "x", "abc", SHAPELESS,
+]  # fmt: skip
+
+
+def test_a_json_escaped_value_is_never_read_shorter_than_before(monkeypatch):
+    # Seeded fuzz, 20,000 texts, half of them an escaped value's shape (a name, an opener at one
+    # depth, fuzzed content, the close at a depth, fuzzed text after): no text shows a token the
+    # reading without the piece hid, through the assignment rule alone or the whole scrub, and the
+    # piece bites (a text it hides more of).
+    rng = random.Random(1058)
+
+    def fuzz(count: int) -> str:
+        return "".join(rng.choice(_ESCAPED_TEXT_PIECES) for _ in range(count))
+
+    def quote() -> str:
+        return "\\" * rng.choice([1, 3, 7]) + '"'
+
+    texts = [fuzz(rng.randint(1, 20)) for _ in range(10_000)] + [
+        f"{fuzz(rng.randint(0, 3))}A_TOKEN={quote()}{fuzz(rng.randint(0, 6))} {SHAPELESS}"
+        f"{fuzz(rng.randint(0, 3))}{quote()}{fuzz(rng.randint(0, 6))}"
+        for _ in range(10_000)
+    ]
+    for redact in (redact_credentials, scrub):
+        now = [redact(t).count(SHAPELESS) for t in texts]
+        with monkeypatch.context() as patched:
+            patched.setattr(_redaction, "_escaped_quote_end", lambda text, at: None)
+            before = [redact(t).count(SHAPELESS) for t in texts]
+        assert [t for t, a, b in zip(texts, now, before, strict=True) if a > b] == []
+        assert sum(a < b for a, b in zip(now, before, strict=True)) >= 500
+
+
+def test_the_escaped_piece_is_read_as_the_router_reads_it():
+    # The parity fuzz again, over the pieces an escaped value is made of.
+    assert _held_to_the_router(_ESCAPED_TEXT_PIECES, 1058, 3000) > 5_000
+
+
+def test_both_readings_are_united_as_the_router_unites_them(monkeypatch):
+    # Seeded fuzz of the one shape where the reading without the piece takes what the piece's
+    # reading keeps (basecradle-router#578 at `443aee6`): an escaped value, then a later name the
+    # value it lengthened can take as a quote's text. `redact_credentials` writes the router's bytes
+    # wherever no wide gap opens a value, and read with the piece alone it parts from them, so the
+    # fuzz reaches the shape.
+    rng = random.Random(578)
+
+    def fuzz(count: int) -> str:
+        return "".join(rng.choice(_ESCAPED_TEXT_PIECES) for _ in range(count))
+
+    def quote() -> str:
+        return "\\" * rng.choice([1, 3, 7]) + '"'
+
+    names = ["'B_TOKEN='", '"B_TOKEN="', "B_TOKEN=", "'DB_PASSWORD=x"]
+    texts = []
+    for _ in range(20_000):
+        text = (
+            f"{fuzz(rng.randint(0, 2))}A_TOKEN={quote()}{fuzz(rng.randint(0, 4))}{quote()}"
+            f"{fuzz(rng.randint(0, 3))}{rng.choice(names)}{fuzz(rng.randint(0, 4))}"
+        )
+        separators = [i + 1 for i, c in enumerate(text) if c == "="]
+        separators += [m.end() for m in re.finditer("(?i)bearer", text)]
+        if not any(_wide_gap_at(text, at) for at in separators):
+            texts.append(text)
+    assert len(texts) > 10_000
+    routers = [router_reading.redact_credentials(text) for text in texts]
+    for text, written in zip(texts, routers, strict=True):
+        assert redact_credentials(text) == written, repr(text)
+    monkeypatch.setattr(
+        _redaction,
+        "_assignments",
+        lambda text, limit=None: _redaction._credential_spans(text, limit),
+    )
+    assert sum(redact_credentials(t) != w for t, w in zip(texts, routers, strict=True)) >= 1
 
 
 # --- every rule reads the text as it came (issue #929) -------------------------------------------
@@ -704,6 +959,17 @@ def test_a_bound_reads_the_assignments_the_redactor_reads():
     assert bounded("ok A_TOKEN='B_TOKEN=x y' " + "z " * 200, 40) == (
         "ok A_TOKEN='B_TOKEN=x y' z z z z z z z…"
     )
+
+
+def test_a_bound_keeps_the_blank_after_the_farthest_value_it_keeps():
+    # The two readings' values overlap: the piece's reading of the first name runs past a later
+    # name only the reading without it finds, whose value ends sooner. The blank after the farthest
+    # value is kept, so the `…` is never glued to the piece's close, where a later scrub would no
+    # longer read the piece and a value's `b` would ship (issue #1058, found by its review).
+    text = '}A_TOKEN=A_TOKEN=\\" \\\\\\\\\\\\\\"A_TOKEN=a b\\"\ta b,A_TOKEN='
+    cut = bounded(text, 43)
+    assert cut == '}A_TOKEN=A_TOKEN=\\" \\\\\\\\\\\\\\"A_TOKEN=a b\\" …'
+    assert scrub(cut) == "}A_TOKEN='<a redacted value>' …"
 
 
 def test_a_bound_on_raw_text_is_linear():

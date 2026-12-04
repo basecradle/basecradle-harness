@@ -761,17 +761,91 @@ _NAME_END_REACH = max(len(word) for word in CREDENTIAL_WORDS) + len(CREDENTIAL_T
 # --- the router's reading (basecradle-router `logfmt`, issue #929) --------------------------------
 #
 # A credential's value is read here exactly as the router reads it (basecradle-router#506 and #510,
-# merged as `a8e8f5f`: `logfmt._shell_word_end` and `logfmt._value_end`; issue #934), so both
-# writers on a box leave the same bytes where a value stood; `tests/router_reading.py` carries the
-# router's functions verbatim and `tests/test_credential_assignment.py` holds the two readings
-# equal on fuzzed text. Two additions change nothing the reading returns: `limit`, which only
-# `bounded` passes (the reading goes no further than it, and a value that reaches it is reported as
-# ending there), and `opened`, through which `_quoted_spans` learns what a word left open at a
-# record break (issue #1039).
+# merged as `a8e8f5f`: `logfmt._shell_word_end` and `logfmt._value_end`; issue #934; a JSON-escaped
+# quote, basecradle-router#580, read a second time without it, #578 at `443aee6`; issue #1058), so
+# both writers on a box leave the same bytes where a value stood; `tests/router_reading.py` carries
+# the router's functions verbatim and `tests/test_credential_assignment.py` holds the two readings
+# equal on fuzzed text. Two additions
+# change nothing the reading returns: `limit`, which only `bounded` passes (the reading goes no
+# further than it, and a value that reaches it is reported as ending there), and `opened`, through
+# which `_quoted_spans` learns what a word left open at a record break (issue #1039).
+
+#: The depths an escaped quote is read at, each opened by a run of ``2**d - 1`` backslashes: what a
+#: JSON writer leaves before a quote it escapes, once and up to three times over. One set for both
+#: readings of an escaped quote, a credential's value (`_escaped_quote_end`) and a value a label
+#: opens with a quote (`_QUOTED_VALUE`), as the servers read them (basecradle-router#564, #580).
+_QUOTE_DEPTHS = (1, 2, 3, 4)
+_ESCAPED_QUOTE_RUNS = frozenset(2**depth - 1 for depth in _QUOTE_DEPTHS)
+
+#: What ends a word after a quoted value's close: a blank, a ``,``, ``}``, ``)``, ``]`` or ``;``, or
+#: a record break.
+_WORD_ENDS = " \t,})];" + _BREAK_CHARS
+
+#: What may follow an escaped quote's close, so that it closes there: a word's end, or the close of
+#: the string it stands in (a ``"`` or a backslash), as every close but a raw ``"``'s is read.
+_ESCAPED_CLOSE_ENDS = frozenset(_WORD_ENDS + '"\\')
+
+#: What an escaped quote's piece never holds: a record break, a bare ``"``, and what opens a context
+#: in the shell word outside every quote (``'``, a backquote, ``(``, which ``$'`` and ``$(`` begin
+#: with; ``${`` is the other), so the shell word never reads on past the piece's close.
+_ESCAPED_SHUT = frozenset("\"'`(" + _BREAK_CHARS)
+
+
+def _escaped_quote_end(text: str, at: int) -> int | None:
+    """Where the piece an escaped double quote opens at `at` ends, past its close; or ``None`` when
+    nothing opens there (issue #1058, basecradle-router#580).
+
+    A whole run of ``2**d - 1`` backslashes (no backslash before it) and a ``"`` opens a
+    JSON-escaped piece at depth ``d``, and a quote after exactly that run closes it, where a word's
+    end or the string's close follows. Inside it, a backslash run before anything but a quote is the
+    piece's, and so is a quote escaped deeper than its own (an odd run longer than the opener's). It
+    never crosses a bare ``"``, the line's own, a quote escaped less deeply, or a record break; nor
+    anything the shell word would open there (`_ESCAPED_SHUT`, ``${``, a quote after an even run):
+    so the shell word only ever ends inside the piece at a blank the piece crosses, and leaves its
+    close where the piece does, and the value is never shorter than without it. One that meets any
+    of them before its close opens nothing, and the backslash is read as an escape. A run's tail
+    opens nothing (``\\\\\\"`` is no depth-1 quote after an escaped backslash), so every place a
+    piece of a depth opens stops every reading of that depth: each place is crossed by at most one
+    failed reading per depth, and the reading is linear. The router's function of the same name,
+    byte for byte in what it returns."""
+    if at and text[at - 1] == "\\":
+        return None
+    n = len(text)
+    j = at
+    while j < n and text[j] == "\\":
+        j += 1
+    run = j - at
+    if run not in _ESCAPED_QUOTE_RUNS or j >= n or text[j] != '"':
+        return None
+    j += 1
+    while j < n:
+        c = text[j]
+        if c in _ESCAPED_SHUT or text.startswith("${", j):
+            return None
+        if c != "\\":
+            j += 1
+            continue
+        k = j
+        while k < n and text[k] == "\\":
+            k += 1
+        if k < n and text[k] == '"':
+            if k - j > run and (k - j) % 2:
+                j = k + 1  # a quote escaped deeper than its own: the piece's
+                continue
+            if k - j == run and (k + 1 == n or text[k + 1] in _ESCAPED_CLOSE_ENDS):
+                return k + 1
+            return None
+        j = k  # a run before no quote: the piece's
+    return None
 
 
 def _shell_word_end(
-    text: str, start: int, limit: int | None = None, opened: list[str] | None = None
+    text: str,
+    start: int,
+    limit: int | None = None,
+    opened: list[str] | None = None,
+    *,
+    pieces: bool = True,
 ) -> tuple[int, bool]:
     """Where the shell word from `start` ends: at a blank outside every quote, or the end.
 
@@ -781,9 +855,15 @@ def _shell_word_end(
     tab outside every quote: the backslash is then the word's last character, since the canary's
     run crosses the tab and a scheme word after it is the value's, basecradle-router#502's review).
     Only a space, a tab or a newline ends an unquoted word, as in the shell, so no other character
-    can cut a value short. A quote or a substitution still open at a record break ends there: it is
-    prose (an apostrophe, a markdown backquote) far more often than a value that spans lines.
-    Iterative, with its own stack, so no depth of nesting can exhaust the interpreter's.
+    can cut a value short. Outside every quote, a JSON-escaped double quote (``\\"``, at any of
+    `_QUOTE_DEPTHS`) opens a piece that goes to its close (`_escaped_quote_end`, issue #1058), so a
+    value a JSON writer escaped (``API_KEY=\\"a b\\"``) goes whole; the word goes on after the close
+    as a shell word, so a ``"`` there (the close of the string the piece stands in) opens a quote, as
+    before, and the record after it goes with the value: never shorter than before. A piece that
+    never closes, or that holds what the word would open, opens nothing. A quote or a substitution
+    still open at a record break ends there: it is prose (an apostrophe, a markdown backquote) far
+    more often than a value that spans lines. Iterative, with its own stack, so no depth of nesting
+    can exhaust the interpreter's.
 
     The word also ends just past a credential name's ``=`` that stands outside every quote and
     substitution in it (``x,DB_PASSWORD=…``), and then says so: the rest of the word is that name's
@@ -815,6 +895,9 @@ def _shell_word_end(
                 stack.pop()
             i += 1
         elif c == "\\":
+            if pieces and not top and (escaped := _escaped_quote_end(text, i)) is not None:
+                i = escaped
+                continue
             if not top and text.startswith("\t", i + 1):
                 # A backslash before a tab is the word's last character (basecradle-router#502).
                 return i + 1, False
@@ -993,7 +1076,12 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
     the reading itself, so every value is still read, and every name found, exactly as before. A
     name that stands inside the first word of a value already read is that word's text, and is not
     read again, so the text is read once (``A_TOKEN= (`` many times over would otherwise read every
-    open parenthesis to the text's end); each quote's close is looked for within its cap."""
+    open parenthesis to the text's end); each quote's close is looked for within its cap.
+
+    **The word is read without a JSON-escaped piece** (`_escaped_quote_end`, issue #1058): after a
+    piece's close the raw ``"`` that closes a JSON string opens a quote, and reading on to its close
+    would take the record break and the head of the next record. Read without the piece, a quote
+    open at the break is one the value itself opened, as before the piece."""
     spans: list[tuple[int, int]] = []
     scanned = 0  # how far a value's first word has been read: one inside it is that word's text
     for start in sorted(values):
@@ -1001,7 +1089,7 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
         if at >= len(text) or start < scanned or _a_whole_marker(text, at):
             continue
         opened: list[str] = []
-        word_end = scanned = _shell_word_end(text, at, opened=opened)[0]
+        word_end = scanned = _shell_word_end(text, at, opened=opened, pieces=False)[0]
         if len(opened) != 1 or (rest := _QUOTE_REST.get(opened[0])) is None:
             continue
         region = len(text)
@@ -1011,7 +1099,7 @@ def _quoted_spans(text: str, values: Iterable[int]) -> list[tuple[int, int]]:
                 break
         close = rest.match(text, word_end, region)
         if close is not None and not _inside_a_word(text, close.end()):
-            spans.append((start, _shell_word_end(text, close.end())[0]))
+            spans.append((start, _shell_word_end(text, close.end(), pieces=False)[0]))
     return spans
 
 
@@ -1028,7 +1116,9 @@ def _run_end(text: str, at: int, stop: int) -> int:
     return _CANARY_RUN.match(text, at, stop).end() if at < stop else stop
 
 
-def _value_end(text: str, start: int, limit: int | None = None, *, gaps: bool = True) -> int:
+def _value_end(
+    text: str, start: int, limit: int | None = None, *, gaps: bool = True, pieces: bool = True
+) -> int:
     """Where a credential's value from `start` ends: past every word the value reaches, each read
     whole as a shell word, and past the canary's run.
 
@@ -1075,7 +1165,7 @@ def _value_end(text: str, start: int, limit: int | None = None, *, gaps: bool = 
                 return end  # nothing after the tabs is the value's: a blank, a stop or a break
             at = tabs
         while True:  # the words it reaches
-            word_end, at_a_name = _shell_word_end(text, at, stop)
+            word_end, at_a_name = _shell_word_end(text, at, stop, pieces=pieces)
             end = max(end, word_end)
             if at_a_name or end >= stop:
                 break  # a credential name's `=`: its value is read as one from here
@@ -1104,7 +1194,9 @@ def _value_end(text: str, start: int, limit: int | None = None, *, gaps: bool = 
     return stop
 
 
-def _credential_spans(text: str, limit: int | None = None) -> Iterator[tuple[int, int, int]]:
+def _credential_spans(
+    text: str, limit: int | None = None, *, pieces: bool = True
+) -> Iterator[tuple[int, int, int]]:
     """Every credential-named assignment before `limit`: where its name starts, where its value
     starts (the character after the ``=``) and where the value ends (`_value_end`, read no further
     than `limit`), in order of their names; an empty value's two are equal.
@@ -1121,8 +1213,8 @@ def _credential_spans(text: str, limit: int | None = None) -> Iterator[tuple[int
     pos = reach = 0
     while (match := _CREDENTIAL_NAME.search(text, pos, stop)) is not None:
         start = match.end()
-        routers = _value_end(text, start, limit, gaps=False)
-        end = routers if start < reach else _value_end(text, start, limit)
+        routers = _value_end(text, start, limit, gaps=False, pieces=pieces)
+        end = routers if start < reach else _value_end(text, start, limit, pieces=pieces)
         reach = max(reach, end)
         yield match.start(), start, end
         pos = routers
@@ -1139,20 +1231,39 @@ def redact_credentials(text: str) -> str:
     of a credential name standing in it outside a quote (the review of #926). An empty value (a
     space, a record break or the text's end follows the ``=``) has nothing to hide and is left as it
     is. Linear in `text`, and idempotent: a marker where the canary's run would end after it is a
-    whole value. The router's function of the same name, byte for byte in what it returns
-    (basecradle-router#506), and one of the rules `scrub` takes the union of."""
+    whole value. Every value is read twice, with a JSON-escaped piece and without one, and one marker
+    is written over every character either reading hides (`_assignments`, issue #1058). The router's
+    function of the same name, byte for byte in what it returns (basecradle-router#506), and one of
+    the rules `scrub` takes the union of."""
     out: list[str] = []
     pos = 0
-    for _, start, end in _credential_spans(text):
+    for _, start, end in _assignments(text):
+        if end == start:
+            continue  # an empty value hides nothing
         if start <= pos:  # a value inside the last one's, or one it touches (`_credential_spans`)
             pos = max(pos, end)
             continue
         out.append(text[pos:start])
-        if end > start:
-            out.append(REDACTED_VALUE)
+        out.append(REDACTED_VALUE)
         pos = end
     out.append(text[pos:])
     return "".join(out)
+
+
+def _assignments(text: str, limit: int | None = None) -> Iterator[tuple[int, int, int]]:
+    """Every credential-named assignment `_credential_spans` reads, read twice: with a JSON-escaped
+    piece (`_escaped_quote_end`) and without one, the two readings merged in order of their names.
+
+    A piece only ever lengthens a value, but a value it lengthens can take a later name as a quote's
+    text (``A_TOKEN=\\"a b\\",'B_TOKEN=' K9…``, whose word now runs to the blank after
+    ``'B_TOKEN='``), and that name is then never searched, where the reading without the piece finds
+    it and reads its own value on (issue #1058). So every reader of the assignments takes both:
+    `redact_credentials` writes one marker over every character either hides, as the router's does
+    (basecradle-router#578 at `443aee6`, whose second pass is its reading before the piece),
+    `scrub` merges both into its spans, and `bounded` backs a cut off every value either reaches."""
+    return heapq.merge(
+        _credential_spans(text, limit, pieces=True), _credential_spans(text, limit, pieces=False)
+    )
 
 
 #: One character of the run every **length-gated** redaction rule matches — this module's
@@ -1231,9 +1342,9 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
 
     - **A credential-named assignment** (issue #918), reached when the cut halves its
       `REDACTED_VALUE` or its value runs to the cut's very edge, where the ``…`` would be glued to
-      it. The assignments are the ones `redact_credentials` reads, found as it finds them, so a name
-      inside another's value (``A_TOKEN='B_TOKEN=x y …``) is that value's text and never stands for
-      it.
+      it. The assignments are the ones `redact_credentials` reads, found as it finds them, by both
+      of its readings (`_assignments`), so a name inside another's value (``A_TOKEN='B_TOKEN=x y
+      …``) is that value's text and never stands for it.
     - **A literal rule's label** (issue #931): ``?token=``, ``api_key=``, an ``x-api-key:`` header,
       a heartbeat URL or a credential-named JSON member up to its value's opener (issue #943),
       reached when the head, its trailing blanks gone, ends past the label and inside what its
@@ -1249,10 +1360,11 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
     walks back over what was found, latest first, each item checked against the cut as it stands
     then; an item past the cut is already gone. A marker that opens with a blank reads less than
     these readings assume, so it can cost text that could have stayed (a label, with any token run
-    glued before it), never keep a label that should go. Returns the cut and where the value of the last assignment it keeps ends, or
-    ``None`` when it keeps none."""
+    glued before it), never keep a label that should go. Returns the cut and where the farthest value
+    of the assignments it keeps ends (the two readings' values can overlap, so the latest name's is
+    not always the farthest), or ``None`` when it keeps none."""
     found: list[tuple[int, int, int]] = []  # an assignment's name start, -1 and its value end
-    for name_start, start, end in _credential_spans(text, cut):
+    for name_start, start, end in _assignments(text, cut):
         if end == start < cut and _GAP.match(text, start, cut).end() >= cut:
             end = cut  # nothing but a gap to the cut: a later scrub reads the `…` as the value
         found.append((name_start, -1, end))
@@ -1269,9 +1381,8 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
         if start >= cut:
             continue  # cut away with a value after it
         if label_end < 0:
-            if reach < cut:  # an assignment the cut does not reach: the latest one sets the blank
-                if kept is None:
-                    kept = reach
+            if reach < cut:  # an assignment the cut does not reach: the farthest sets the blank
+                kept = reach if kept is None else max(kept, reach)
                 continue
         elif not label_end <= end <= reach:
             continue  # a label the head does not end in the value of
@@ -1300,7 +1411,7 @@ def scrub_counted(text: str) -> tuple[str, int]:
     Six rules, each reading `text` as it came: the agent's own configured secrets by value
     (`_value_spans`, issue #999), the heartbeat URL (`_HEARTBEAT_RUN`), the literal
     rules (`_X_API_KEY`, `_QUERY`, `_API_KEY`, a credential-named JSON member's string value
-    (`_MEMBER`), `_BEARER`), the value of every credential-named assignment (`_credential_spans`,
+    (`_MEMBER`), `_BEARER`), the value of every credential-named assignment (`_assignments`,
     which `redact_credentials` renders alone), and the prefix rules
     (`_PREFIXED`). Two readings are then added over them (`_added`, issue #1039): a private key's
     armor (`_armor_spans`), and a credential's quoted value read across lines to its close
@@ -1437,10 +1548,11 @@ def scrub_parts_counted(parts: Sequence[str]) -> tuple[list[str], list[int]]:
 
 def _spans(text: str) -> tuple[set[int], Iterator[tuple[int, int]]]:
     """Every rule's spans of `text`, in order, and where each credential name's value starts in it,
-    empty values included: what `_redactions` merges (`scrub_counted`)."""
+    empty values included: what `_redactions` merges (`scrub_counted`). The assignments are read
+    both ways `redact_credentials` reads them (`_assignments`)."""
     values: set[int] = set()
     assignments: list[tuple[int, int]] = []
-    for _, start, end in _credential_spans(text):
+    for _, start, end in _assignments(text):
         values.add(start)
         if end > start:
             assignments.append((start, end))
@@ -1620,12 +1732,11 @@ def _past_marker(text: str, at: int) -> int:
 # no ``"`` at all), and an expansion crosses no ``{``, ``}`` or ``"``. Each opener therefore stops the reading of the last one of its
 # kind and depth, and no place is crossed by more than one reading per kind of opener.
 _QUOTE_STOPS = re.escape(_BREAK_CHARS)
-_QUOTE_ENDS = r" \t,})\];" + _QUOTE_STOPS
-#: What follows a raw ``"``'s close, and what follows any other close.
+_QUOTE_ENDS = re.escape(_WORD_ENDS)
+#: What follows a raw ``"``'s close, and what follows any other close (`_ESCAPED_CLOSE_ENDS`). An
+#: escaped quote is read at each of `_QUOTE_DEPTHS`.
 _RAW_CLOSE_END = rf"(?:[{_QUOTE_ENDS}]|\Z)"
 _CLOSE_END = rf'(?:[{_QUOTE_ENDS}"\\]|\Z)'
-#: The depths an escaped quote is read at, each opened by ``2**d - 1`` backslashes.
-_QUOTE_DEPTHS = (1, 2, 3, 4)
 
 
 def _escaped_quoted(quote: str, name: str, depth: int) -> str:
