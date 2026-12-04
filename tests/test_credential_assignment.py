@@ -961,6 +961,17 @@ def test_a_bound_reads_the_assignments_the_redactor_reads():
     )
 
 
+def test_a_bound_keeps_the_blank_after_the_farthest_value_it_keeps():
+    # The two readings' values overlap: the piece's reading of the first name runs past a later
+    # name only the reading without it finds, whose value ends sooner. The blank after the farthest
+    # value is kept, so the `…` is never glued to the piece's close, where a later scrub would no
+    # longer read the piece and a value's `b` would ship (issue #1058, found by its review).
+    text = '}A_TOKEN=A_TOKEN=\\" \\\\\\\\\\\\\\"A_TOKEN=a b\\"\ta b,A_TOKEN='
+    cut = bounded(text, 43)
+    assert cut == '}A_TOKEN=A_TOKEN=\\" \\\\\\\\\\\\\\"A_TOKEN=a b\\" …'
+    assert scrub(cut) == "}A_TOKEN='<a redacted value>' …"
+
+
 def test_a_bound_on_raw_text_is_linear():
     # Measured on `main` at 7.3 s and 11.7 s at `cap=len - 1` (issue #929): the cut backed off by
     # re-slicing the text once per name. Each takes a few milliseconds now.

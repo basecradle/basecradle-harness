@@ -1360,8 +1360,9 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
     walks back over what was found, latest first, each item checked against the cut as it stands
     then; an item past the cut is already gone. A marker that opens with a blank reads less than
     these readings assume, so it can cost text that could have stayed (a label, with any token run
-    glued before it), never keep a label that should go. Returns the cut and where the value of the last assignment it keeps ends, or
-    ``None`` when it keeps none."""
+    glued before it), never keep a label that should go. Returns the cut and where the farthest value
+    of the assignments it keeps ends (the two readings' values can overlap, so the latest name's is
+    not always the farthest), or ``None`` when it keeps none."""
     found: list[tuple[int, int, int]] = []  # an assignment's name start, -1 and its value end
     for name_start, start, end in _assignments(text, cut):
         if end == start < cut and _GAP.match(text, start, cut).end() >= cut:
@@ -1380,9 +1381,8 @@ def _whole_values(text: str, cut: int) -> tuple[int, int | None]:
         if start >= cut:
             continue  # cut away with a value after it
         if label_end < 0:
-            if reach < cut:  # an assignment the cut does not reach: the latest one sets the blank
-                if kept is None:
-                    kept = reach
+            if reach < cut:  # an assignment the cut does not reach: the farthest sets the blank
+                kept = reach if kept is None else max(kept, reach)
                 continue
         elif not label_end <= end <= reach:
             continue  # a label the head does not end in the value of
@@ -1411,7 +1411,7 @@ def scrub_counted(text: str) -> tuple[str, int]:
     Six rules, each reading `text` as it came: the agent's own configured secrets by value
     (`_value_spans`, issue #999), the heartbeat URL (`_HEARTBEAT_RUN`), the literal
     rules (`_X_API_KEY`, `_QUERY`, `_API_KEY`, a credential-named JSON member's string value
-    (`_MEMBER`), `_BEARER`), the value of every credential-named assignment (`_credential_spans`,
+    (`_MEMBER`), `_BEARER`), the value of every credential-named assignment (`_assignments`,
     which `redact_credentials` renders alone), and the prefix rules
     (`_PREFIXED`). Two readings are then added over them (`_added`, issue #1039): a private key's
     armor (`_armor_spans`), and a credential's quoted value read across lines to its close
