@@ -265,7 +265,8 @@ _PREFIX_RULES = re.compile("|".join(_rule(i, *rule) for i, rule in enumerate(_PR
 #: leave its token to no rule, the class `_TRAILING_BEARER` closes for a heartbeat URL. The
 #: unquoted ``X-API-Key=…`` is left to the ``api_key=`` rule below, which always took it with the
 #: wider value it allows. The header's name goes with its value. A bare ``x-api-key`` with no value
-#: is a word.
+#: is a word. A value its label opened with a quote is also read to that quote's close
+#: (`_whole_value_spans`, issue #1055).
 #: Wiro's signing secret is never sent (its ``x-signature`` is an HMAC keyed on the API key), so
 #: there is nothing more to match.
 #:
@@ -276,10 +277,13 @@ _PREFIX_RULES = re.compile("|".join(_rule(i, *rule) for i, rule in enumerate(_PR
 #:
 #: **A quote is escaped at any depth, in the header's label and its value's opener alike** (issue
 #: #935): JSON inside two nested JSON strings writes ``\\\"`` (three backslashes), and a header
-#: escaped that deep once matched neither, so the whole header shipped. Both read the piece the
-#: ``api_key=`` opener reads (`_ESCAPE`): none, or an odd run of backslashes; after an even run the
-#: quote is a real one (``{"x-api-key":"\\","k":"v"}``), never taken. The value's run stops at a
-#: backslash, so the escaped close stays as deep as it came and the JSON still parses. **The
+#: escaped that deep once matched neither, so the whole header shipped. The value's opener reads
+#: the piece the ``api_key=`` opener reads (`_ESCAPE`): none, or an odd run of backslashes; after an
+#: even run the quote is a real one (``{"x-api-key":"\\","k":"v"}``), never taken. **The label's
+#: quote is read after any run** (issue #1055), as the servers' header name reads it, so the
+#: harness never takes less than they do: after an even run the name is ``x-api-key\`` and its
+#: value goes all the same, the value of a field named all but exactly the header. The value's run
+#: stops at a backslash, so the escaped close stays as deep as it came and the JSON still parses. **The
 #: even-run reading is exact for the outermost string only**: one encoding pass turns a run of
 #: ``n`` before a quote into ``2n + 1``, so an inner string whose value ends in an even run reaches
 #: the text as an odd one, and its real close is read as an opener. Where structure and the next
@@ -307,9 +311,7 @@ _BEARER_SHAPE = _section("bearer")
 _SCHEME_LETTERS = _BEARER_SHAPE["scheme"]
 _SCHEME = f"(?i:{_SCHEME_LETTERS})"
 _TOKEN = f"{_BEARER_SHAPE['token']}{{{_BEARER_SHAPE['minimum_token']},}}"
-_X_API_LABEL = (
-    rf"(?i:{_names('headers')})(?:{_ESCAPE}[\"']{_GAP_CHAR}*(?:=>|[:=,])|{_GAP_CHAR}*(?::|=>))"
-)
+_X_API_LABEL = rf"(?i:{_names('headers')})(?:\\*[\"']{_GAP_CHAR}*(?:=>|[:=,])|{_GAP_CHAR}*(?::|=>))"
 _X_API_OPENER = rf"{_GAP_CHAR}*(?:b?{_ESCAPE}[\"']{_GAP_CHAR}*)?"
 _X_API_RUN = r"[^\s\"'&\\]"
 _SCHEME_WORDS = rf"(?:{_SCHEME}{_GAP_CHAR}+)*"
@@ -1440,6 +1442,9 @@ def _spans(text: str) -> tuple[set[int], Iterator[tuple[int, int]]]:
         _literal_spans(_X_API_KEY, text, values),
         _literal_spans(_QUERY, text, values),
         _literal_spans(_API_KEY, text, values),
+        _whole_value_spans(_QUOTED_X_API_KEY, text, values),
+        _whole_value_spans(_QUOTED_API_KEY, text, values),
+        _whole_value_spans(_EXPANDED_API_KEY, text, values),
         _member_spans(text),
         _bearer_spans(text),
         (match.span() for match in _PREFIX_RULES.finditer(text) if not _is_word(match)),
@@ -1564,6 +1569,103 @@ def _past_marker(text: str, at: int) -> int:
         return _value_end(text, word_end)
     token = _token_after_a_scheme_word(text, at, word_end)
     return word_end if token is None else max(word_end, _value_end(text, token))
+
+
+# --- a quoted or expanded value, read whole (issue #1055, basecradle-router#564) -------------------
+#
+# The ``x-api-key`` header's and the ``api_key=`` assignment's own readings stop their value at its
+# first blank, so a value its label opened with a quote and that holds a blank (``x-api-key:
+# "K9abc K9def"``), or one that opens with a ``${…}`` holding one (``api_key=${DEFAULT K9…}``),
+# shipped its tail: ``[redacted] K9def"``. A header's or an assignment's value is taken whole, so
+# two readings stand **beside** each rule's own, never in its place, and the union takes what any
+# takes (`scrub`). They are the servers' readings (basecradle-router#564, its `QUOTED_VALUE` and
+# `API_KEY_EXPANSION`), matched alike, so the harness's reading ends no earlier than theirs:
+#
+# - **A value its label opened with a quote goes to that quote's close**, blanks included, and the
+#   close is left out of the span, so a JSON string the value stands in keeps its quote. A ``"`` reads
+#   JSON's escapes (a backslash takes the next character); a ``'`` and an escaped quote never cross a
+#   bare ``"``, the line's own, and a backslash in them only escapes something that is no quote. An
+#   escaped quote closes only at its own depth, a quote after exactly the opener's run of
+#   backslashes, ``2**d - 1`` at depth ``d`` (`_QUOTE_DEPTHS`, as the servers read), a quote after a
+#   longer run being the value's. **A close stands at a word's end**: a blank or tab, a ``,``, ``}``,
+#   ``)``, ``]`` or ``;``, a record break or the text's end after it, and after any close but a raw
+#   ``"``'s also a ``"`` or a backslash, a JSON string's end (``{"m":"api_key='K9a K9b'"}``,
+#   ``Client(api_key='K9a K9b')``). So a quote that ends a logfmt value never opens one that takes
+#   the next field (``msg="set api_key=" next=1``, which the assignment rule's own reading still
+#   reads as it did), and a quote that never closes there opens nothing: its value is the rule's
+#   own reading, as before.
+# - **An ``api_key=`` value that opens with a closed ``${…}`` goes whole**: the expansion, blanks
+#   inside it included, then the rest of the value's run, as a credential's value reads one (the
+#   router's `_EXPANSION`, whose text never holds a brace, a ``"`` or a record break).
+#
+# The span is the rule's own: the label goes with the value as ``[redacted]``, but a label that
+# ends in a credential's name keeps it (``API_KEY='…'``), its value then one with the assignment's.
+# The header's name is the header rule's own (`_X_API_LABEL`), which reads its quote after any run
+# of backslashes, as the servers' does. **Where the harness differs, it takes more**: a marker
+# already standing in a quoted value is read as a value, where the servers keep it (a value the
+# harness writes there reads back as itself through the assignment rule, so a second scrub still
+# changes nothing). Each
+# reading is linear: no value crosses a bare ``"``, a ``'``'s crosses no quote at all, an escaped
+# quote's crosses no quote of its own kind but one escaped deeper than its own (an escaped ``'``'s
+# no ``"`` at all), and an expansion crosses no ``{``, ``}`` or ``"``. Each opener therefore stops the reading of the last one of its
+# kind and depth, and no place is crossed by more than one reading per kind of opener.
+_QUOTE_STOPS = re.escape(_BREAK_CHARS)
+_QUOTE_ENDS = r" \t,})\];" + _QUOTE_STOPS
+#: What follows a raw ``"``'s close, and what follows any other close.
+_RAW_CLOSE_END = rf"(?:[{_QUOTE_ENDS}]|\Z)"
+_CLOSE_END = rf'(?:[{_QUOTE_ENDS}"\\]|\Z)'
+#: The depths an escaped quote is read at, each opened by ``2**d - 1`` backslashes.
+_QUOTE_DEPTHS = (1, 2, 3, 4)
+
+
+def _escaped_quoted(quote: str, name: str, depth: int) -> str:
+    """A value an escaped `quote` opens at `depth`, to its close, captured as `name` + `depth`."""
+    run = 2**depth - 1
+    keep = f'[^"\\\\{_QUOTE_STOPS}]' if quote == '"' else f'[^{quote}"\\\\{_QUOTE_STOPS}]'
+    return (
+        rf"\\{{{run}}}{quote}(?:{keep}|\\+{keep}|\\{{{run + 1},}}{quote})*"
+        rf"(?P<{name}{depth}>\\{{{run}}}{quote}{_CLOSE_END})"
+    )
+
+
+_QUOTED_VALUE = (
+    rf'(?:"(?:[^"\\{_QUOTE_STOPS}]|\\[^{_QUOTE_STOPS}])*(?P<close_dq>"{_RAW_CLOSE_END})'
+    rf"|'(?:[^'\"\\{_QUOTE_STOPS}]|\\+[^'\"\\{_QUOTE_STOPS}])*(?P<close_sq>'{_CLOSE_END})"
+    + "".join("|" + _escaped_quoted('"', "close_edq", d) for d in _QUOTE_DEPTHS)
+    + "".join("|" + _escaped_quoted("'", "close_esq", d) for d in _QUOTE_DEPTHS)
+    + ")"
+)
+#: The groups a quoted value's close is captured in, one per opener; one of them matched.
+_QUOTE_CLOSES = (
+    "close_dq",
+    "close_sq",
+    *(f"close_edq{d}" for d in _QUOTE_DEPTHS),
+    *(f"close_esq{d}" for d in _QUOTE_DEPTHS),
+)
+_QUOTED_X_API_KEY = re.compile(f"{_X_API_LABEL}{_GAP_CHAR}*b?{_QUOTED_VALUE}")
+_QUOTED_API_KEY = re.compile(f"(?P<label>{_API_KEY_LABEL}){_GAP_CHAR}*{_QUOTED_VALUE}")
+_EXPANSION = rf"\$\{{(?:[^{{}}\"\\{_QUOTE_STOPS}]|\\[^{_QUOTE_STOPS}])*\}}"
+_EXPANDED_API_KEY = re.compile(
+    rf'(?P<label>{_API_KEY_LABEL}){_GAP_CHAR}*(?P<value>(?:\\*")?{_EXPANSION}{_API_KEY_RUN}*)'
+)
+
+
+def _whole_value_spans(
+    rule: re.Pattern[str], text: str, values: set[int]
+) -> Iterator[tuple[int, int]]:
+    """Every value `rule`, a reading beside a literal rule's own, takes whole: from the label (or,
+    when a credential's value starts after it, the label's end) to the quoted value's close, or to
+    the expansion's run's end before the backslashes that escape the quote it stops at
+    (`_literal_end`). In order, each search starting where the last match ended, as the servers
+    read (each match is a value, so no label inside one stands for another)."""
+    labelled = "label" in rule.groupindex
+    for match in rule.finditer(text):
+        if "value" in rule.groupindex:
+            end = _literal_end(match)
+        else:
+            end = next(match.start(g) for g in _QUOTE_CLOSES if match.start(g) >= 0)
+        label_end = match.end("label") if labelled else -1
+        yield (label_end if label_end in values else match.start()), end
 
 
 def _literal_spans(rule: re.Pattern[str], text: str, values: set[int]) -> Iterator[tuple[int, int]]:

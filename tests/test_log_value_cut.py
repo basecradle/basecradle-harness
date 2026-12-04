@@ -902,11 +902,12 @@ def test_an_x_api_key_header_is_redacted_at_any_json_depth(depth):
             f"[redacted]{ESCAPED_2} n",
         ),
         # The differential's stated case: the header's span now starts before the credential name
-        # inside it, so it is written `[redacted]`, never the marker whose re-reading took `tail`,
-        # which follows a real quote and is no rule's value.
+        # inside it, so it is written `[redacted]`, never the marker. `tail` follows a real quote,
+        # and since #1055 it is the last header's value all the same: a header's name reads its
+        # quote after any run of backslashes, as the servers' does, so the harness takes no less.
         (
             f"x-api-key\\\\\\':A_TOKEN=x-api-key\\' :{SHAPELESS_KEY}x-api-key\\\\\",tail",
-            '[redacted]\\\\",tail',
+            "[redacted]",
         ),
     ],
 )

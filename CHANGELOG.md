@@ -20,6 +20,17 @@ The router builder, matching the fleet's scrub block to the definition (basecrad
 - **The fleet's block moves with it**: no field changed (`format_version` stays 1), so the readings are carried in `private_key_armor`'s note and `docs/secret-shapes.md`, and a server matches them by code.
 - **Docs**: `docs/secret-shapes.md` → `private_key_armor`.
 
+### Fixed: a quoted or expanded `x-api-key` or `api_key=` value is redacted whole (issue #1055)
+
+The router builder, moving the fleet's scrub block (basecradle-router#564), found that the servers now read two shapes whole that the harness's own `scrub` still shipped the tail of. The header's and the assignment's readings stopped a value at its first blank, so `x-api-key: "K9abc K9def"` was written `[redacted] K9def"`, and `api_key=${DEFAULT K9secretTail}` was written `[redacted] K9secretTail}`. The harness writes the transcripts, so there the tail was kept for good.
+
+- **A value its label opened with a quote goes to that quote's close**, for both rules, beside each rule's own reading and never in its place. The close stays, so a JSON string the value stands in keeps its quote. A close stands at a word's end (a space, a tab, `,`, `}`, `)`, `]`, `;`, a record break or the text's end, and after any close but a raw `"`'s also a JSON string's end), so `{"m":"api_key='K9a K9b'"}` and `Client(api_key='K9a K9b')` go whole, and a quote that ends a logfmt value (`msg="set api_key=" next=1`) opens nothing new. An escaped quote closes only at its own depth.
+- **An `api_key=` value that opens with a closed `${…}` goes whole**, its blanks included, with the rest of its run.
+- **The servers' readings, matched alike**: `tests/test_redaction_quoted_values.py` carries the router's patterns from basecradle-router pull request 577 and holds the harness to taking every span they take, on a seeded fuzz of 12,000 texts of these shapes, up to two JSON strings deep. One stated difference, taking more: a marker already standing in a quoted value is read as a value, where the servers keep it. 24 of the file's 31 cases fail on the code before this change.
+- **A header's name reads its quote after any run of backslashes**, as the servers' always has, so the harness never takes less than they do. Issue #935 read it after none or an odd run, and after an even run the name is `x-api-key\`, so `{"x-api-key\\":"K9…"}` shipped its value from the harness, in both the header's own reading and the new quoted one, while the servers redacted it. Such a value now goes, as does the value of the one test case that pinned it kept (`tests/test_log_value_cut.py`). The value's opener is read as before.
+- **No field moved** (`format_version` stays 1): the readings are carried in the notes of `api_key_assignment` and `headers` and in `docs/secret-shapes.md`.
+- **Docs**: `docs/secret-shapes.md` → `query_parameters`, `api_key_assignment`, `headers`, `json_members`; `README.md` → the redaction section.
+
 ## [0.222.0] - 2026-12-02
 
 ### Added: a refused tool call, repeated, stops being run (issue #1038)
