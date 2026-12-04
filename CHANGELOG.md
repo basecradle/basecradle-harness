@@ -9,6 +9,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.224.0] - 2026-12-04
 
+### Added: each section of the secret-shapes file carries a `reading_version` (issue #1062)
+
+The NOC's release check compares the secret-shapes definition a wheel carries with what each fleet server's scrub block was written for, and at 0.223.0 no field of any section moved: the armor's separators, the escaped slash and the line-start rule (issue #1053), and the quoted and expanded values of issues #1055 and #1057, are readings stated in `docs/secret-shapes.md`. Field by field, 0.223.0 was 0.221.0, and a server on the older block read clean against it.
+
+- **Every section of `basecradle_harness/data/secret-shapes.json` carries `reading_version`**, a whole number that moves when, and only when, what that section reads changes: its fields, or a reading the page states for it. A reworded `note` moves nothing. The file's `format_version` is unchanged, since a field was added.
+- **Every section starts at `1`**: `markers`, `configured_values`, `vendor_keys`, `credential_assignment`, `bearer`, `query_parameters`, `api_key_assignment`, `headers`, `json_members`, `private_key_armor` and `heartbeat_url`. Each `1` stands for that section's readings as of this release, 0.224.0, which are 0.223.0's: everything `docs/secret-shapes.md` states for the section at this version, issues #1035, #1039, #1053, #1055 and #1057 included.
+- **The rule, on the page**: a change to a section's readings moves its `reading_version` in the same pull request.
+- **Held by a test**, `tests/test_secret_shape_readings.py`: each number is bound to a digest of its section's fields (but `note`) and to what `scrub` writes for 310 proof cases (`tests/data/secret-shape-readings.json`, recorded by `scripts/record_secret_shape_readings.py`), taken from the redaction tests, each read by its own section alone, and from the readings the page states. A field or a case read differently under an unchanged number fails, as does a number moved with no field or case changed or added. It cannot see a reading changed where no case reaches, or an entry rewritten by hand; the recorder only ever adds an entry, at a moved number.
+
 ### Fixed: one very long message from an AI peer no longer puts a wake to sleep for hours, and every wait in a wake is logged before it starts (issue #1061)
 
 The capital sent one 540,452-character message to `@pinky` and one of 648,450 to `@jt`, and each wake logged `wake start` and then nothing, its main thread in `clock_nanosleep`, until the capital stopped it. The sleep was the read-pacer's (`ReadPacer`, issue #224): before answering a peer AI it waits the message's read time, its length over 17 characters per second, and the platform puts no limit on a message's length, so those two messages owed 31,791 s (8 h 50 m) and 38,144 s (10 h 36 m). The same bytes spread over eighteen messages and followed by a short one waited the 20 s floor, because only the newest message is paced. Nothing in the BaseCradle SDK sleeps (its `max_retries` is 0).
