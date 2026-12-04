@@ -516,15 +516,17 @@ _TRAILING_BEARER = re.compile(rf"(?<![A-Za-z0-9]){_SCHEME}\Z")
 # - **Opens and never closes** (a reply cut off inside the key, a truncated paste, or an armor too
 #   long for the closed reading): the BEGIN line, its header lines (`_ARMOR_HEADERS`: ``Comment:``,
 #   ``Proc-Type:``, when a body line follows them), and the body after them, each line a run of
-#   `_ARMOR_BODY_LINE` or more body characters after a separator (`_ARMOR_SEP`). The text after that
-#   body is kept as it was, so a lone BEGIN line quoted in prose costs that line, each word of
-#   sixteen or more body characters that follows it with only blanks or line breaks between, and up
-#   to `_ARMOR_HEADER_LINES` lines opening with a header's name before such a word. A cut key's last line, if shorter than that, is kept.
+#   `_ARMOR_BODY_LINE` or more body characters (`_ARMOR_BODY_UNIT`) after a separator
+#   (`_ARMOR_SEP`). The text after that body is kept as it was, so a lone BEGIN line quoted in
+#   prose costs that line, each word of sixteen or more body characters that follows it with only
+#   blanks or line breaks between, and up to `_ARMOR_HEADER_LINES` lines opening with a header's
+#   name before such a word. A cut key's last line, if shorter than that, is kept.
 # - **Closes and never opened** (the resume of a reply whose saved fragment already lost its BEGIN
 #   line, issue #1020): the END line and the body before it, the line beside it of any length (a
 #   last line, an OpenPGP checksum, and when it is a checksum the line before it too) and each
 #   line before that of `_ARMOR_BODY_LINE` or more, read backwards across raw and escaped line
-#   breaks alike, no further than `_ARMOR_REACH`.
+#   breaks alike, no further than `_ARMOR_REACH`. A line read back never starts inside a JSON escape
+#   (`_inside_an_escape`), so the marker written for it never leaves a lone backslash behind it.
 #
 # Each reading also takes the escaped line breaks right after it (`_ESCAPED_BREAKS`). A public key
 # and a certificate are not secrets, and their armor is not matched.
@@ -535,10 +537,20 @@ _ARMOR_END = re.compile(f"-----END {_ARMOR_LABEL}-----")
 _ARMOR_REACH = _ARMOR["maximum_length"]
 _ARMOR_BODY_CHAR = _ARMOR["body"]
 _ARMOR_BODY_LINE = _ARMOR["minimum_body_line"]
-#: What separates two lines of an armor's body: a gap character, or a line break written escaped
-#: (``\\n``, ``\\r``, at any depth), as a JSON capture file writes one.
-_ARMOR_SEP = rf"(?:{_GAP_CHAR}|\\+[nr])"
-_ARMOR_BODY_AFTER = re.compile(f"(?:{_ARMOR_SEP}+{_ARMOR_BODY_CHAR}{{{_ARMOR_BODY_LINE},}})*")
+#: The letters of JSON's two-character escapes for a whitespace character (``\\n``, ``\\r``,
+#: ``\\t``, ``\\f``), each a gap character written escaped (issue #1053). ``\\b`` is not one:
+#: a backspace is a control character, never a blank a writer joins lines with.
+_ESCAPED_GAP_LETTERS = "nrtf"
+#: What separates two lines of an armor's body: a gap character, or one written escaped after any
+#: number of backslashes, as a JSON capture file writes one (``\\n``; ``\\t``, between lines a
+#: sender joined with tabs).
+_ARMOR_SEP = rf"(?:{_GAP_CHAR}|\\+[{_ESCAPED_GAP_LETTERS}])"
+#: One character of an armor's body line: a `body` character, or a ``/`` written escaped after any
+#: number of backslashes (issue #1053). PHP's ``json_encode`` writes every ``/`` as ``\\/``, and
+#: base64 uses ``/``, so a key a PHP sender wrote holds one on most of its lines. Either counts
+#: once toward `_ARMOR_BODY_LINE`, and the backslashes always go with their ``/``.
+_ARMOR_BODY_UNIT = rf"(?:{_ARMOR_BODY_CHAR}|\\+/)"
+_ARMOR_BODY_AFTER = re.compile(f"(?:{_ARMOR_SEP}+{_ARMOR_BODY_UNIT}{{{_ARMOR_BODY_LINE},}})*")
 _ARMOR_BODY_CHARS = re.compile(_ARMOR_BODY_CHAR)
 #: An armor's header lines right after its BEGIN line (RFC 1421's ``Proc-Type:``, RFC 4880's
 #: ``Comment:``), at most `_ARMOR_HEADER_LINES` of them: each after exactly one line break, raw or
@@ -551,8 +563,9 @@ _ARMOR_HEADERS = re.compile(
     rf"(?:(?:\r\n|[\r\n]|\\+r\\+n|\\+[nr]){_ARMOR['header']}:[ \t](?:[^\r\n\\]|\\+[^\\nr\r\n])*)"
     rf"{{0,{_ARMOR_HEADER_LINES}}}"
 )
-#: An OpenPGP armor checksum (RFC 4880 6.2): ``=`` and four base64 characters, a line of its own.
-_ARMOR_CHECKSUM = re.compile(r"=[A-Za-z0-9+/]{4}")
+#: An OpenPGP armor checksum (RFC 4880 6.2): ``=`` and four base64 characters, a line of its own;
+#: a ``/`` among them may be written escaped, as in a body line.
+_ARMOR_CHECKSUM = re.compile(r"=(?:[A-Za-z0-9+/]|\\+/){4}")
 
 
 def _armor_spans(text: str) -> list[tuple[int, int]]:
@@ -597,30 +610,60 @@ def _armor_body_before(text: str, at: int, floor: int) -> int:
     separator, the one beside the END line of any length (and the one before it too when that one
     is an OpenPGP checksum, `_ARMOR_CHECKSUM`), each earlier one of `_ARMOR_BODY_LINE` or more,
     read back no further than `floor`; `at` itself when no separator and body line stand before it.
-    A line never takes the ``n`` or ``r`` of an escaped line break before it."""
+    """
     start = at
     least = 1
     while True:
         line_end = _armor_sep_before(text, start, floor)
         if line_end == start:
             return start
-        line_start = line_end
-        while (
-            line_start > floor
-            and _ARMOR_BODY_CHARS.match(text, line_start - 1)
-            and not _an_escaped_break_at(text, line_start - 1, floor)
-        ):
-            line_start -= 1
-        if line_end - line_start < least:
+        line_start, length = _armor_line_before(text, line_end, floor)
+        if length < least:
             return start
         beside = start == at
         checksum = beside and _ARMOR_CHECKSUM.fullmatch(text, line_start, line_end) is not None
         start, least = line_start, 1 if checksum else _ARMOR_BODY_LINE
 
 
-def _an_escaped_break_at(text: str, at: int, floor: int) -> bool:
-    """Whether the ``n`` or ``r`` at `at` is an escaped line break's: a backslash stands before it."""
-    return text[at] in "nr" and at > floor and text[at - 1] == "\\"
+def _armor_line_before(text: str, line_end: int, floor: int) -> tuple[int, int]:
+    """Where the body line that ends at `line_end` starts, read back no further than `floor`, and
+    how many body characters it holds (`_ARMOR_BODY_UNIT`: an escaped ``/`` counts once, and its
+    backslashes go with it). Of the places the run of body characters could start, the line starts
+    at the first that is not inside a JSON escape (`_inside_an_escape`): never on an escape's letter
+    (the ``n`` of ``\\n``, the ``t`` of ``\\t``, the ``u`` of ``\\u00e9``), and never on one of
+    a ``\\u`` escape's four digits."""
+    starts: list[int] = []
+    at = line_end
+    while at > floor and _ARMOR_BODY_CHARS.match(text, at - 1):
+        at -= 1
+        if text[at] == "/":
+            while at > floor and text[at - 1] == "\\":
+                at -= 1
+        starts.append(at)
+    for length in range(len(starts), 0, -1):
+        if not _inside_an_escape(text, starts[length - 1]):
+            return starts[length - 1], length
+    return line_end, 0
+
+
+#: The hexadecimal digits of a ``\\u`` escape.
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _inside_an_escape(text: str, at: int) -> bool:
+    """Whether `at` stands inside a JSON escape: the text before it ends with a backslash, or with
+    a backslash, a ``u`` and at most three hexadecimal digits. A backslash before the backslash
+    (``\\\\u00e9``) changes nothing, as at every depth of escaping the armor reads.
+
+    It reads past the reading's reach (at most five characters before `at`), because it only
+    ever refuses a start and never takes anything: a body read back to its full reach can stop
+    right after a backslash, and judging the reach as the text's start split the escape there."""
+    if at > 0 and text[at - 1] == "\\":
+        return True
+    digits = at
+    while digits > 0 and at - digits < 4 and text[digits - 1] in _HEX_DIGITS:
+        digits -= 1
+    return at - digits < 4 and digits >= 2 and text[digits - 1] == "u" and text[digits - 2] == "\\"
 
 
 def _armor_sep_before(text: str, at: int, floor: int) -> int:
@@ -629,7 +672,7 @@ def _armor_sep_before(text: str, at: int, floor: int) -> int:
     while at > floor:
         if _ONE_GAP_CHAR.match(text, at - 1):
             at -= 1
-        elif text[at - 1] in "nr" and at - 1 > floor and text[at - 2] == "\\":
+        elif text[at - 1] in _ESCAPED_GAP_LETTERS and at - 1 > floor and text[at - 2] == "\\":
             at -= 2
             while at > floor and text[at - 1] == "\\":
                 at -= 1
