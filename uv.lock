@@ -1846,7 +1846,7 @@ wheels = [
 
 [[package]]
 name = "openrouter"
-version = "1.3.194"
+version = "1.3.213"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpcore" },
@@ -1854,9 +1854,9 @@ dependencies = [
     { name = "jsonpath-python" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/d2/33a0e5bc02833d4c0ab1fcfb7aa9d5b9f1a4f0c26ed62f62eb47d146f217/openrouter-1.3.194.tar.gz", hash = "sha256:219f8dd04a17ccf52ae8a52eeb24f537cc3c08b20f8691e381ac602fe7fdee63", size = 694729, upload-time = "2026-11-19T10:12:01.114Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c6/cf/2f0b99822ec2bb4d19aca4ec0cb326681db84dc97813b6824fa0df0ef7f9/openrouter-1.3.213.tar.gz", hash = "sha256:95988ca9092bf5f1ead46a76ec1dc453fe70167706339e40e586dcb89aaf1234", size = 709889, upload-time = "2026-11-29T04:17:16.987Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ac/ae/52496b5a4ca6b5b5d7cbfc926be29df307824de631b10486b5a9b01bef3b/openrouter-1.3.194-py3-none-any.whl", hash = "sha256:1fdef45690658259f63e2e187fc2e65bc4b4cf783316074e0b85c6e9b8daec74", size = 1495615, upload-time = "2026-11-19T10:11:59.239Z" },
+    { url = "https://files.pythonhosted.org/packages/da/fc/f9d8e3f302aba597087e63f12b8e099e8d7f0d3647384b862a612cafdc37/openrouter-1.3.213-py3-none-any.whl", hash = "sha256:ae901d8173ef6002c8159e91c14bb62f835f27c38b30f60f98ae37bd92e49a12", size = 1528948, upload-time = "2026-11-29T04:17:15.543Z" },
 ]
 
 [[package]]
