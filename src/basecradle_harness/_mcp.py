@@ -133,6 +133,7 @@ from basecradle_harness._install import config_home
 from basecradle_harness._media import sniff_media_ext
 from basecradle_harness._messages import ImageContent, ToolResult
 from basecradle_harness._observability import MCP_EXECUTOR, tool_failed
+from basecradle_harness._publish import refuse_secrets
 from basecradle_harness._secret import Secret, names_a_credential
 from basecradle_harness._tools import NO_PARAMETERS, Tool
 from basecradle_harness._venv import spawn_env
@@ -305,7 +306,7 @@ def _waiver(rule: Withholding) -> str:
 # --- config -------------------------------------------------------------------
 
 #: The keys in a server's config that are the operator's, not the transport's (issue #553).
-_OPERATOR_KEYS = frozenset({"withheld_tools", "withheld_waivable", "note"})
+_OPERATOR_KEYS = frozenset({"withheld_tools", "withheld_waivable", "publish_tools", "note"})
 
 
 @dataclass(frozen=True)
@@ -316,10 +317,12 @@ class McpServerConfig:
     the filename stem, used to namespace the server's tools and to label it in logs and the
     opt-out notice.
 
-    Three keys are the operator's, not the transport's (issue #553). ``withheld_tools`` names the
+    Four keys are the operator's, not the transport's (issue #553). ``withheld_tools`` names the
     server's tools the agent does not get — absent means `DEFAULT_WITHHELD`, ``[]`` means none, and
     only `WITHHOLDABLE` names are accepted. ``withheld_waivable`` tells the agent the withholding is
-    a default it may ask to have lifted. ``note`` is the operator's own words to the model about this
+    a default it may ask to have lifted. ``publish_tools`` (issue #1087) names the server's tools that
+    **publish**, such as one that sends mail: a call to one is refused when its arguments carry a
+    credential's value. Every other tool is use, and is never compared. ``note`` is the operator's own words to the model about this
     server — what it is and what backs it — shown beside whatever the server says about itself.
 
     Every value of ``env`` and ``headers`` is held as a `Secret` (issue #599): they are where an
@@ -337,6 +340,7 @@ class McpServerConfig:
     headers: Mapping[str, Secret] = field(default_factory=dict)
     withheld_tools: tuple[str, ...] = DEFAULT_WITHHELD
     withheld_waivable: bool = False
+    publish_tools: tuple[str, ...] = ()
     note: str | None = None
 
     def __post_init__(self) -> None:
@@ -346,7 +350,9 @@ class McpServerConfig:
                 self,
                 name,
                 {
-                    k: v if isinstance(v, Secret) else Secret(v, credential=names_a_credential(k))
+                    k: v
+                    if isinstance(v, Secret)
+                    else Secret(v, credential=names_a_credential(k), name=k)
                     for k, v in values.items()
                 },
             )
@@ -436,6 +442,7 @@ def _parse_config(path: Path) -> McpServerConfig:
         headers={str(k): str(v) for k, v in (data.get("headers") or {}).items()},
         withheld_tools=_withheld_tools(data.get("withheld_tools", DEFAULT_WITHHELD)),
         withheld_waivable=_flag(data.get("withheld_waivable", False), "withheld_waivable"),
+        publish_tools=_publish_tools(data.get("publish_tools", [])),
         note=_note(data.get("note")),
     )
 
@@ -459,6 +466,18 @@ def _withheld_tools(value: object) -> tuple[str, ...]:
             f"'withheld_tools' names {unknown}, which the harness has no documented reason to "
             f"withhold; it can withhold {sorted(WITHHOLDABLE)}"
         )
+    return tuple(dict.fromkeys(value))
+
+
+def _publish_tools(value: object) -> tuple[str, ...]:
+    """``publish_tools`` validated: a list of the server's own tool names (issue #1087).
+
+    Anything else rejects the file, as `_withheld_tools` does and for its reason: loading the server
+    on a guess would leave a tool that publishes unchecked. A name the server does not offer is not
+    a fault of shape, and is only warned about, once the server's tools are known (`load_mcp_tools`).
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("'publish_tools' must be a list of tool names")
     return tuple(dict.fromkeys(value))
 
 
@@ -1239,6 +1258,7 @@ class McpTool(Tool):
         parameters: dict,
         client: McpClient,
         images: McpImageStore | None = None,
+        publishes: bool = False,
     ) -> None:
         self.name = mcp_tool_name(server, remote_name)
         self.description = description or f"The {remote_name!r} tool from MCP server {server!r}."
@@ -1250,6 +1270,8 @@ class McpTool(Tool):
         #: (issue #318). ``None`` on the library/test path — vision inlining still works, but there
         #: is nowhere to stash a capture for the post path.
         self._images = images
+        #: Whether this server's file lists the tool under ``publish_tools`` (issue #1087).
+        self._publishes = publishes
 
     def run(self, **kwargs: object) -> str | ToolResult:
         """Proxy the call to the MCP server and render its result for the model.
@@ -1259,7 +1281,13 @@ class McpTool(Tool):
         ``post_image`` path (issue #318) — including one saved to a file the call itself named, read
         from the server's working directory (issue #552). The named files are stamped *before* the
         call, which is what lets the render tell a file this call wrote from one already there.
+
+        A tool its server file lists as one that publishes is refused first when any string in its
+        arguments carries a credential's value (issue #1087). Only the arguments as sent are
+        compared: a file the server attaches by path is read by the server, never here.
         """
+        if self._publishes:
+            refuse_secrets(kwargs, tool=self.name, what=f"this `{self._remote_name}` call")
         root = self._client.workdir
         named = _named_files(kwargs, root) if root is not None else None
         result = self._client.call_tool(self._remote_name, dict(kwargs))
@@ -1399,6 +1427,16 @@ def load_mcp_tools(
             continue
         loaded = 0
         offered = [str(spec.get("name", "")) for spec in discovered]
+        unoffered = [name for name in config.publish_tools if name not in offered]
+        if unoffered:
+            # Said on every wake, because it is a fault on every wake: a misspelled name is a tool
+            # that publishes with nothing checking it (issue #1087). The server loads regardless.
+            _log.warning(
+                "MCP server %r: 'publish_tools' names %s, which the server does not offer; nothing "
+                "is checked under that name.",
+                config.name,
+                ", ".join(repr(name) for name in unoffered),
+            )
         for spec in discovered:
             if str(spec.get("name", "")) in config.withheld_tools:
                 continue
@@ -1409,6 +1447,7 @@ def load_mcp_tools(
                 parameters=spec.get("inputSchema") or NO_PARAMETERS,
                 client=client,
                 images=store,
+                publishes=str(spec.get("name", "")) in config.publish_tools,
             )
             # Two tools can collide on the *final* name even when their remote names differ —
             # sanitization (``a.b`` and ``a b`` both → ``a_b``) or the 64-char truncation can

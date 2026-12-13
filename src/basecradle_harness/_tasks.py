@@ -60,6 +60,7 @@ from basecradle import BaseCradleError
 from basecradle_harness._idempotency import TASK
 from basecradle_harness._observability import tool_failed, tool_target
 from basecradle_harness._platform import PlatformTool, explain
+from basecradle_harness._publish import refuse_secrets
 
 # How many tasks one `list` returns. The cap keeps a pathological timeline from
 # flooding the model's context; when it bites, the reply says there may be more.
@@ -194,6 +195,7 @@ class TasksTool(PlatformTool):
         scheduled twice. Only if the create never landed does the re-issue schedule from the
         recovery's clock — later than intended, and visible in the task the tool reports back.
         """
+        refuse_secrets(instructions, activate_at, tool=self.name, what="this task")
         try:
             when = _normalize_activate_at(activate_at)
         except ValueError as error:

@@ -221,7 +221,9 @@ class SelfHealingBaseCradle(BaseCradle):
     ) -> None:
         super().__init__(token, **kwargs)
         self._email = email
-        self._password = secret(password)  # out of `__dict__`'s plain values (issue #599)
+        self._password = secret(
+            password, "BASECRADLE_PASSWORD"
+        )  # out of `__dict__`'s plain values (issue #599)
         self._session_name = session_name
         self._env_file = env_file
 

@@ -38,6 +38,11 @@ someone else, and a vendor can echo back the key it was sent, so the values this
 holds are taken out of that text at `_report.verbatim` (the automatic notice posted to a timeline),
 `_direct_message._refusal` (ntfy's refusal) and `_brain_check._text` (the brain check's verdict). It
 knows no key's shape and reads no name in the text: a value the process holds, or nothing.
+
+**The same list is what a publish is compared with** (`credential_in`, issue #1087): a message, a
+file, a direct message, a task or a listed MCP call that carries one of these values is refused
+whole (`PublishRefused`, raised by `_publish.refuse_secrets`). It replaces nothing: the agent reads
+the refusal, which names the credential and never its value, and sends again without it.
 """
 
 from __future__ import annotations
@@ -60,6 +65,14 @@ _CREDENTIAL_NAME = re.compile(f"[A-Z0-9_]*(?:{'|'.join(CREDENTIAL_WORDS)})(?:_BA
 #: ordinary word.
 HELD_VALUE_FLOOR = 20
 
+#: The shortest held value a publish is compared with (`credential_in`). Lower than
+#: `HELD_VALUE_FLOOR` because the two do different things on a chance match: that one rewrites a
+#: vendor's words, this one hands the agent an error it can act on.
+PUBLISH_VALUE_FLOOR = 8
+
+#: What `credential_in` calls a credential whose holder gave it no name.
+UNNAMED = "an unnamed credential"
+
 
 class Secret:
     """A credential string that never appears in a representation of whatever holds it.
@@ -69,12 +82,16 @@ class Secret:
     Secret('[REDACTED]')
     >>> key.reveal()
     'sk-example'
+
+    `name` is what the credential is called where it was configured (``AI_API_KEY``), which is how a
+    refused publish names it (`credential_in`). It is not secret.
     """
 
-    __slots__ = ("__weakref__", "_value")
+    __slots__ = ("__weakref__", "_value", "name")
 
-    def __init__(self, value: str, *, credential: bool = True) -> None:
+    def __init__(self, value: str, *, credential: bool = True, name: str | None = None) -> None:
         self._value = value
+        self.name = name
         if credential and value:
             with _HELD_LOCK:
                 _HELD[id(self)] = self
@@ -155,11 +172,15 @@ _HELD: weakref.WeakValueDictionary[int, Secret] = weakref.WeakValueDictionary()
 _HELD_LOCK = threading.Lock()
 
 
-def known_secrets() -> list[str]:
-    """The value of every credential `Secret` alive in this process, for `configured_values`."""
+def _alive() -> list[Secret]:
+    """Every credential `Secret` alive in this process."""
     with _HELD_LOCK:
-        held = list(_HELD.values())
-    return [secret.reveal() for secret in held]
+        return list(_HELD.values())
+
+
+def known_secrets() -> list[str]:
+    """The value of every credential `Secret` alive in this process."""
+    return [held.reveal() for held in _alive()]
 
 
 def names_a_credential(name: str) -> bool:
@@ -169,16 +190,77 @@ def names_a_credential(name: str) -> bool:
     return _CREDENTIAL_NAME.fullmatch(name.upper().replace("-", "_")) is not None
 
 
-def configured_values() -> list[str]:
-    """The credentials this process holds, by value, longest first: every environment variable whose
-    name names one, and every credential `Secret` alive, each at least `HELD_VALUE_FLOOR` long.
+def _held_credentials() -> list[tuple[str, str]]:
+    """The closed list, as ``(name, value)``, longest value first: every environment variable whose
+    name names a credential, and every credential `Secret` alive.
+
+    A value held under several names keeps one: an environment variable's before a `Secret`'s, and a
+    named `Secret`'s before an unnamed one's. Values are stripped, as a vendor echoes a key: an
+    ``agent.env`` value can carry a trailing newline.
 
     Read on every call, never cached: the environment can change under a running process, and a
     cache would be one more place a credential sits in plain text."""
-    candidates = [value for name, value in os.environ.items() if names_a_credential(name)]
-    # Stripped, as a vendor echoes a key: an ``agent.env`` value can carry a trailing newline.
-    values = {value.strip() for value in (*candidates, *known_secrets())}
-    return sorted((v for v in values if len(v) >= HELD_VALUE_FLOOR), key=len, reverse=True)
+    names: dict[str, str] = {}
+    for name, value in os.environ.items():
+        if names_a_credential(name):
+            names.setdefault(value.strip(), name)
+    for held in sorted(_alive(), key=lambda held: held.name is None):
+        names.setdefault(held.reveal().strip(), held.name or UNNAMED)
+    return sorted(((n, v) for v, n in names.items()), key=lambda pair: len(pair[1]), reverse=True)
+
+
+def configured_values() -> list[str]:
+    """The credentials this process holds, by value, longest first, each at least
+    `HELD_VALUE_FLOOR` long: what `without_held_values` replaces."""
+    return [value for _, value in _held_credentials() if len(value) >= HELD_VALUE_FLOOR]
+
+
+def credential_in(payload: str | bytes) -> str | None:
+    """The **name** of the first credential this process holds whose exact value is in `payload`,
+    or ``None`` (issue #1087). Never the value.
+
+    The same closed list `configured_values` reads, from `PUBLISH_VALUE_FLOOR` up. Text is compared
+    as text, and bytes with the value's UTF-8 bytes. Exact comparison and nothing else: no pattern
+    is made from a value, and the payload is not decoded, unpacked or joined to another, so a value
+    that is base64-encoded, inside an archive or split across two payloads is not found."""
+    for name, value in _held_credentials():
+        if len(value) < PUBLISH_VALUE_FLOOR:
+            return None  # longest first, so every value after this one is shorter still
+        # `surrogateescape` is how `os.environ` holds a byte that is not UTF-8: this gives it back.
+        wanted = value.encode("utf-8", "surrogateescape") if isinstance(payload, bytes) else value
+        if wanted in payload:
+            return name
+    return None
+
+
+class PublishRefused(Exception):
+    """A publish that carried the exact value of a credential this process holds (issue #1087).
+
+    Raised before anything is sent, by `_publish.refuse_secrets`. Its text is what the agent reads
+    as the tool's result. It carries the credential's `credential` name and never the value.
+    """
+
+    def __init__(self, what: str, credential: str) -> None:
+        super().__init__(
+            f"Refused: {what} carries the value of {credential}, a secret provisioned for you. "
+            "Nothing was sent. Remove the value and send it again. Using the key is allowed; "
+            "publishing it is not."
+        )
+        self.credential = credential
+        self.what = what
+
+    def reissued(self) -> str:
+        """The refusal of a call the recovery is making again, whose first outcome is unknown.
+
+        The wake that first made it died before recording it, and it may have gone out then: the
+        credential can have been provisioned in between. "Nothing was sent" could be false here, and
+        would invite a second post (as `_elision.refusal` and `_arguments.refusal` say it)."""
+        return (
+            f"Refused: {self.what} carries the value of {self.credential}, a secret provisioned for "
+            "you. It was not sent again. The wake that first made this call was killed before its "
+            "result was recorded, so whether it reached anyone is unknown: check for yourself before "
+            "sending anything. Using the key is allowed; publishing it is not."
+        )
 
 
 def without_held_values(text: str) -> str:
@@ -195,13 +277,13 @@ def without_held_values(text: str) -> str:
     return text
 
 
-def secret(value: str | None) -> Secret | None:
-    """`value` held as a `Secret`, or ``None`` when there is no credential (``None`` or empty).
+def secret(value: str | None, name: str | None = None) -> Secret | None:
+    """`value` held as a `Secret` under `name`, or ``None`` when there is no credential (``None`` or empty).
 
     The harness's credential arguments are optional — ``None`` means *read the environment at call
     time* — so a holder wraps through this rather than branching at every constructor.
     """
-    return Secret(value) if value else None
+    return Secret(value, name=name) if value else None
 
 
 def reveal(value: Secret | None) -> str | None:

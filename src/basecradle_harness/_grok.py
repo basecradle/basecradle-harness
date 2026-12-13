@@ -84,6 +84,7 @@ from basecradle_harness._media import (
 )
 from basecradle_harness._observability import metered, tool_failed, tool_target
 from basecradle_harness._platform import PlatformTool, explain
+from basecradle_harness._publish import refuse_media_secrets
 from basecradle_harness._secret import reveal, secret
 
 _log = logging.getLogger("basecradle_harness")
@@ -174,7 +175,7 @@ class _GrokMediaTool(PlatformTool):
         model: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        self._api_key = secret(api_key)  # never a plain attribute (issue #599)
+        self._api_key = secret(api_key, "AI_API_KEY")  # never a plain attribute (issue #599)
         self._base_url = base_url.rstrip("/")
         self._model = model or self.default_model
         self._timeout = timeout
@@ -324,6 +325,7 @@ class GrokGenerateImageTool(_GrokMediaTool):
                 "Error: no API key for image generation. Set AI_API_KEY to the agent's xAI key.",
                 reason="config:missing_api_key",
             )
+        refuse_media_secrets(filename, description, prompt)
 
         # response_format=b64_json so the image comes back inline (no second fetch); aspect_ratio
         # and resolution are sent only when set, so the default call is always the valid core.
@@ -451,6 +453,7 @@ class GrokEditImageTool(_GrokMediaTool):
                 "Error: no API key for image editing. Set AI_API_KEY to the agent's xAI key.",
                 reason="config:missing_api_key",
             )
+        refuse_media_secrets(filename, description, prompt)
 
         # response_format=b64_json so the edited image comes back inline (no second fetch);
         # decode_image_payload handles a url response too, so a vendor default never drops it.
@@ -618,6 +621,7 @@ class GrokGenerateVideoTool(_GrokMediaTool):
                 "Error: no API key for video generation. Set AI_API_KEY to the agent's xAI key.",
                 reason="config:missing_api_key",
             )
+        refuse_media_secrets(filename, description, prompt or "")
 
         # Send ``prompt`` only when there is one: an empty string is not the same request as an
         # absent field, and image-to-video's whole new mode is *no instruction at all*.

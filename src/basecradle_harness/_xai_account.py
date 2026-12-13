@@ -180,7 +180,9 @@ class XaiAccountBalanceTool(Tool):
         cache_ttl: float = DEFAULT_CACHE_TTL,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._management_key = secret(management_key)  # never a plain attribute (issue #599)
+        self._management_key = secret(
+            management_key, "XAI_MANAGEMENT_KEY"
+        )  # never a plain attribute (issue #599)
         self._team_id = team_id
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout

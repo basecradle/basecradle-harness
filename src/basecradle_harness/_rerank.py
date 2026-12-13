@@ -456,7 +456,9 @@ class MemPalaceReranker:
         self.order = tuple(order)
         self.ignore = tuple(ignore)
         self.base_url = base_url
-        self._api_key = Secret(api_key)  # out of every representation (issue #599)
+        self._api_key = Secret(
+            api_key, name=RERANK_API_KEY_VAR
+        )  # out of every representation (issue #599)
         # Decided here as well as in `reranker_from_env`, so a direct construction can never send
         # an empty `only` or drop one of two lists (issue #780).
         self._fault = fault or routing_fault(self.providers, self.order)

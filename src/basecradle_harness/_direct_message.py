@@ -59,6 +59,7 @@ import httpx
 
 from basecradle_harness._observability import bounded, kv, tool_failed
 from basecradle_harness._platform import PlatformTool
+from basecradle_harness._publish import refuse_secrets
 from basecradle_harness._secret import reveal, secret, without_held_values
 
 logger = logging.getLogger("basecradle_harness")
@@ -163,7 +164,7 @@ class DirectMessageTool(PlatformTool):
         retry_delay: float = RETRY_DELAY,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._token = secret(token)  # never a plain attribute (issue #599)
+        self._token = secret(token, TOKEN_ENV)  # never a plain attribute (issue #599)
         self._base_url = base_url.rstrip("/")
         self._topic = topic
         self._timeout = timeout
@@ -179,6 +180,8 @@ class DirectMessageTool(PlatformTool):
                 "Nothing was sent.",
                 reason="invalid_arguments",
             )
+
+        refuse_secrets(body, tool=self.name, what="this direct message")
 
         payload = body.encode("utf-8")
         size = len(payload)

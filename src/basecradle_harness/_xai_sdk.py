@@ -347,7 +347,7 @@ class XaiSdkProvider:
             # No ``timeout`` here: the deadline is fitted per call and set by `_bound_client`, which
             # rebuilds the client when it changes. Until the first call this client runs on the
             # SDK's own default — which only the non-turn reads (`context_limit`) ever see.
-            self._client_kwargs = {**kwargs, "api_key": Secret(key)}
+            self._client_kwargs = {**kwargs, "api_key": Secret(key, name="AI_API_KEY")}
             self._client = self._xai.Client(**kwargs)
 
     def chat(self, messages: Sequence[Message], tools: Sequence[ToolSpec] | None = None) -> Message:

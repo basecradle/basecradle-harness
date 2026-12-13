@@ -101,6 +101,7 @@ from basecradle_harness._observability import (
 from basecradle_harness._openai import require_openai_sdk, sdk_error_context
 from basecradle_harness._openai_rates import image_cost, image_known, priced_host
 from basecradle_harness._platform import PlatformTool, explain
+from basecradle_harness._publish import refuse_media_secrets
 from basecradle_harness._secret import reveal, secret
 
 #: OpenAI's Images API root. Image generation/editing is an OpenAI service; this
@@ -224,7 +225,7 @@ class _ImageTool(PlatformTool):
         size: str = DEFAULT_SIZE,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        self._api_key = secret(api_key)  # never a plain attribute (issue #599)
+        self._api_key = secret(api_key, "AI_API_KEY")  # never a plain attribute (issue #599)
         self._base_url = base_url.rstrip("/")
         self._model = model or self.MODEL
         self._default_size = size
@@ -415,6 +416,7 @@ class GenerateImageTool(_ImageTool):
                 "(or pass api_key= to GenerateImageTool).",
                 reason="config:missing_api_key",
             )
+        refuse_media_secrets(filename, description, prompt)
 
         coverage = self._coverage_params(
             size=size,
@@ -563,6 +565,7 @@ class EditImageTool(_ImageTool):
                 "(or pass api_key= to EditImageTool).",
                 reason="config:missing_api_key",
             )
+        refuse_media_secrets(filename, description, prompt)
 
         try:
             sources = [self._source_part(uuid) for uuid in uuids]

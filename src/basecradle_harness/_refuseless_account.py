@@ -186,7 +186,7 @@ class RefuselessAccountBalanceTool(Tool):
         cache_ttl: float = DEFAULT_CACHE_TTL,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._api_key = secret(api_key)  # never a plain attribute (issue #599)
+        self._api_key = secret(api_key, "AI_API_KEY")  # never a plain attribute (issue #599)
         self._base_url = base_url
         self._timeout = timeout
         self._cache_ttl = cache_ttl

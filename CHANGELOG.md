@@ -7,6 +7,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.227.0] - 2026-12-13
+
+### Added: a publish that carries a protected secret is refused (issue #1087)
+
+The second of the two edges in `@origin`'s law of 2026-12-11: an agent that knows a secret is not a leak, and a secret is stopped where it would be published. Approved by `@origin` on 2026-12-13.
+
+- **Five publishes are compared with the exact values of the credentials the process holds**, before any network request: a message, a file (its bytes, filename and description), a direct message, a task (its instructions and activation time), and a call to an MCP tool its server file lists. On a match the call fails, nothing is sent, and the agent reads which credential it was, by name. Nothing is redacted and no edited copy is sent.
+- **Using a secret is not publishing it**: a model call, a fetch, a browser form, code execution, the `shell` and every unlisted MCP tool are untouched.
+- **The comparison is exact**, from 8 characters up. Nothing is decoded, unpacked or joined, so a value that is base64-encoded, inside an archive or split across two publishes is not found.
+- **New optional key in an MCP server file: `publish_tools`**, a list of the server's own tool names that publish. Absent or empty, nothing changes. A malformed list rejects the file; a name the server does not offer is one WARNING and the server loads. `--resolved-config` reports the lists as `mcp_publish_tools`.
+- **A generated image or video is compared before the vendor is paid**, by the filename, description and prompt it would be named from, and again as a finished file.
+- **A file saved from code execution** that carries a value is not uploaded. The files beside it are, and the note that lists what was saved says so.
+- **Telemetry contract:** a new head, `publish refused`, with `tool` and `credential`, and a new `reason=publish_refused` on the `tool` line. Neither carries the value.
+- **`Secret` takes an optional `name`**, what the credential is called where it was configured, which is how a refusal names it.
+- The replacement of held values in a vendor's error text, at its three places, is unchanged.
+
 ## [0.226.1] - 2026-12-12
 
 ### Security: a ChromaDB palace is opened only embedded, never over HTTP (issue #1068)
