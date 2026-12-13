@@ -603,32 +603,6 @@ def test_the_video_caption_says_it_holds_an_account_of_the_whole_clip_not_the_br
     )
 
 
-def test_a_vendor_error_carrying_the_key_is_redacted_before_it_is_logged(caplog):
-    """`detail` relays the vendor's own words, and a vendor may echo the credential back.
-
-    `kv` scrubs, bounds and quotes every value, so this holds by construction rather than by a
-    filter here — which is exactly why it is pinned: the guarantee lives in a module this one does
-    not own, and a change there would break it silently.
-    """
-    secret = "sk-or-v1-0123456789abcdef0123456789abcdef"
-
-    class _Leaky(FakeDescriberProvider):
-        def chat(self, messages, tools=None):
-            raise RuntimeError(f"401 from upstream for key {secret}")
-
-    describer = Describer(_Leaky(), "d/model")
-    with caplog.at_level(logging.WARNING, logger="basecradle_harness"):
-        assert describer.describe_images([ImageContent(url="x", alt="a.png")]) is None
-
-    line = next(
-        r.getMessage()
-        for r in caplog.records
-        if "purpose=helper" in r.getMessage() and "outcome=failed" in r.getMessage()
-    )
-    assert secret not in line
-    assert "[redacted]" in line
-
-
 # === One attempt, one line: the #485 grammar ==================================
 
 

@@ -890,22 +890,12 @@ def test_an_error_cannot_forge_a_field():
     assert line == 'name=evil error="failed outcome=ok duration=0.00s"'
 
 
-def test_a_credential_shape_is_scrubbed_before_it_reaches_the_journal():
-    """Defense at the source: an exception from a drop-in tool can embed the request URL or an
-    Authorization header, and a provider's 4xx can echo the key it rejected."""
-    line = kv(
-        error="401 from https://api.x.ai/v1?api_key=xai-abcd1234efgh5678 (Bearer sk-live-abcd1234efgh)"
-    )
+def test_a_foreign_value_is_logged_as_it_was_written():
+    """Nothing is redacted in a log line (issue #1077): the made-up line is on it, quoted and on one
+    line, as any foreign value is."""
+    line = kv(error="401 for EXAMPLE_TOKEN=not-a-real-value-12345")
 
-    assert "xai-abcd1234efgh5678" not in line
-    assert "sk-live-abcd1234efgh" not in line
-    assert line.count("[redacted]") == 2
-
-
-def test_the_platform_token_shape_is_scrubbed_too():
-    assert "bc_uat_KqI8zFxkQ0OZ8vYwT7mWcVtR3nSdLpEa" not in kv(
-        error="rejected token bc_uat_KqI8zFxkQ0OZ8vYwT7mWcVtR3nSdLpEa"
-    )
+    assert line == 'error="401 for EXAMPLE_TOKEN=not-a-real-value-12345"'
 
 
 def test_a_long_value_is_bounded():
@@ -916,8 +906,8 @@ def test_a_long_value_is_bounded():
     assert len(line) < 300
     assert line.endswith("…")  # a bare (space-free) value needs no quoting — just the ellipsis
 
-    # One unbroken token run past the bound is omitted, never cut: half a token is a credential
-    # prefix no redaction rule can match (issue #787; `tests/test_log_value_cut.py`).
+    # One unbroken token run past the bound is omitted, never cut: half a token reads as
+    # another one (issue #787; `tests/test_log_value_cut.py`).
     assert kv(name="t", error="x" * 5000) == "name=t"
 
     # A prose error — the realistic case — is bounded *and* quoted, so the truncation can never

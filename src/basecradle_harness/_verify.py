@@ -847,7 +847,7 @@ def main(argv: list[str] | None = None) -> int:
     ``--emit-claims`` prints the claims manifest instead and exits 0 — the ledger's rows are a
     declaration, not a verdict, and must not vanish on a box that is failing.
     """
-    install_log_handler()  # a WARNING's text is scrubbed (issue #857)
+    install_log_handler()  # a WARNING is one line, whatever its text holds (issue #912)
     parser = argparse.ArgumentParser(
         prog="basecradle-harness-verify",
         description=(
@@ -970,7 +970,7 @@ def emit_main(argv: list[str] | None = None) -> int:
     component cannot state its claims" is exactly the right failure, and the reason is on stderr,
     which the wrapper keeps (bounded) and shows.
     """
-    install_log_handler()  # a WARNING's text is scrubbed (issue #857)
+    install_log_handler()  # a WARNING is one line, whatever its text holds (issue #912)
     parser = argparse.ArgumentParser(
         prog="basecradle-harness-claims",
         description=(

@@ -220,28 +220,20 @@ from basecradle_harness._observability import (
     COST_BASIS_COMPUTED,
     GREEN,
     RED,
-    REDACTED_EXCHANGE,
     YELLOW,
+    bounded,
     delivery_id,
     describe_provider,
     head,
     in_wake,
     kv,
     last_word,
-    log_redacted,
     log_unspoken,
 )
 from basecradle_harness._platform import PlatformContext, bind_platform_tools, explain
 from basecradle_harness._plugins import ResolvedTools
 from basecradle_harness._probe import verify_marked
 from basecradle_harness._provider import Provider
-from basecradle_harness._redaction import (
-    bounded,
-    scrub,
-    scrub_counted,
-    scrub_parts,
-    scrub_parts_counted,
-)
 from basecradle_harness._report import (
     BILLING,
     OUTAGE,
@@ -1004,7 +996,7 @@ class ClaimStore:
             return None
         through = _as_uuid(raw)
         if through is None:
-            raise ValueError(f"{path} does not hold a uuid: {bounded(scrub(raw), 64)!r}")
+            raise ValueError(f"{path} does not hold a uuid: {bounded(raw, 64)!r}")
         return through
 
     def advance_pruned_through(self, timeline: str, *, kind: str, mark: UUID) -> UUID:
@@ -3217,7 +3209,7 @@ class WakeAgent:
         self._model_ok()
         return narration
 
-    def _unspoken(self, text: str, *, continued: tuple[str, ...] = ()) -> None:
+    def _unspoken(self, text: str) -> None:
         """Journal a turn's final text — the Unspoken Channel's one delivery point (issue #293).
 
         This is where the auto-post used to be, and the swap is the whole design: what was
@@ -3228,13 +3220,7 @@ class WakeAgent:
         The three endings a turn can have are labelled, because they read nothing alike to whoever
         (or whatever) reconstructs this later: an ordinary `narration`, the step-cap's self-authored
         `reserve` report, and the `stuck` note when even that failed.
-
-        A resume's reply that picks up a cut-off text (``continued``, `Session.continued`) is
-        journaled as its share of the one redaction of the whole reply (issue #1020): a secret the
-        cut fell inside keeps none of its tail here.
         """
-        if continued:
-            text = scrub_parts([*continued, text])[-1]
         log_unspoken(text, timeline=self.timeline_uuid, kind=self._narration_kind())
 
     def _narration_kind(self) -> str:
@@ -3511,7 +3497,7 @@ class WakeAgent:
         - **The exchange names the item it answered** (``item``, issue #1011): the item's uuid, or a
           batch's newest message's, so a provider that files under it finds a retry of the same
           exchange. A task activation's carries its ``task_instructions`` too: the task's own
-          words, already part of ``user``, and redacted here the same way.
+          words, already part of ``user``.
 
         - **The exchange says how its turn ended** (issue #1011, the capital's decision of
           2026-11-25): ``cut_off`` when its reply stopped at the output budget, so the turn is
@@ -3519,12 +3505,14 @@ class WakeAgent:
           exchange of the same item may have begun. With ``kind``, the provider can hold a cut-off
           reply until the resume finishes it, and ask `_resume_window` whether one still can.
 
-        - **A resume's reply is redacted with the text it continues** (``continued``, issue #1020):
-          the pieces of a reply cut off at its output budget, which the session still holds
-          (`Session.continued`). They are one reply, so they are redacted as one text
-          (`_redaction.scrub_parts`), and a secret the cut fell inside keeps no part in the reply
-          handed over. Every earlier piece's share goes with it (`MemoryExchange.continues`), for
-          a provider that holds the words written before the cut.
+        - **A resume's reply goes with the text it continues** (``continued``, issue #1020): the
+          pieces of a reply cut off at its output budget, which the session still holds
+          (`Session.continued`), each with the recall framing stripped as the reply's is
+          (`MemoryExchange.continues`), for a provider that holds the words written before the cut.
+
+        - **The exchange is filed as it was said** (issue #1077). Nothing is redacted on the way
+          into memory and no exchange is skipped for what it holds: the strip above is a mining
+          rule about the harness's own words, never about a secret.
 
         - **A marked real wake is not handed to memory at all** (``marked``, issue #950): the NOC's
           own verification wake, recognised by a verified `BCNOC2` marker bound to this timeline and
@@ -3560,34 +3548,6 @@ class WakeAgent:
             # Mining an empty exchange writes a drawer that can only ever dilute retrieval.
             return
         try:
-            # The one exception to filing verbatim (issue #999): every secret goes, its marker
-            # stays, and the rest is filed. Before any provider sees the exchange, so before it is
-            # split into drawers or written under `conversations/`.
-            user, from_user = scrub_counted(user)
-            continues: tuple[str, ...] = ()
-            if continued:
-                pieces, counts = scrub_parts_counted(
-                    [*(strip_injected(text) for text in continued), assistant]
-                )
-                assistant, from_assistant, continues = pieces[-1], counts[-1], tuple(pieces[:-1])
-            else:
-                assistant, from_assistant = scrub_counted(assistant)
-            if task_instructions is not None:
-                task_instructions, _ = scrub_counted(task_instructions)
-        except Exception:  # noqa: BLE001 - an exchange that cannot be redacted is never filed
-            _log.warning(
-                "memory %s",
-                kv(
-                    op="observe",
-                    result="skipped",
-                    reason="redaction_failed",
-                    timeline=self.timeline_uuid,
-                ),
-                exc_info=True,
-            )
-            return
-        log_redacted(REDACTED_EXCHANGE, from_user + from_assistant, timeline=self.timeline_uuid)
-        try:
             self.memory_provider.observe(
                 MemoryExchange(
                     user=user,
@@ -3600,7 +3560,7 @@ class WakeAgent:
                     cut_off=cut_off,
                     # A degraded resume wrote none of the model's words, so nothing continued it.
                     resumed=resumed and not self._degraded,
-                    continues=continues,
+                    continues=tuple(strip_injected(text) for text in continued),
                 )
             )
         except Exception:  # noqa: BLE001 - a memory hook must never break the wake; swallow it
@@ -4420,10 +4380,9 @@ class WakeAgent:
             except EngineError as error:
                 narration = self._stuck_note(error)
             self._model_ok()  # a call got through → clear any billing-blocked marker (issue #336)
-            # The text a cut-off turn had written, which this resume's reply picks up from (issue
-            # #1020): the reply is redacted with it, as one text, everywhere it is written below.
+            # The text a cut-off turn had written, which this resume's reply picks up from (#1020).
             continued = () if self._degraded else session.continued
-            self._unspoken(narration, continued=continued)
+            self._unspoken(narration)
             truncated_turn = self._turn_truncated(kind=kind, item=uuid)
             # A resumed **message** turn is mined from `rendered`, not from the item: the dead
             # wake's turn may have carried a *batch* (`_render_batch`), and mining the one item
@@ -5710,14 +5669,11 @@ def _carries(content: str | None, rendered: str) -> bool:
     """
     if not content:
         return False
-    # The transcript is persisted redacted (issue #999), so a turn on disk carries the redacted
-    # rendering of a message whose live rendering still holds a secret: both are the same block.
-    return any(
-        content == block
-        or content.startswith(f"{block}\n")
-        or content.endswith(f"\n{block}")
-        or f"\n{block}\n" in content
-        for block in {rendered, scrub(rendered)}
+    return (
+        content == rendered
+        or content.startswith(f"{rendered}\n")
+        or content.endswith(f"\n{rendered}")
+        or f"\n{rendered}\n" in content
     )
 
 

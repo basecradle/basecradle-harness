@@ -591,6 +591,48 @@ def test_ordinary_arguments_persist_byte_for_byte(tmp_path):
     assert stored["arguments"] == {"action": "create", "body": body}
 
 
+def test_a_tool_result_that_is_not_text_never_fails_the_load(tmp_path):
+    path = tmp_path / "t.json"
+    turns = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "tool_calls": [{"id": "c1", "name": "x", "arguments": {}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": ["a", "list"]},
+    ]
+    path.write_text(json.dumps(turns))
+    session = Session("timeline:x", Harness(ScriptedProvider()).engine, path=path)
+    assert session.history[2].content == ["a", "list"]
+
+
+def test_a_transcript_persists_every_word_as_written(tmp_path, monkeypatch):
+    """Nothing is redacted on the way to disk (issue #1077): a message, a call's arguments, a tool's
+    result and the reply each keep the made-up line and a value this process holds."""
+    held = "Pz4Wq8Lm2Xv7Tn9Rb5Kc3Hd6Jf1Gs0Ya"  # fabricated
+    monkeypatch.setenv("FAL_KEY", held)
+    line = f"EXAMPLE_TOKEN=not-a-real-value-12345 {held}"
+
+    class Lookup(Tool):
+        name = "lookup"
+        description = "look something up"
+
+        def run(self, **kwargs):
+            return f"found {line}"
+
+    path = tmp_path / "t.json"
+    provider = ScriptedProvider(calls_tool("c1", "lookup", query=line), text(f"Read {line}"))
+    session = Session("timeline:x", Harness(provider, tools=[Lookup()]).engine, path=path)
+
+    session.send(f"use {line}")
+
+    (stored,) = _stored_calls(path)
+    assert stored["arguments"] == {"query": line}
+    contents = [m.get("content") for m in json.loads(path.read_text())]
+    assert [c for c in contents if c and line in c] == [
+        f"use {line}",
+        f"found {line}",
+        f"Read {line}",
+    ]
+
+
 def test_the_live_call_is_never_edited_only_what_reaches_the_disk(tmp_path):
     """Bounding happens **on the way out**, never by mutating the call the engine is holding.
 

@@ -422,7 +422,7 @@ def _model_facing_strings():
     other surface — the brief, the nudges, the guidance the engine feeds back — where the word
     would be a lie the model then reasons from.
     """
-    from basecradle_harness import _arguments, _brain_check, _memory, _mempalace, _repeats, _session
+    from basecradle_harness import _arguments, _brain_check, _mempalace, _repeats, _session
     from basecradle_harness._brief import (
         render_brain,
         render_budget,
@@ -517,9 +517,6 @@ def _model_facing_strings():
         "recall heading": _mempalace._INJECTED_HEADING,
         "recall reading guide": _mempalace._READING_GUIDE,
         "memory_search description": _mempalace.MemPalaceSearchTool.description,
-        # Issue #999: what the model is told when a fact it stored lost a secret.
-        "redacted fact note": _memory.REDACTED_NOTE.format(count=1),
-        "secret key refusal": _memory.KEY_REFUSAL,
         # Issue #848: what the model reads about the refuseless balance tool.
         "refuseless_account_balance description": RefuselessAccountBalanceTool.description,
         "refuseless_account_balance note": _shipped_note("refuseless_account_balance.py"),
@@ -726,15 +723,15 @@ def test_the_unspoken_line_carries_the_whole_narration(caplog):
     assert narration in line  # whole, not elided
 
 
-def test_the_unspoken_line_is_one_record_and_scrubs_secrets(caplog):
-    """One record per narration (a severity filter must never see a decapitated fragment), and no
-    credential rides out in an agent's own prose."""
+def test_the_unspoken_line_is_one_record_holding_the_words_as_written(caplog):
+    """One record per narration (a severity filter must never see a decapitated fragment), and
+    nothing in it is redacted (issue #1077)."""
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        log_unspoken("line one\nline two, key sk-abcdefgh12345678 here", timeline=TIMELINE_UUID)
+        log_unspoken("line one\nEXAMPLE_TOKEN=not-a-real-value-12345 here", timeline=TIMELINE_UUID)
 
     line = caplog.records[-1].getMessage()
     assert "\n" not in line  # flattened: one record, one line
-    assert "sk-abcdefgh12345678" not in line and "[redacted]" in line
+    assert "line one EXAMPLE_TOKEN=not-a-real-value-12345 here" in line
 
 
 # === end to end: a wake speaks only when it decides to ========================

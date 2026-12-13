@@ -130,7 +130,6 @@ from basecradle_harness._openai_wire import (
     reasoning_to_send_back,
     server_tool_uses,
 )
-from basecradle_harness._redaction import scrub
 from basecradle_harness._refuseless_pricing import beyond_any_row, pricing_of
 from basecradle_harness._refuseless_pricing import call_cost as listed_call_cost
 from basecradle_harness._refuseless_pricing import usage_of as listed_usage
@@ -339,7 +338,7 @@ class ModelCatalog:
                         "under %d s old, and otherwise carries no cost= (cost_gap=%s). The "
                         "context limit falls to its floor for this wake.",
                         base_url,
-                        scrub(str(exc)),  # a library caller's own handler has no scrub (#857)
+                        exc,
                         LIST_FALLBACK_MAX_AGE,
                         RATES_UNAVAILABLE,
                     )

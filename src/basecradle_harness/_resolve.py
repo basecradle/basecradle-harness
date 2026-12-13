@@ -566,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     stdout** — a half-answer an automation might parse is worse than none, and a stem typo
     producing a short pin is the exact failure this command exists to prevent.
     """
-    install_log_handler()  # a WARNING's text is scrubbed (issue #857)
+    install_log_handler()  # a WARNING is one line, whatever its text holds (issue #912)
     parser = argparse.ArgumentParser(
         prog="basecradle-harness-resolve",
         description=(

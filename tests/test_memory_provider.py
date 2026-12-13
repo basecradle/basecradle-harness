@@ -501,9 +501,9 @@ def _serve_messages(platform, *pages):
     platform.get("/messages").mock(side_effect=_serve)
 
 
-def _wake(home, memory_provider):
+def _wake(home, memory_provider, text="Hello, John."):
     client = BaseCradle(token=FAKE_TOKEN)
-    harness = Harness(_CannedModel(), home=home)
+    harness = Harness(_CannedModel(text), home=home)
     return WakeAgent(
         harness,
         timeline=TIMELINE_UUID,
@@ -1132,94 +1132,28 @@ def test_a_compaction_touches_no_memory_surface(platform, tmp_path):
     assert touched == []  # …and nowhere else
 
 
-# --- an exchange is filed with its secrets blanked (issue #999) ------------------------------------
+# --- an exchange is filed as it was said (issue #1077) ---------------------------------------------
 
-#: A fabricated secret of no listed shape, configured for the agent: only the value half catches it.
-_CONFIGURED_SECRET = "Pz4Wq8Lm2Xv7Tn9Rb5Kc3Hd6Jf1Gs0Ya"
-#: A fabricated GitHub token: the shape half catches it.
-_SHAPED_SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+#: A made-up credential-shaped line, and a fabricated value the agent holds under a credential's name.
+_MADE_UP_LINE = "EXAMPLE_TOKEN=not-a-real-value-12345"
+_HELD_VALUE = "Pz4Wq8Lm2Xv7Tn9Rb5Kc3Hd6Jf1Gs0Ya"
 
 
-def test_an_exchange_is_filed_with_its_secrets_blanked_and_the_rest_kept(
-    platform, tmp_path, monkeypatch, caplog
-):
-    """`@briggs`'s rule: blank the value, leave the definition's own marker, file the rest — before
-    any provider sees the exchange, so before it is split into drawers or written as a file."""
-    monkeypatch.setenv("FAL_KEY", _CONFIGURED_SECRET)
-    body = f"Use {_CONFIGURED_SECRET} for fal and {_SHAPED_SECRET} for GitHub, then report back."
-    _serve_messages(platform, {"messages": [_message(uuid=M0, body=body)], "next_cursor": None})
+def test_an_exchange_is_filed_as_it_was_said(platform, tmp_path, monkeypatch, caplog):
+    """The peer's half and the agent's, each holding the line and a value the agent holds."""
+    monkeypatch.setenv("FAL_KEY", _HELD_VALUE)
+    said = f"Use {_MADE_UP_LINE} and {_HELD_VALUE}, then report back."
+    _serve_messages(platform, {"messages": [_message(uuid=M0, body=said)], "next_cursor": None})
     provider = RecordingProvider()
-    agent = _wake(tmp_path, provider)
+    agent = _wake(tmp_path, provider, text=f"Done with {said}")
 
     with caplog.at_level("INFO", logger="basecradle_harness"):
         agent.wake()
 
     (exchange,) = provider.observed
-    assert _CONFIGURED_SECRET not in exchange.user and _SHAPED_SECRET not in exchange.user
-    assert "Use [redacted] for fal and [redacted] for GitHub, then report back." in exchange.user
-    assert exchange.assistant == "Hello, John."  # the rest of the exchange is filed as it was
-    assert f"secrets redacted kind=exchange count=2 timeline={TIMELINE_UUID}" in caplog.text
-    assert _CONFIGURED_SECRET not in caplog.text  # the count never carries the text
-
-
-@pytest.mark.parametrize("gap", ["", " ", "\t", "\xa0", "\x1b", "\x00", "\n", "\r\n"], ids=repr)
-def test_an_exchange_is_filed_without_a_value_a_gap_stands_before(
-    platform, tmp_path, monkeypatch, gap
-):
-    """Issue #1035: a gap between a credential's name and its value never keeps the value, in the
-    exchange memory is handed as on every other path."""
-    secret = "secretsecret12345"
-    body = f"Deploy with A_TOKEN={gap}{secret} and tell me when it is done."
-    _serve_messages(platform, {"messages": [_message(uuid=M0, body=body)], "next_cursor": None})
-    provider = RecordingProvider()
-    _wake(tmp_path, provider).wake()
-
-    (exchange,) = provider.observed
-    assert secret not in exchange.user
-    assert "A_TOKEN='<a redacted value>' and tell me when it is done." in exchange.user
-
-
-@pytest.mark.parametrize("named", [True, False], ids=["named", "unnamed"])
-def test_an_exchange_is_filed_without_a_private_key_that_spans_lines(platform, tmp_path, named):
-    """Issue #1039: a private key pasted over many lines, whoever named it, is filed without one
-    line of its body, and the words after it are filed as they were."""
-    body_lines = [
-        ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFabricatedMemoryKey" + str(n) * 13)[:64] for n in range(3)
-    ]
-    key = "\n".join(["-----BEGIN PRIVATE KEY-----", *body_lines, "-----END PRIVATE KEY-----"])
-    pasted = f'PRIVATE_KEY="{key}"' if named else key
-    body = f"Here is the deploy key:\n{pasted}\nPlease install it."
-    _serve_messages(platform, {"messages": [_message(uuid=M0, body=body)], "next_cursor": None})
-    provider = RecordingProvider()
-    _wake(tmp_path, provider).wake()
-
-    (exchange,) = provider.observed
-    assert not any(line in exchange.user for line in body_lines)
-    assert "BEGIN PRIVATE KEY" not in exchange.user
-    marker = "PRIVATE_KEY='<a redacted value>'" if named else "[redacted]"
-    assert f"Here is the deploy key:\n{marker}\nPlease install it." in exchange.user
-
-
-def test_an_exchange_the_redaction_cannot_run_on_is_never_filed(
-    platform, tmp_path, monkeypatch, caplog
-):
-    """If the scrub cannot run, nothing is written: the raw exchange is never filed instead."""
-    _serve_messages(
-        platform, {"messages": [_message(uuid=M0, body="Remember this.")], "next_cursor": None}
-    )
-
-    def broken(text):
-        raise RuntimeError("the redaction failed")
-
-    monkeypatch.setattr("basecradle_harness._wake.scrub_counted", broken)
-    provider = RecordingProvider()
-    agent = _wake(tmp_path, provider)
-
-    with caplog.at_level("INFO", logger="basecradle_harness"):
-        agent.wake()
-
-    assert provider.observed == []
-    assert "memory op=observe result=skipped reason=redaction_failed" in caplog.text
+    assert said in exchange.user
+    assert exchange.assistant == f"Done with {said}"
+    assert "result=skipped" not in caplog.text
 
 
 # --- every exchange names the item it answered (issue #1011) ---------------------------------------
@@ -1301,46 +1235,18 @@ def test_a_task_activation_is_named_by_the_task_and_carries_its_instructions(pla
     assert "Report the build status." in exchange.user
 
 
-def test_a_task_activations_instructions_are_redacted_with_the_exchange(
-    platform, tmp_path, monkeypatch
+def test_under_the_new_adapter_an_exchange_is_recorded_and_filed_as_it_was_said(
+    platform, tmp_path, fake_mempalace
 ):
-    monkeypatch.setenv("FAL_KEY", _CONFIGURED_SECRET)
-    _serve_messages(platform, {"messages": [], "next_cursor": None})
-    platform.get("/tasks").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "tasks": [_task(uuid=T0, instructions=f"Rotate {_CONFIGURED_SECRET} weekly.")],
-                "next_cursor": None,
-            },
-        )
-    )
-    provider = RecordingProvider()
-
-    _wake(tmp_path, provider).wake()
-
-    ((exchange),) = provider.observed
-    assert exchange.task_instructions == "Rotate [redacted] weekly."
-
-
-def test_under_the_new_adapter_a_redaction_failure_writes_neither_record_nor_drawer(
-    platform, tmp_path, monkeypatch, fake_mempalace
-):
-    """`Redact before the record is written. If the scrub cannot run, write neither.`"""
     from basecradle_harness._mempalace_provider import MemPalaceProvider
 
-    _serve_messages(
-        platform, {"messages": [_message(uuid=M0, body="Remember this.")], "next_cursor": None}
-    )
-
-    def broken(text):
-        raise RuntimeError("the redaction failed")
-
-    monkeypatch.setattr("basecradle_harness._wake.scrub_counted", broken)
+    said = f"Remember {_MADE_UP_LINE}."
+    _serve_messages(platform, {"messages": [_message(uuid=M0, body=said)], "next_cursor": None})
     convo_miner, _ = fake_mempalace
     provider = MemPalaceProvider(tmp_path / "palace", sleep=lambda seconds: None)
 
     _wake(tmp_path, provider).wake()
 
-    assert convo_miner.filed == []
-    assert not provider.records.root.exists()
+    (drawer,) = convo_miner.filed
+    assert said in drawer["text"]
+    assert said in provider.records.read(TIMELINE_UUID, M0).user

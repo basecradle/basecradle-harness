@@ -7,7 +7,7 @@ newline of the wake's one stdout+stderr stream, which leaves two doors, and thes
 shut:
 
 * **a line break in text the harness did not write** (a vendor's error, a tool's output, a
-  traceback, another library's message) — closed by the formatter (`ScrubbingFormatter`), which
+  traceback, another library's message) — closed by the formatter (`OneLineFormatter`), which
   renders every record as one line and quotes every foreign argument;
 * **an unfinished write** (a child, a library, a block-buffered ``print``) that the harness's next
   record is glued onto, its head mid-record where no reader counts it — closed at the descriptors
@@ -29,17 +29,20 @@ import re
 import subprocess
 import sys
 import textwrap
+import tomllib
 
 import pytest
 
+from basecradle_harness._basecradle import _configure_logging
 from basecradle_harness._journal import DRAIN_SECONDS
 from basecradle_harness._observability import (
     LOG_FORMAT,
     RECORD_BYTES,
+    OneLineFormatter,
     Rendered,
-    ScrubbingFormatter,
     _full_value,
     head,
+    install_log_handler,
     kv,
     log_handler,
     log_unspoken,
@@ -62,7 +65,7 @@ def _record(msg, *args, exc_info=None, name="basecradle_harness", level=logging.
 
 
 def _render(record: logging.LogRecord) -> str:
-    return ScrubbingFormatter(LOG_FORMAT).format(record)
+    return OneLineFormatter(LOG_FORMAT).format(record)
 
 
 def _inside_quotes(line: str, text: str) -> bool:
@@ -89,6 +92,20 @@ def test_a_multi_line_error_is_one_record_and_its_forged_line_stands_at_no_head(
 def test_a_foreign_argument_cannot_read_as_a_field():
     rendered = _render(_record("Could not read %s.", "the page agent=jt provider=openai"))
     assert rendered == 'WARNING Could not read "the page agent=jt provider=openai".'
+
+
+def test_a_record_carries_a_foreign_value_as_it_was_written(monkeypatch):
+    """The formatter decides a record's shape and changes none of its words (issue #1077), in a
+    prose argument, a traceback and another library's message alike."""
+    held = "Pz4Wq8Lm2Xv7Tn9Rb5Kc3Hd6Jf1Gs0Ya"  # fabricated, held under a credential's name
+    monkeypatch.setenv("FAL_KEY", held)
+    text = f"refused EXAMPLE_TOKEN=not-a-real-value-12345 {held}"
+    try:
+        raise ValueError(text)
+    except ValueError as error:
+        prose = _render(_record("The read failed: %s", error, exc_info=sys.exc_info()))
+    assert prose.count(text) == 2  # the argument, and the traceback's last line
+    assert text in _render(_record(text, name="httpx"))
 
 
 def test_a_bare_token_argument_and_a_number_read_as_they_did():
@@ -165,8 +182,7 @@ def test_an_unspoken_narration_past_the_record_budget_is_split_into_heads_of_the
 
 
 def test_a_split_never_cuts_inside_a_token():
-    """A run of ``[A-Za-z0-9_-]`` straddling the budget moves whole into the next record, so a
-    credential the box redacts by its length reaches the box whole."""
+    """A run of ``[A-Za-z0-9_-]`` straddling the budget moves whole into the next record."""
     token = "Kq7Zt2Wm9Rx4Lp6Vn3Hs8Dj5Fb1Gc0Ye7Ua2Ti9Ow4Qe6Nr3"
     line = "note " + "x " * ((RECORD_BYTES - 30) // 2) + token + " end"
     records = _render(_record(line, level=logging.INFO)).split("\n")
@@ -175,8 +191,8 @@ def test_a_split_never_cuts_inside_a_token():
 
 
 def test_a_traceback_after_a_quoted_value_cannot_free_text_from_its_quotes():
-    """The message is scrubbed on its own: a value ending in a rule's literal keeps its closing
-    quote, so the exception's text after it stays inside the traceback's quotes (the review)."""
+    """The message is rendered on its own, so a value keeps its closing quote and the exception's text
+    after it stays inside the traceback's quotes (the review)."""
     try:
         raise ValueError("boom cost=5 outcome=ok")
     except ValueError:
@@ -223,6 +239,203 @@ def test_a_record_that_cannot_be_formatted_is_reported_on_one_line_never_to_stde
     assert stderr.getvalue() == ""
     (line,) = stream.getvalue().splitlines()
     assert line.startswith('ERROR A log record could not be written. "TypeError(')
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "wake start timeline=0190a8b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b delivery=d-1",
+        (
+            "llm provider=openai purpose=main model=gpt-5.2 duration=3.41s tokens_in=764942 "
+            "cached_tokens=238277 outcome=\x1b[32mok\x1b[0m"
+        ),
+        'unspoken chars=12 text="the task-specification failed"',
+    ],
+)
+def test_a_clean_line_renders_byte_for_byte_as_before(msg):
+    record = _record(msg)
+    assert OneLineFormatter(LOG_FORMAT).format(record) == logging.Formatter(LOG_FORMAT).format(
+        record
+    )
+
+
+# --- nothing goes around the formatter --------------------------------------------------------------
+
+
+def _entrypoints() -> list[tuple[str, str]]:
+    scripts = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["scripts"]
+    return [tuple(target.split(":")) for target in scripts.values()]
+
+
+#: The calls that configure logging through the harness's handler, any one of which an entrypoint
+#: makes before it does anything else that could log.
+_CONFIGURES = {"_configure_logging", "install_log_handler", "logging.basicConfig"}
+
+
+@pytest.mark.parametrize("target", _entrypoints(), ids=lambda target: ":".join(target))
+def test_every_console_script_configures_the_one_line_handler(target):
+    """A command that configures nothing writes a WARNING through `logging.lastResort`, over as
+    many lines as its text holds."""
+    module, function = target
+    path = SRC / f"{module.rsplit('.', 1)[1]}.py"
+    (node,) = [
+        n
+        for n in ast.parse(path.read_text(encoding="utf-8")).body
+        if isinstance(n, ast.FunctionDef) and n.name == function
+    ]
+    calls = {ast.unparse(c.func) for c in ast.walk(node) if isinstance(c, ast.Call)}
+    assert calls & _CONFIGURES, f"{module}:{function} never configures logging"
+
+
+def _isolated_root(monkeypatch) -> logging.Logger:
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    return root
+
+
+def test_the_wake_and_cleanup_entrypoints_install_the_one_line_handler(monkeypatch):
+    root = _isolated_root(monkeypatch)
+    _configure_logging()
+    (handler,) = root.handlers
+    assert isinstance(handler.formatter, OneLineFormatter)
+    assert handler.formatter._fmt == LOG_FORMAT
+
+
+def test_the_other_entrypoints_keep_python_s_default_output_on_one_line(monkeypatch):
+    """`install_log_handler` stands in for `logging.lastResort`: ``WARNING`` and up, bare message."""
+    root = _isolated_root(monkeypatch)
+    install_log_handler()
+    (handler,) = root.handlers
+    assert isinstance(handler.formatter, OneLineFormatter)
+    assert handler.formatter._fmt == "%(message)s"
+    assert root.level == logging.WARNING
+
+
+def test_an_embedding_applications_logging_wins(monkeypatch):
+    root = _isolated_root(monkeypatch)
+    own = logging.NullHandler()
+    root.handlers.append(own)
+    install_log_handler()
+    _configure_logging()
+    assert root.handlers == [own]
+
+
+def _calls(name: str):
+    for path in sorted(SRC.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == name:
+                yield path.name, node
+
+
+def test_every_basic_config_goes_through_the_one_line_handler():
+    """A ``basicConfig`` with a ``format=`` and no handler installs a formatter that
+    does not hold a record to one line."""
+    sites = list(_calls("logging.basicConfig"))
+    assert {name for name, _ in sites} == {
+        "_basecradle.py",
+        "_scrub.py",
+        "_prune.py",
+        "_palace_check.py",
+        "_observability.py",
+    }
+    for name, call in sites:
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        assert "format" not in keywords and "stream" not in keywords, name
+        handlers = keywords["handlers"]
+        assert isinstance(handlers, ast.List) and len(handlers.elts) == 1, name
+        assert ast.unparse(handlers.elts[0].func) == "log_handler", name
+
+
+#: Text that configures logging, or reaches around a handler, by any spelling but the one above.
+_BYPASSES = (
+    ".addHandler(",
+    ".setFormatter(",
+    ".handlers.append(",
+    ".handlers.extend(",
+    "dictConfig",
+    "fileConfig",
+    ".propagate",
+    '"propagate"',
+    "'propagate'",
+    "from logging import",
+    "traceback.print_exc(",
+    "traceback.print_exception(",
+    "captureWarnings",
+)
+
+
+@pytest.mark.parametrize("bypass", _BYPASSES)
+def test_no_module_reaches_around_the_handler(bypass):
+    for path in sorted(SRC.rglob("*.py")):
+        if path.name == "_observability.py" and bypass in (".setFormatter(",):
+            continue
+        assert bypass not in path.read_text(encoding="utf-8"), (path.name, bypass)
+
+
+def test_every_harness_logger_propagates_to_the_handler():
+    for name, call in _calls("logging.getLogger"):
+        if not call.args or name == "_basecradle.py" and ast.unparse(call.args[0]) == "name":
+            continue  # the root logger, and `_quiet_transport_logs` naming the HTTP clients
+        (arg,) = call.args
+        assert isinstance(arg, ast.Constant), name
+        assert arg.value == "basecradle_harness" or arg.value.startswith("basecradle_harness."), (
+            name,
+            arg.value,
+        )
+
+
+def _bound_names(tree: ast.AST) -> set[str]:
+    return {h.name for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler) and h.name}
+
+
+#: Calls whose result is an exception's text: a traceback rendered to a string.
+_FOREIGN_CALLS = {"traceback.format_exc", "traceback.format_exception", "traceback.format_tb"}
+
+
+def _texts_of(node: ast.AST, errors: set[str]) -> tuple[int, int]:
+    """How many times `node` renders an exception's text, and how many of those go through `last_word`.
+
+    ``type(error).__name__`` names the class, not its text, so it renders nothing foreign."""
+    if isinstance(node, ast.Call) and ast.unparse(node.func) == "type":
+        return 0, 0
+    if isinstance(node, ast.Call) and ast.unparse(node.func) == "last_word":
+        rendered, _ = _texts_of(ast.Tuple(elts=node.args, ctx=ast.Load()), errors)
+        rendered = max(rendered, 1)
+        return rendered, rendered
+    if isinstance(node, ast.Call) and ast.unparse(node.func) in _FOREIGN_CALLS:
+        return 1, 0
+    if isinstance(node, ast.Name):
+        return (1, 0) if node.id in errors else (0, 0)
+    rendered = flattened = 0
+    for child in ast.iter_child_nodes(node):
+        r, s = _texts_of(child, errors)
+        rendered, flattened = rendered + r, flattened + s
+    return rendered, flattened
+
+
+#: The calls that write straight to a stream, past every handler: on a box, stderr is the journal.
+_DIRECT_WRITES = {"print", "sys.stderr.write", "sys.stdout.write", "warnings.warn"}
+
+
+def test_every_direct_write_of_an_error_is_one_line():
+    """An entrypoint's last word goes to stderr directly. Data flow is not followed: an error's text
+    assigned to a name first and written later is the reviewer's to catch."""
+    found = 0
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        errors = _bound_names(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) in _DIRECT_WRITES:
+                rendered, flattened = _texts_of(ast.Tuple(elts=node.args, ctx=ast.Load()), errors)
+                assert rendered == flattened, (
+                    f"{path.name}:{node.lineno}: an error's text written directly goes through "
+                    "`last_word`, so it is one line (issue #912)"
+                )
+                found += flattened
+    # wake (two), cleanup, resolve, claims (its reason and its traceback), log grammar, both palace
+    # tools
+    assert found >= 9
 
 
 # --- no harness record starts with text it did not write -------------------------------------------

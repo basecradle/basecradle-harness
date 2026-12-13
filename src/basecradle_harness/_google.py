@@ -157,6 +157,7 @@ from basecradle_harness._observability import (
     TOKENS_CHARGE,
     UNKNOWN_MODEL,
     UNPRICED_TIER,
+    bounded,
     finish_reason,
     generation_id,
     log_answered_call,
@@ -171,7 +172,6 @@ from basecradle_harness._observability import (
     usage_reported,
 )
 from basecradle_harness._openai_wire import format_citations
-from basecradle_harness._redaction import bounded, scrub
 from basecradle_harness._retry import diagnostics, fault_slug
 from basecradle_harness._secret import Sealed as _Sealed
 from basecradle_harness._server_tools import record
@@ -1095,13 +1095,13 @@ class GoogleProvider:
             mime = header[len("data:") :].split(";", 1)[0] or None
             if mime is None or ";base64" not in header:
                 raise ProviderError(
-                    f"Unsupported inline media URL for Vertex: {bounded(scrub(header), 64)!r}."
+                    f"Unsupported inline media URL for Vertex: {bounded(header, 64)!r}."
                 )
             return types.Part.from_bytes(data=base64.b64decode(payload), mime_type=mime)
         mime = getattr(media, "content_type", None) or mimetypes.guess_type(url)[0]
         if not mime:
             raise ProviderError(
-                f"Cannot send {bounded(scrub(url), 80)!r} to Vertex: its media type is not knowable from the URL."
+                f"Cannot send {bounded(url, 80)!r} to Vertex: its media type is not knowable from the URL."
             )
         return types.Part.from_uri(file_uri=url, mime_type=mime)
 

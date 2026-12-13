@@ -958,6 +958,57 @@ def test_the_exchanges_of_a_cut_off_turn_say_how_it_ended(platform, tmp_path):
     assert resumed.assistant == "ecies of owl."  # the continuation only: the provider joins them
 
 
+def test_the_pieces_of_a_reply_are_the_texts_either_side_of_a_truncation_note():
+    from basecradle_harness._session import reply_pieces
+
+    turn = [
+        Message.user("go"),
+        Message.assistant(content="a"),
+        Message.system(_TRUNCATED_NOTE),
+        Message.assistant(content="b"),
+        Message.system(_TRUNCATED_NOTE),
+        Message.assistant(content="c"),
+    ]
+    assert reply_pieces(turn) == [[1, 3, 5]]
+    # A tool result or a user turn ends a reply: the text after it is a new one.
+    broken = [*turn[:3], Message.tool(tool_call_id="call_1", content="x"), turn[3]]
+    assert reply_pieces(broken) == []
+    # No note, no pieces: two replies of one turn are two texts.
+    assert reply_pieces([Message.assistant(content="a"), Message.assistant(content="b")]) == []
+
+
+def test_memory_is_handed_every_earlier_piece_of_a_reply_with_each_resume(platform, tmp_path):
+    """Issue #1020: a fragment, a resume that wrote nothing and was cut off again, then the rest.
+    Each resume hands memory the whole reply so far, the empty piece included, as it was said."""
+    serve_messages(platform, page(message(uuid=M0, body=BODY)))
+    memory = _RecordingMemory()
+    brain = _CutOff(
+        Message.assistant(content="The barn owl is a sp"),
+        Message.assistant(content=""),
+        Message.assistant(content="ecies of owl."),
+        reasons=("length", "length", "stop"),
+    )
+    build_wake(tmp_path, brain, memory_provider=memory)[0].wake()
+
+    assert brain.calls == 3
+    assert memory.observed[0].continues == ()
+    finished = memory.observed[-1]
+    assert finished.continues == ("The barn owl is a sp", "")
+    assert finished.assistant == "ecies of owl."
+
+
+def test_a_resume_in_a_later_wake_hands_memory_the_fragment_the_transcript_kept(platform, tmp_path):
+    serve_messages(platform, page(message(uuid=M0, body=BODY)))
+    memory = _RecordingMemory()
+    build_wake(tmp_path, _CutOffThenDown(), memory_provider=memory)[0].wake()
+    serve_messages(platform, page(message(uuid=M0, body=BODY)))
+    brain = _CutOff(Message.assistant(content="ecies of owl."), reasons=("stop",))
+    build_wake(tmp_path, brain, memory_provider=memory)[0].wake()
+
+    assert memory.observed[-1].resumed
+    assert memory.observed[-1].continues == ("The barn owl is a sp",)
+
+
 def test_a_resume_cut_off_again_says_so_and_a_degraded_one_continues_nothing(platform, tmp_path):
     serve_messages(platform, page(message(uuid=M0, body=BODY)))
     memory = _RecordingMemory()

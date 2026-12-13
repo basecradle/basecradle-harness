@@ -308,9 +308,15 @@ def test_a_configuration_a_wake_refuses_is_a_config_error(
     assert says in verdict["error"]
 
 
-def test_a_vendor_error_echoing_the_key_is_scrubbed(agent, capsys):
+def test_a_vendor_error_echoing_the_key_loses_the_key_and_nothing_else(agent, capsys):
+    """Only the value this process holds is replaced; the made-up line beside it is the vendor's
+    text, reported as written (issue #1077)."""
+    beside = "EXAMPLE_TOKEN=not-a-real-value-12345"
     echoed = {
-        "error": {"message": f"Incorrect API key provided: {FAKE_KEY}", "type": "invalid_request"}
+        "error": {
+            "message": f"Incorrect API key provided: {FAKE_KEY}, {beside}",
+            "type": "invalid_request",
+        }
     }
     with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
         router.get(f"{HOST}/models").mock(
@@ -320,7 +326,7 @@ def test_a_vendor_error_echoing_the_key_is_scrubbed(agent, capsys):
         code, verdict, out = _run(capsys)
     assert (code, verdict["status"]) == (70, 400)
     assert FAKE_KEY not in out
-    assert "Incorrect API key provided" in verdict["error"]
+    assert f"Incorrect API key provided: [redacted], {beside}" in verdict["error"]
 
 
 # --- a candidate model_params.json ----------------------------------------------------------------

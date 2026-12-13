@@ -15,11 +15,11 @@ a record starts, and the fleet recognises a contract line by its head at a recor
 - **a newline in text the harness did not write starts a record that text controls.** Python prints
   a traceback over many lines, and a library or a child writes what it likes.
 
-The harness's own records are already one line each (`_observability.ScrubbingFormatter`). This
+The harness's own records are already one line each (`_observability.OneLineFormatter`). This
 module closes the rest at the descriptor, where no writer can go around it: for the life of the wake
 (`owned_streams`) descriptors 1 and 2 are pipes the harness reads, and each line any writer sends —
 this process's ``print``, a C library's ``fprintf``, a subprocess that inherited them — is logged as
-a record of its own, ``INFO stdout: "…"`` or ``WARNING stderr: "…"``, the line flattened, scrubbed
+a record of its own, ``INFO stdout: "…"`` or ``WARNING stderr: "…"``, the line flattened
 and quoted. An unfinished line is held until its newline arrives, or until the wake ends, and is
 then a whole record; it can never be the start of someone else's. The harness's handler writes to a
 duplicate of the original stderr, so its own records are never read back as output.

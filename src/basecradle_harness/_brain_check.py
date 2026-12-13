@@ -43,9 +43,10 @@ form, and the form is why it is stated:
   ``config_error`` (64); ``failed`` (69) when no answer came (a timeout, a dropped connection, a
   response nobody could read, the vendor's own 5xx or a rate limit outlasting the retries, or a
   fault in the harness itself), which is not a refusal of the request and not a configuration
-  fault, so reporting it as either would be a false verdict. Error text is scrubbed as every logged
-  value is, and the configured key is removed by value as well. The journal lines a wake writes
-  (``llm``, ``tool``, the step ledger) go to stderr as they would on a wake.
+  fault, so reporting it as either would be a false verdict. A credential this process
+  holds is replaced in the error text (`_text`), because a vendor can echo the key it rejected. The
+  journal lines a wake writes (``llm``, ``tool``, the step ledger) go to stderr as they would on a
+  wake.
 """
 
 from __future__ import annotations
@@ -82,7 +83,7 @@ from basecradle_harness._messages import Message, ToolSpec
 from basecradle_harness._observability import FAILED, RETRYING, tally_llm_calls
 from basecradle_harness._plugins import ResolvedTools
 from basecradle_harness._provider import Provider
-from basecradle_harness._redaction import scrub
+from basecradle_harness._secret import without_held_values
 from basecradle_harness._tools import Tool
 from basecradle_harness._wake import seat_charter, wake_brief_parts, wake_harness
 
@@ -349,13 +350,13 @@ def _usage(calls: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _text(error: BaseException) -> str:
-    """An error's text for the verdict: never the configured key, scrubbed, and never empty.
+    """An error's text for the verdict: never a credential this process holds, and never empty.
 
-    A vendor echoing a key of a shape the scrub does not know would pass the shapes, so the key this
-    process was configured with goes by value: ``AI_API_KEY`` is one of the agent's configured
-    secrets, which `scrub` blanks wherever it stands (issue #999).
+    A vendor can echo the key it rejected, and the verdict is read by the program that ran the
+    check, so the values this process holds (``AI_API_KEY`` above all) are replaced wherever they
+    stand (`without_held_values`).
     """
-    return scrub(str(error)) or type(error).__name__
+    return without_held_values(str(error)) or type(error).__name__
 
 
 def main(argv: list[str] | None = None) -> int:

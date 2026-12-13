@@ -84,9 +84,6 @@ called; OpenClaw has no MemPalace provider):
 - *Wing and room.* Hermes classifies the wing by keyword and files in the room ``conversations``.
   Here the wing is the one wing every memory of the agent has always been in (``conversations``) and
   the room is Hermes's, the same for every exchange.
-- *Redaction.* The wake blanks every secret before the exchange reaches this adapter (issue #999),
-  so the record and the drawers hold the marker, never the secret. If the redaction cannot run,
-  nothing reaches the adapter and nothing is written.
 """
 
 from __future__ import annotations
@@ -199,7 +196,7 @@ class MemPalaceProvider(MemPalaceMemoryProvider):
     def observe(self, exchange: MemoryExchange) -> None:
         """The one door every exchange goes through: the door rule, "already filed?", then file.
 
-        The wake has already redacted the exchange (issue #999); an empty one (no user text *and* no
+        An exchange is recorded and filed as it was said; an empty one (no user text *and* no
         reply) is skipped. A seeded exchange's names are recorded before it is filed (issue #746), so
         this wake's Turn-0 recall leaves its drawers out however far the filing got.
 

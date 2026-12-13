@@ -1317,7 +1317,7 @@ def main(argv: list[str] | None = None) -> int:
     ``--provider`` overrides the env; ``--all-providers`` disables the filter and lays down
     every default (the old provider-blind behavior).
     """
-    install_log_handler()  # a WARNING's text is scrubbed (issue #857)
+    install_log_handler()  # a WARNING is one line, whatever its text holds (issue #912)
     parser = argparse.ArgumentParser(
         prog="basecradle-harness-install",
         description=(

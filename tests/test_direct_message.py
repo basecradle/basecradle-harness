@@ -331,22 +331,25 @@ def test_an_unreachable_server_is_reported_never_swallowed(tool):
 
 
 @respx.mock
-def test_a_response_echoing_the_token_is_redacted_out_of_the_error(tool):
+def test_a_response_echoing_the_token_loses_the_token_and_nothing_else(tool):
     # ntfy has no reason to echo the credential; the guard is mechanical so no later edit
-    # has to remember to be careful.
-    respx.post(NTFY_URL).mock(return_value=httpx.Response(400, text=f"bad token {TOKEN} sent"))
+    # has to remember to be careful. The made-up line beside it is left as written (issue #1077).
+    beside = "EXAMPLE_TOKEN=not-a-real-value-12345"
+    respx.post(NTFY_URL).mock(
+        return_value=httpx.Response(400, text=f"bad token {TOKEN} sent, {beside}")
+    )
 
     result = tool.run(body="hello")
 
     assert TOKEN not in result
-    assert "[redacted]" in result
+    assert f"bad token [redacted] sent, {beside}" in result
 
 
 @respx.mock
 def test_a_long_refusal_is_cut_between_tokens_never_inside_one(tool):
     """The refusal body becomes the tool's result and the ``tool`` line's ``error``; a cut inside a
-    token would ship a prefix too short for any redaction rule to match (issue #787)."""
-    unknown = "zq_Q7mT2vXk9LpR4sWn8YbC3dFh6JgK1aEe5Uo0"  # a shape no rule knows; its only z leads
+    token would leave a prefix that reads as another one (issue #787)."""
+    unknown = "zq_Q7mT2vXk9LpR4sWn8YbC3dFh6JgK1aEe5Uo0"  # fabricated; its only z leads
     for offset in range(150, 205):
         body = ("word " * 50)[:offset] + unknown + " tail"
         respx.post(NTFY_URL).mock(return_value=httpx.Response(400, text=body))
@@ -355,14 +358,17 @@ def test_a_long_refusal_is_cut_between_tokens_never_inside_one(tool):
 
 
 @respx.mock
-def test_a_long_refusal_is_scrubbed_before_it_is_cut(tool):
-    """A bearer token straddling the cut is redacted whole: scrubbed after the cut, a short prefix
-    would be left that the source's eight-character bearer rule no longer matches (issue #787)."""
+def test_the_token_is_replaced_before_the_refusal_is_cut():
+    """A token straddling the cut is replaced whole. This one holds dots, where a cut may fall, so a
+    cut made first would leave part of it, which is no exact match."""
+    token = "fake.ntfy.token.with.dots.0123456789"
+    tool = DirectMessageTool(token=token, sleep=lambda _seconds: None)
+    tool.bind(_context())
     for offset in range(150, 205):
-        body = ("w " * 120)[:offset] + "Authorization: Bearer ab.cdefghijklmnopqrstuvwxyz"
+        body = ("w " * 120)[:offset] + f" {token}"
         respx.post(NTFY_URL).mock(return_value=httpx.Response(400, text=body))
         result = tool.run(body="hello")
-        assert "ab." not in result, result
+        assert "fake" not in result, result
 
 
 @respx.mock
