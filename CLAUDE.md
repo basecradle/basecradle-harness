@@ -584,7 +584,9 @@ The floor, and it is not negotiable: **no capability may be claimed without some
   unpacks and joins nothing. **Using a secret is not publishing it**: the shell, code execution, a
   fetch, a model call and an unlisted MCP tool are never compared, nor are a webhook endpoint's
   description and a timeline's name, by the same ruling. The refusal and its `publish refused` line
-  name the credential, never its value, and no edited copy is ever sent. **A new place that sends an
+  name the credential, never its value, and no edited copy is ever sent. A tool that makes a file
+  with a vendor also compares the words it would publish before the vendor is paid and before the
+  name is slugged (`_publish.refuse_media_secrets`). **A new place that sends an
   agent's words or files to a timeline, a person or a mail server calls `refuse_secrets` first**, with
   a refused and a clean case in `tests/test_publish.py`, and adding or removing a place is a
   founder's decision. `WakeAgent._post` is not one: it carries the harness's words, never the agent's.

@@ -432,6 +432,7 @@ def _model_facing_strings():
         render_safety,
         render_your_home,
     )
+    from basecradle_harness._code import _refused_note
     from basecradle_harness._elision import gone, refusal
     from basecradle_harness._engine import (
         _RESERVE_NUDGE,
@@ -445,6 +446,7 @@ def _model_facing_strings():
     from basecradle_harness._openrouter_account import OpenRouterAccountBalanceTool
     from basecradle_harness._policy import SHELL
     from basecradle_harness._refuseless_account import RefuselessAccountBalanceTool
+    from basecradle_harness._secret import PublishRefused
     from basecradle_harness._server_tools import render
 
     now = __import__("datetime").datetime(2026, 7, 14, tzinfo=__import__("datetime").timezone.utc)
@@ -458,6 +460,9 @@ def _model_facing_strings():
 
     return {
         "initialize.md": prompt_text("initialize.md") or "",
+        "publish refused": str(PublishRefused("this message", "AI_API_KEY")),
+        "publish refused, re-issued": PublishRefused("this message", "AI_API_KEY").reissued(),
+        "harvest, refused": _refused_note(["executed source: refused"]),
         "system-prompt.md": prompt_text("system-prompt.md") or "",
         "step budget": render_budget(24) or "",
         # Issue #564: what the model is told about the brain it runs on — tuned, and not.

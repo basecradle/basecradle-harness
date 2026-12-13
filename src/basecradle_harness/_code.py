@@ -45,6 +45,7 @@ from basecradle_harness._messages import CodeExecutionTrace, Message
 from basecradle_harness._observability import tool_failed, tool_target
 from basecradle_harness._openai import require_openai_sdk
 from basecradle_harness._platform import PlatformTool, explain
+from basecradle_harness._publish import refuse_secrets
 from basecradle_harness._secret import PublishRefused
 
 if TYPE_CHECKING:
@@ -174,43 +175,47 @@ class CodeExecutionBridge:
         source and every new output file as BaseCradle Assets on the timeline (deduped by source
         hash / file id, so a re-harvest does nothing), then appends a ``user`` turn naming the new
         Assets by uuid so the model can reference them in its reply, and returns ``True`` to take
-        one more turn. Fully guarded: any failure logs and returns ``False`` — auto-capture is a
-        side channel and must never break the wake.
+        one more turn. Fully guarded: auto-capture is a side channel and must never break the wake, so
+        a failure is logged and ends the harvest, and the note still says what came before it: a
+        refusal is the agent's to read, and the file it is about is never harvested again.
         """
         trace = reply.code_execution
         if trace is None or self._context is None:
             return False
+        stored: list[str] = []
+        refused: list[str] = []
         try:
             if trace.container:
                 self._container_id = self._container_id or trace.container
-            refused: list[str] = []
-            stored = self._store_source(trace, refused) + self._store_output_files(trace, refused)
-            if not stored and not refused:
-                return False
-            # `injected`: it wears the `user` role so the model reads it as input, but nobody said
-            # it — it is this turn's own harvest, part of its work. The recovery classifier walks a
-            # turn up to the next *real* user turn, so an unmarked one here would hide the
-            # narration behind it and read a finished turn as an interrupted one (issue #297).
-            notes = [_artifact_note(stored)] if stored else []
-            notes += [_refused_note(refused)] if refused else []
-            messages.append(Message(role="user", content="\n\n".join(notes), injected=True))
-            return True
+            self._store_source(trace, stored, refused)
+            self._store_output_files(trace, stored, refused)
         except Exception:  # noqa: BLE001 - the bridge must never break the wake; swallow + log
             _log.warning("Code-execution harvest failed; continuing.", exc_info=True)
+        if not stored and not refused:
             return False
+        # `injected`: it wears the `user` role so the model reads it as input, but nobody said
+        # it — it is this turn's own harvest, part of its work. The recovery classifier walks a
+        # turn up to the next *real* user turn, so an unmarked one here would hide the
+        # narration behind it and read a finished turn as an interrupted one (issue #297).
+        notes = [_artifact_note(stored)] if stored else []
+        notes += [_refused_note(refused)] if refused else []
+        messages.append(Message(role="user", content="\n\n".join(notes), injected=True))
+        return True
 
-    def _store_source(self, trace: CodeExecutionTrace, refused: list[str]) -> list[str]:
-        """Store the executed Python source as one Asset; dedup by content hash. Returns lines.
+    def _store_source(
+        self, trace: CodeExecutionTrace, stored: list[str], refused: list[str]
+    ) -> None:
+        """Store the executed Python source as one Asset; dedup by content hash. Adds to `stored`.
 
         Source that carries a credential's value is not stored, and `refused` gains the line that
         says so (issue #1087): the harvest has no tool call to fail, so its note is where the agent
         reads it."""
         source = "\n\n# --- next cell ---\n\n".join(c for c in trace.code if c.strip())
         if not source:
-            return []
+            return
         digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         if digest in self._seen_code_hashes:
-            return []
+            return
         self._seen_code_hashes.add(digest)
         self._code_count += 1
         name = f"code-execution-{self._code_count}.py"
@@ -224,12 +229,14 @@ class CodeExecutionBridge:
             )
         except PublishRefused as refusal:
             refused.append(f"executed source: {refusal}")
-            return []
+            return
         self._acted(asset)
-        return [f"executed source → {_describe(asset)}"]
+        stored.append(f"executed source → {_describe(asset)}")
 
-    def _store_output_files(self, trace: CodeExecutionTrace, refused: list[str]) -> list[str]:
-        """Store each new output file the run produced as an Asset; dedup by file id. Returns lines.
+    def _store_output_files(
+        self, trace: CodeExecutionTrace, stored: list[str], refused: list[str]
+    ) -> None:
+        """Store each new output file the run produced as an Asset; dedup by file id. Adds to `stored`.
 
         Discovers the run's outputs by **listing the container** and keeping the files the
         executor *wrote* (``source == "assistant"``), not the inputs we staged (``"user"``). That
@@ -244,8 +251,7 @@ class CodeExecutionBridge:
         # replaced; fall back to the trace only when nothing is pinned yet.
         container = self._container_id or trace.container
         if not container:
-            return []
-        lines: list[str] = []
+            return
         for file_id, filename in self._output_files(container, trace):
             if file_id in self._seen_file_ids:
                 continue
@@ -260,6 +266,8 @@ class CodeExecutionBridge:
             ext = filename.rsplit(".", 1)[-1] if "." in filename else "bin"
             name = media_filename(filename, "output", sniff_media_ext(data, ext))
             try:
+                # The name the code gave the file, before `media_filename` rewrites it.
+                refuse_secrets(filename, tool="upload", what="this file")
                 asset = _upload(
                     self.context.client,
                     self.context.timeline,
@@ -271,8 +279,7 @@ class CodeExecutionBridge:
                 refused.append(f"output file {file_id}: {refusal}")
                 continue
             self._acted(asset)
-            lines.append(f"output file → {_describe(asset)}")
-        return lines
+            stored.append(f"output file → {_describe(asset)}")
 
     def _acted(self, asset: Any) -> None:
         """Record a harvested Asset on the wake's `SpeechLedger` — a no-op when there is none.

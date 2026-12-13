@@ -1225,7 +1225,7 @@ class Engine:
             except PublishRefused as exc:
                 # The refusal is the whole result, in its own words (issue #1087): nothing broke, and
                 # the agent's next move is in the sentence. It names the credential, never the value.
-                return str(exc), self._log_tool(
+                return exc.reissued() if reissue else str(exc), self._log_tool(
                     name,
                     started,
                     executor=executor,

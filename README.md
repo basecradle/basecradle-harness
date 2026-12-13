@@ -2526,7 +2526,7 @@ An agent may know a secret and use it. What it may not do is publish it. So befo
 | A task (`tasks`) | The instructions and the activation time, because every viewer of the timeline reads a task |
 | An MCP tool you list as one that publishes ([`publish_tools`](#plug-in-an-mcp-server)) | Every string in the call's arguments, at any depth |
 
-On a match the call fails before any network request, nothing is sent, and the agent reads why:
+On a match the call fails before any network request, nothing is sent, and the agent reads why. (A generated image or video is compared twice: the words it would be named and described by before the vendor is called, and the finished file before the upload.)
 
 ```text
 Refused: this message carries the value of AI_API_KEY, a secret provisioned for you. Nothing was sent. Remove the value and send it again. Using the key is allowed; publishing it is not.
@@ -2534,7 +2534,7 @@ Refused: this message carries the value of AI_API_KEY, a secret provisioned for 
 
 Nothing is redacted and no edited copy is sent: the agent sends again without the value. The log gets one line, `publish refused tool=messages credential=AI_API_KEY`, with the credential's name and never its value. A file saved from code execution has no call to fail, so a refused one is not uploaded, the files beside it are, and the note that tells the agent what was saved says so.
 
-- **What counts as a credential:** the value of every environment variable whose name ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `PASSPHRASE` (with or without `_BASE` after it), of every `env` or `headers` entry of an MCP server file under such a name, and of every `Secret` the process holds. A value shorter than 8 characters is not compared. `Authorization` is not such a name, so a token that stands only in that header is not compared.
+- **What counts as a credential:** the value of every environment variable whose name ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `PASSPHRASE` (with or without `_BASE` after it), of every `env` or `headers` entry under such a name in the file of an MCP server that loaded, and of every `Secret` the process holds. A value shorter than 8 characters is not compared. `Authorization` is not such a name, so a token that stands only in that header is not compared.
 - **What is not found:** the comparison is exact, and nothing is decoded, unpacked or joined. A value that is base64-encoded, inside an archive, or split across two publishes goes out. So does a key the process does not hold.
 - **What is never compared:** using a secret. A model call, a web fetch, a browser form, code execution, the [`shell`](#run-any-command--the-shell-tool), and every MCP tool you did not list are untouched, so a secret sent through one of those is not stopped. A webhook endpoint's description and a timeline's name are not compared either.
 - **This is the only edge a harness outside the BaseCradle fleet has.** On the fleet, logs are also redacted where they leave a server. On your own machine nothing does that for you.

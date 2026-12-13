@@ -668,7 +668,7 @@ One WARNING per publish refused because it carried the exact value of a credenti
 | Field | Meaning | Filled By | Absent When |
 |---|---|---|---|
 | `tool` | What refused: `messages`, `tasks`, `send_direct_message_to_origin`, `upload` (every file, whichever tool made it), or the MCP tool's name as the agent knows it (`mail__send_email`). | `refuse_secrets`, from the place that publishes. | Never. |
-| `credential` | The credential's name: the environment variable, or the `env` or `headers` entry of an MCP server file. `an unnamed credential` when whatever holds it gave it no name, which only a library caller's own `Secret` can do. | `refuse_secrets`. | Never. |
+| `credential` | The credential's name: the environment variable, or the `env` or `headers` entry of an MCP server file. `an unnamed credential` when whatever holds it gave it no name, which only a credential handed in by library code can do. | `refuse_secrets`. | Never. |
 
 ## Perception
 

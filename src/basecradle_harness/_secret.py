@@ -247,6 +247,20 @@ class PublishRefused(Exception):
             "publishing it is not."
         )
         self.credential = credential
+        self.what = what
+
+    def reissued(self) -> str:
+        """The refusal of a call the recovery is making again, whose first outcome is unknown.
+
+        The wake that first made it died before recording it, and it may have gone out then: the
+        credential can have been provisioned in between. "Nothing was sent" could be false here, and
+        would invite a second post (as `_elision.refusal` and `_arguments.refusal` say it)."""
+        return (
+            f"Refused: {self.what} carries the value of {self.credential}, a secret provisioned for "
+            "you. It was not sent again. The wake that first made this call was killed before its "
+            "result was recorded, so whether it reached anyone is unknown: check for yourself before "
+            "sending anything. Using the key is allowed; publishing it is not."
+        )
 
 
 def without_held_values(text: str) -> str:

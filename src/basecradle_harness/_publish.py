@@ -52,6 +52,17 @@ def refuse_secrets(*payloads: object, tool: str, what: str) -> None:
             raise PublishRefused(what, credential)
 
 
+def refuse_media_secrets(filename: str | None, description: str | None, prompt: str) -> None:
+    """Refuse a generated file by the words it would be published under, before it is generated.
+
+    A media tool uploads through `_assets._upload`, which compares what it is handed, but that is
+    after the vendor was paid and after `_media.slugify` rewrote the name. So each compares first
+    what the agent wrote: its filename and description, and its `prompt` where the tool names or
+    describes the file by it. A prompt that reaches neither is use, like any model call.
+    """
+    refuse_secrets(filename or prompt, description or prompt, tool="upload", what="this file")
+
+
 def _texts(value: object) -> Iterator[str | bytes]:
     """Every string and bytes value in `value`, at any depth."""
     pending = [value]

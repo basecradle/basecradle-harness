@@ -6702,10 +6702,13 @@ def resolved_config() -> dict[str, object]:
             {config.name for config in mcp_configs} | {stem for stem, _reason in mcp_rejected}
         ),
         "mcp_withheld_tools": sorted(resolved.withheld),
+        # Two files naming one server: the first one's tools load, so the first one's list shows.
         "mcp_publish_tools": {
-            config.name: list(config.publish_tools)
-            for config in mcp_configs
-            if config.publish_tools
+            name: names
+            for name, names in {
+                c.name: list(c.publish_tools) for c in reversed(mcp_configs)
+            }.items()
+            if names
         },
         "mcp_request_timeout": _timeout_from_env(),
         "model_params": model_params,

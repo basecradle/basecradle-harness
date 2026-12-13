@@ -23,10 +23,17 @@ from basecradle import BaseCradle
 from basecradle_harness import (
     AssetsTool,
     DirectMessageTool,
+    EditImageTool,
+    Engine,
+    GenerateImageTool,
+    GrokEditImageTool,
+    GrokGenerateImageTool,
+    GrokGenerateVideoTool,
     McpServerConfig,
     MessagesTool,
     PlatformContext,
     TasksTool,
+    ToolRegistry,
     load_mcp_configs,
     load_mcp_tools,
 )
@@ -265,6 +272,115 @@ def test_a_harvest_that_stored_nothing_never_says_it_did(context):
     )
 
 
+def test_a_harvest_that_fails_after_a_refusal_still_tells_the_agent(context):
+    """The refused source is never harvested again, so this note is the only one there will be."""
+    bridge = code._bridge(
+        context.client,
+        content_map={"cfile_2": code.PNG_BYTES},
+        outputs=[("cfile_2", "/mnt/data/chart.png")],
+    )
+    reply = code._code_reply(code=[f"key = '{VALUE}'"], files=[])
+    messages = [reply]
+    with respx.mock(assert_all_called=False) as mock:
+        mock.route().respond(500)
+        assert bridge.on_reply(reply, messages) is True
+    assert f"executed source: {refusal('this file')}" in messages[-1].content
+
+
+def test_a_harvested_files_name_is_compared_before_it_is_rewritten(context):
+    """`media_filename` lower-cases a name, which would carry the value out in all but its case."""
+    bridge = code._bridge(
+        context.client,
+        content_map={"cfile_1": code.PNG_BYTES},
+        outputs=[("cfile_1", f"/mnt/data/{VALUE}.png")],
+    )
+    reply = code._code_reply(code=[], files=[])
+    messages = [reply]
+    with respx.mock(assert_all_called=False) as mock:
+        everything = mock.route().respond(500)
+        assert bridge.on_reply(reply, messages) is True
+    assert not everything.called
+    assert f"output file cfile_1: {refusal('this file')}" in messages[-1].content
+
+
+# --- generated media, which a vendor is paid for before there is a file to compare ---------------
+
+MEDIA = {
+    "generate_image": (GenerateImageTool, {"prompt": "a cat"}),
+    "edit_image": (EditImageTool, {"prompt": "a cat", "image": [code.SOURCE_UUID]}),
+    "grok_generate_image": (GrokGenerateImageTool, {"prompt": "a cat"}),
+    "grok_edit_image": (GrokEditImageTool, {"prompt": "a cat", "image": [code.SOURCE_UUID]}),
+    "grok_generate_video": (GrokGenerateVideoTool, {"prompt": "a cat"}),
+}
+
+
+@pytest.mark.parametrize("words", ["filename", "description", "prompt"])
+@pytest.mark.parametrize("media", MEDIA)
+def test_generated_media_is_refused_by_its_words_before_anyone_is_paid(
+    media, words, context, caplog
+):
+    tool_class, arguments = MEDIA[media]
+    tool = _bound(tool_class(api_key="fake-media-vendor-key-01234"), context)
+    with respx.mock(assert_all_called=False) as mock:
+        everything = mock.route().respond(500)
+        result = run_through_engine(tool, **{**arguments, words: f"{VALUE}.png"})
+    assert result == refusal("this file")
+    assert not everything.called
+    assert refused_lines(caplog) == [f"publish refused tool=upload credential={NAME}"]
+
+
+def _generate(context, data: bytes, **arguments) -> tuple[str, list[str]]:
+    tool = _bound(
+        GrokGenerateImageTool(
+            api_key="fake-media-vendor-key-01234", base_url="https://xai.test/v1"
+        ),
+        context,
+    )
+    captured: list[str] = []
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post("https://xai.test/v1/images/generations").respond(
+            json={"data": [{"b64_json": base64.b64encode(data).decode()}]}
+        )
+        code._mock_upload(mock, captured)
+        return run_through_engine(tool, **arguments), captured
+
+
+def test_a_clean_picture_is_generated_and_posted(context):
+    result, captured = _generate(context, code.PNG_BYTES, prompt="a cat")
+    assert result.startswith("Generated and posted") and captured == ["a-cat.png"]
+
+
+def test_a_prompt_that_names_nothing_on_the_timeline_is_use(context):
+    """Only its own words are published: here the file is named and described without the prompt."""
+    result, captured = _generate(
+        context, code.PNG_BYTES, prompt=f"draw {VALUE}", filename="a.png", description="A drawing"
+    )
+    assert result.startswith("Generated and posted") and captured == ["a.png"]
+
+
+def test_a_generated_file_is_compared_again_as_a_finished_file(context):
+    result, captured = _generate(context, code.PNG_BYTES + VALUE.encode(), prompt="a cat")
+    assert result == refusal("this file") and captured == []
+
+
+# --- a call the recovery makes again, whose first outcome nobody knows ---------------------------
+
+
+def test_a_reissued_call_is_never_told_nothing_was_sent(context):
+    """The wake that first made it may have sent it, before the credential was provisioned."""
+    registry = ToolRegistry()
+    registry.register(_bound(MessagesTool(), context))
+    with respx.mock(assert_all_called=False) as mock:
+        everything = mock.route().respond(500)
+        text = Engine(provider=None, tools=registry).run_tool(
+            "messages", {"action": "create", "body": VALUE}
+        )
+    assert not everything.called
+    assert text.startswith(f"Refused: this message carries the value of {NAME}, ")
+    assert "whether it reached anyone is unknown" in text
+    assert "Nothing was sent" not in text and VALUE not in text
+
+
 # --- an MCP tool its server file lists as one that publishes ------------------------------------
 
 #: A mail server with two tools, each of which answers with the arguments it was handed.
@@ -377,6 +493,10 @@ def test_resolved_config_shows_each_servers_list(wake_env, monkeypatch, tmp_path
     _drop_config(cfg, "mail", {"command": missing, "publish_tools": ["send_email", "reply"]})
     _drop_config(cfg, "browser", {"command": missing})
     assert resolved_config()["mcp_publish_tools"] == {"mail": ["send_email", "reply"]}
+    # A second file naming the same server never loads its duplicate tools, so its list never shows.
+    second = {"command": missing, "publish_tools": ["login"]}
+    _drop_config(cfg, "zz", {"mcpServers": {"browser": second}})
+    assert resolved_config()["mcp_publish_tools"] == {"mail": ["send_email", "reply"]}
 
 
 # --- what is compared ----------------------------------------------------------------------------
@@ -396,6 +516,15 @@ def test_bytes_are_compared_with_the_values_utf_8_bytes(monkeypatch):
     assert credential_in("x contraseña-única x".encode()) == "APP_PASSWORD"
     assert credential_in("x contraseña-única x".encode("latin-1")) is None
     assert credential_in("x contraseña-única x") == "APP_PASSWORD"
+
+
+def test_a_credential_that_is_not_utf_8_is_found_in_bytes_and_in_text(monkeypatch):
+    """`os.environ` holds such a byte as a surrogate escape, and the file holds the byte."""
+    monkeypatch.setenv(
+        "LEGACY_PASSWORD", b"fa\xefade-0123456789".decode("utf-8", "surrogateescape")
+    )
+    assert credential_in(b"x fa\xefade-0123456789 x") == "LEGACY_PASSWORD"
+    assert credential_in("x fa\udcefade-0123456789 x") == "LEGACY_PASSWORD"
 
 
 def test_a_value_is_compared_stripped(monkeypatch):
