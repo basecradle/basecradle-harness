@@ -376,9 +376,12 @@ def test_a_reissued_call_is_never_told_nothing_was_sent(context):
             "messages", {"action": "create", "body": VALUE}
         )
     assert not everything.called
-    assert text.startswith(f"Refused: this message carries the value of {NAME}, ")
-    assert "whether it reached anyone is unknown" in text
-    assert "Nothing was sent" not in text and VALUE not in text
+    assert text == (
+        f"Refused: this message carries the value of {NAME}, a secret provisioned for you. It was "
+        "not sent again. The wake that first made this call was killed before its result was "
+        "recorded, so whether it reached anyone is unknown: check for yourself before sending "
+        "anything. Using the key is allowed; publishing it is not."
+    )
 
 
 # --- an MCP tool its server file lists as one that publishes ------------------------------------
