@@ -517,6 +517,10 @@ def _model_facing_strings():
         "recall heading": _mempalace._INJECTED_HEADING,
         "recall reading guide": _mempalace._READING_GUIDE,
         "memory_search description": _mempalace.MemPalaceSearchTool.description,
+        # Issue #1068: what `memory_search` answers when ChromaDB is not embedded.
+        "memory refused": _mempalace._refusal(
+            "ChromaDB's settings could not be read (X)", "correct x"
+        ),
         # Issue #848: what the model reads about the refuseless balance tool.
         "refuseless_account_balance description": RefuselessAccountBalanceTool.description,
         "refuseless_account_balance note": _shipped_note("refuseless_account_balance.py"),

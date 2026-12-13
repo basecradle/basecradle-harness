@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.226.1] - 2026-12-12
+
+### Security: a ChromaDB palace is opened only embedded, never over HTTP (issue #1068)
+
+- **The harness refuses MemPalace memory unless ChromaDB is embedded.** ChromaDB reads its `chroma_api_impl` setting from `CHROMA_API_IMPL` or from a `.env` file in the working directory, and MemPalace leaves it unset, so either could turn the embedded database into a client of an HTTP server: every exchange filed was sent there, and the server's answers were parsed by `orjson`, which has open advisories and no fixed release. The harness now reads that setting before it opens a palace, under `mempalace` and `mempalace-previous` and in `basecradle-harness-scrub-palace`, `basecradle-harness-prune-palace` and `basecradle-harness-palace-check`. On anything but the embedded implementation, or when ChromaDB's settings cannot be read, nothing is filed or recalled and an ERROR says why, naming the setting. A wake goes on without memory, and a command exits 1. Nothing is written into ChromaDB or MemPalace, and no setting is changed.
+- **The `mempalace` command is MemPalace's own and does not make this check**, including when an agent runs it through the `shell` tool.
+- **Nothing to do on upgrade** unless one of those two places sets `CHROMA_API_IMPL`. Once it is removed, the next wake has its memory back; under `mempalace` it also files what was said while memory was refused.
+- **`orjson`'s three advisories are dismissed in this repository's dependency scan until 2027-01-11** (`PYSEC-2026-4403`, `PYSEC-2026-4405`, `PYSEC-2026-4406` and their GitHub twins). ChromaDB calls `orjson` only in its HTTP client and its HTTP server, and the harness itself now opens neither. One test holds that no module reaches MemPalace around the check; another files, recalls, scrubs, prunes and checks on the real libraries and counts no `orjson` call.
+- **`filelock` 4.2.1 → 4.3.0** in `uv.lock`, the first release clear of 30 advisories (5 Moderate, 25 Low). The lock pins this repository's CI and development environment, so an installed agent's `filelock` is unchanged by this release.
+
 ## [0.226.0] - 2026-12-12
 
 ### Removed: the harness redacts nothing inside itself (issue #1077)

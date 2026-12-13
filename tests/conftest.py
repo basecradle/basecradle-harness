@@ -248,7 +248,35 @@ def mempalace_config(monkeypatch):
 
 
 @pytest.fixture
-def fake_mempalace(monkeypatch):
+def fake_chromadb(monkeypatch):
+    """A fake ``chromadb.config``, embedded as it ships, for a test that fakes MemPalace.
+
+    `_mempalace._import` asks ChromaDB which implementation it would open a palace with before it
+    hands out any module that can open one (issue #1068), so every MemPalace fake needs this beside
+    it. The returned module's ``impl`` is what ``Settings().chroma_api_impl`` answers, or an
+    exception instance to raise as it is built. What ChromaDB really reads is held on the real
+    library (``test_mempalace_embedded_real.py``).
+    """
+    module = types.ModuleType("chromadb.config")
+    module.impl = "chromadb.api.rust.RustBindingsAPI"
+
+    class Settings:
+        def __init__(self) -> None:
+            if isinstance(module.impl, Exception):
+                raise module.impl
+            self.chroma_api_impl = module.impl
+
+    module.Settings = Settings
+    parent = types.ModuleType("chromadb")
+    parent.config = module
+    monkeypatch.setitem(sys.modules, "chromadb", parent)
+    monkeypatch.setitem(sys.modules, "chromadb.config", module)
+    monkeypatch.setattr(_mempalace, "_refusal_logged", False)
+    return module
+
+
+@pytest.fixture
+def fake_mempalace(monkeypatch, fake_chromadb):
     """Install fake ``mempalace.convo_miner`` / ``.searcher`` / ``.palace`` / ``.normalize``.
 
     Returns the first two fakes so a test can assert how the adapter called them.

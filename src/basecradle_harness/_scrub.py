@@ -95,7 +95,12 @@ from basecradle_harness._memory_provider import (
     _palace_path,
     configured_mempalace_name,
 )
-from basecradle_harness._mempalace import _CONVERSATIONS_WING, _REGISTRY_ROOM, _import
+from basecradle_harness._mempalace import (
+    _CONVERSATIONS_WING,
+    _REGISTRY_ROOM,
+    PalaceRefused,
+    _import,
+)
 from basecradle_harness._mining import Verdict, catalog, classify
 from basecradle_harness._observability import (
     GREEN,
@@ -576,8 +581,8 @@ def open_palace(palace: Path):
         raise ValueError(f"no palace at {palace} — pass --palace, or set MEMPALACE_PALACE_PATH")
     try:
         return _import("palace").get_collection(str(palace), create=False)
-    except ImportError:
-        raise  # the extra is missing: `_import`'s own message already says how to fix it
+    except (ImportError, PalaceRefused):
+        raise  # `_import`'s own message already says what is wrong and how to fix it
     except Exception as error:  # a vendor refusal of any class — relayed, never swallowed
         raise ValueError(
             f"could not open the palace at {palace} — {type(error).__name__}: {error}. "

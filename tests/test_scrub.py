@@ -164,7 +164,7 @@ def quoting_palace(tmp_path):
 
 
 @pytest.fixture
-def fake_mempalace(monkeypatch):
+def fake_mempalace(monkeypatch, fake_chromadb):
     """Install a fake ``mempalace.palace`` whose `get_collection` returns the collection under test."""
     module = types.ModuleType("mempalace.palace")
     module.collection = None
