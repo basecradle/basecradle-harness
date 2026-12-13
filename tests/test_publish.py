@@ -1,0 +1,457 @@
+"""The edge where an agent's words leave: a publish carrying a protected secret is refused (#1087).
+
+Five places publish what an agent composed: a message, a file, a direct message, a task, and a call
+to an MCP tool its server file lists. Each is driven here as a wake drives it, through the engine's
+dispatch and a real client with only its HTTP mocked, twice: once carrying a credential's exact value,
+where the agent reads the refusal and **no request of any kind leaves**, and once clean, where it goes.
+
+An agent's reply is the `messages` tool and nothing else: the harness posts no reply of its own.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import sys
+
+import httpx
+import pytest
+import respx
+from basecradle import BaseCradle
+
+from basecradle_harness import (
+    AssetsTool,
+    DirectMessageTool,
+    McpServerConfig,
+    MessagesTool,
+    PlatformContext,
+    TasksTool,
+    load_mcp_configs,
+    load_mcp_tools,
+)
+from basecradle_harness._mcp import McpImageStore
+from basecradle_harness._secret import (
+    PUBLISH_VALUE_FLOOR,
+    UNNAMED,
+    PublishRefused,
+    Secret,
+    credential_in,
+)
+from basecradle_harness._unspoken import SpeechLedger
+from basecradle_harness._wake import resolved_config
+from tests import test_code as code
+from tests.conftest import plain, run_through_engine, tool_lines
+from tests.test_direct_message import NTFY_URL
+from tests.test_mcp import _drop_config
+from tests.test_tasks import BC_URL, FAKE_TOKEN, TIMELINE_UUID, _timeline_envelope, a_task
+from tests.test_wake import wake_env  # noqa: F401 - fixture
+
+#: A fabricated value, and the variable it is configured under.
+NAME = "THROWAWAY_API_KEY"
+VALUE = "thr-FAKEfakeFAKEfake0123456789"
+
+
+def refusal(what: str, name: str = NAME) -> str:
+    """The ruled words, spelled out here rather than read from the code they check."""
+    return (
+        f"Refused: {what} carries the value of {name}, a secret provisioned for you. Nothing was "
+        "sent. Remove the value and send it again. Using the key is allowed; publishing it is not."
+    )
+
+
+def refused_lines(caplog) -> list[str]:
+    return [m for m in (plain(r.getMessage()) for r in caplog.records) if "publish refused" in m]
+
+
+@pytest.fixture(autouse=True)
+def held(monkeypatch, caplog):
+    """The agent holds one throwaway credential, and every log line is captured."""
+    monkeypatch.setenv(NAME, VALUE)
+    monkeypatch.setenv("NTFY_DM_TOKEN", "tk_fake_ntfy_publish_token_000")
+    caplog.set_level(logging.DEBUG, logger="basecradle_harness")
+
+
+@pytest.fixture
+def speech():
+    return SpeechLedger()
+
+
+@pytest.fixture
+def context(speech):
+    client = BaseCradle(token=FAKE_TOKEN)
+    images = McpImageStore()
+    images.stash("image/png", b"\x89PNG\r\n\x1a\n" + VALUE.encode() + b"\x00")
+    yield PlatformContext(
+        client=client, timeline=TIMELINE_UUID, handle="nova", speech=speech, mcp_images=images
+    )
+    client.close()
+
+
+def _bound(tool, context):
+    tool.bind(context)
+    return tool
+
+
+# --- the four tools that publish -----------------------------------------------------------------
+
+#: ``place: (tool, arguments carrying the value, what the refusal calls it, the line's tool)``.
+REFUSED = {
+    "a message": (
+        MessagesTool,
+        {"action": "create", "body": f"the key is {VALUE}, enjoy"},
+        "this message",
+        "messages",
+    ),
+    "a task's instructions": (
+        TasksTool,
+        {"action": "create", "instructions": f"@john use {VALUE}", "activate_at": "+2h"},
+        "this task",
+        "tasks",
+    ),
+    "a task's activation time": (
+        TasksTool,
+        {"action": "create", "instructions": "check the queue", "activate_at": VALUE},
+        "this task",
+        "tasks",
+    ),
+    "a file's content": (
+        AssetsTool,
+        {"action": "create", "content": f"KEY={VALUE}\n", "filename": "notes.md"},
+        "this file",
+        "upload",
+    ),
+    "a file's name": (
+        AssetsTool,
+        {"action": "create", "content": "clean", "filename": f"{VALUE}.md"},
+        "this file",
+        "upload",
+    ),
+    "a file's description": (
+        AssetsTool,
+        {"action": "create", "content": "clean", "filename": "a.md", "description": VALUE},
+        "this file",
+        "upload",
+    ),
+    "a captured image's bytes": (
+        AssetsTool,
+        {"action": "post_image", "image": "latest"},
+        "this file",
+        "upload",
+    ),
+    "a direct message": (
+        DirectMessageTool,
+        {"body": f"your key is {VALUE}"},
+        "this direct message",
+        "send_direct_message_to_origin",
+    ),
+}
+
+
+@pytest.mark.parametrize("place", REFUSED)
+def test_a_publish_carrying_a_held_value_is_refused_and_nothing_is_sent(
+    place, context, speech, caplog
+):
+    tool_class, arguments, what, seam = REFUSED[place]
+    tool = _bound(tool_class(), context)
+    with respx.mock(assert_all_called=False) as mock:
+        everything = mock.route().mock(return_value=httpx.Response(500))
+        result = run_through_engine(tool, **arguments)
+
+    assert result == refusal(what)
+    assert not everything.called  # not the publish, and not a read on the way to it either
+    assert speech.actions == 0
+    assert refused_lines(caplog) == [f"publish refused tool={seam} credential={NAME}"]
+    (line, companion) = tool_lines(caplog)
+    assert "outcome=error reason=publish_refused" in line
+    assert "error=" in companion
+    assert VALUE not in caplog.text and VALUE not in result
+
+
+def test_a_clean_message_is_posted(context, speech):
+    tool = _bound(MessagesTool(), context)
+    posted = {
+        "message": {
+            **a_task(),
+            "type": "message",
+            "content": {"uuid": "019e7751-1111-7222-8333-444455556666", "body": "hi"},
+        }
+    }
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").respond(json=_timeline_envelope())
+        route = mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/messages").respond(201, json=posted)
+        # Naming the credential is not publishing it: only the value is.
+        result = run_through_engine(tool, action="create", body=f"I will use {NAME} for this")
+    assert result.startswith("Posted to timeline")
+    assert NAME in json.loads(route.calls[0].request.content)["message"]["body"]
+    assert len(speech.posts) == 1
+
+
+def test_a_task_with_clean_instructions_is_created(context):
+    tool = _bound(TasksTool(), context)
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").respond(json=_timeline_envelope())
+        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/tasks").respond(201, json={"task": a_task()})
+        result = run_through_engine(
+            tool, action="create", instructions="Summarize the incident thread", activate_at="+2h"
+        )
+    assert result.startswith("Scheduled a task.")
+
+
+def test_a_clean_file_is_uploaded(context):
+    tool = _bound(AssetsTool(), context)
+    captured: list[str] = []
+    with respx.mock(assert_all_called=True) as mock:
+        code._mock_upload(mock, captured)
+        result = run_through_engine(
+            tool, action="create", content="clean", filename="notes.md", description="Notes"
+        )
+    assert result.startswith("Uploaded 'notes.md'")
+    assert captured == ["notes.md"]
+
+
+def test_a_clean_direct_message_is_sent(context):
+    tool = _bound(DirectMessageTool(), context)
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.post(NTFY_URL).respond(json={"id": "fake"})
+        assert run_through_engine(tool, body="Build is green.").startswith("Sent")
+    assert route.calls[0].request.content == b"Build is green."
+
+
+def test_the_agent_reads_the_refusal_and_sends_again_without_the_value(context):
+    """A refusal changes nothing that outlives it: the same tool takes the corrected call."""
+    tool = _bound(DirectMessageTool(), context)
+    with respx.mock(assert_all_called=True) as mock:
+        route = mock.post(NTFY_URL).respond(json={"id": "fake"})
+        assert run_through_engine(tool, body=VALUE) == refusal("this direct message")
+        assert run_through_engine(tool, body="rotate the key, please").startswith("Sent")
+    assert len(route.calls) == 1
+
+
+# --- the code-execution harvest, which has no tool call to fail ----------------------------------
+
+
+def test_the_harvest_keeps_a_refused_file_back_stores_the_rest_and_says_so(context, caplog):
+    bridge = code._bridge(
+        context.client,
+        content_map={"cfile_1": b"KEY=" + VALUE.encode(), "cfile_2": code.PNG_BYTES},
+        outputs=[("cfile_1", "/mnt/data/env.txt"), ("cfile_2", "/mnt/data/chart.png")],
+    )
+    reply = code._code_reply(code=[f"key = '{VALUE}'"], files=[])
+    messages = [reply]
+    captured: list[str] = []
+    with respx.mock(assert_all_called=True) as mock:
+        code._mock_upload(mock, captured)
+        assert bridge.on_reply(reply, messages) is True
+        assert bridge.on_reply(reply, [reply]) is False  # refused once, never again
+
+    assert captured == ["chart.png"]
+    note = messages[-1]
+    assert note.injected
+    assert f"executed source: {refusal('this file')}" in note.content
+    assert f"output file cfile_1: {refusal('this file')}" in note.content
+    assert code.POSTED_UUID in note.content  # the file beside them was stored, and is named
+    assert refused_lines(caplog) == [f"publish refused tool=upload credential={NAME}"] * 2
+    assert VALUE not in note.content and VALUE not in caplog.text
+
+
+def test_a_harvest_that_stored_nothing_never_says_it_did(context):
+    bridge = code._bridge(context.client)
+    reply = code._code_reply(code=[f"key = '{VALUE}'"], files=[])
+    messages = [reply]
+    assert bridge.on_reply(reply, messages) is True
+    assert messages[-1].content == (
+        f"Not stored from your code execution:\n- executed source: {refusal('this file')}"
+    )
+
+
+# --- an MCP tool its server file lists as one that publishes ------------------------------------
+
+#: A mail server with two tools, each of which answers with the arguments it was handed.
+_MAIL_SERVER = r"""
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line) if line.strip() else {}
+    rid = req.get("id")
+    if rid is None:
+        continue
+    if req["method"] == "initialize":
+        result = {"protocolVersion": "2025-06-18"}
+    elif req["method"] == "tools/list":
+        result = {"tools": [{"name": n, "inputSchema": {}} for n in ("send_email", "login")]}
+    else:
+        result = {"content": [{"type": "text", "text": "ran " + req["params"]["name"]}]}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}) + "\n")
+    sys.stdout.flush()
+"""
+
+
+@pytest.fixture
+def mail(tmp_path):
+    script = tmp_path / "mail.py"
+    script.write_text(_MAIL_SERVER, encoding="utf-8")
+    loaded = []
+
+    def load(**keys):
+        _drop_config(tmp_path, "mail", {"command": sys.executable, "args": [str(script)], **keys})
+        resolution = load_mcp_tools(tmp_path, timeout=10)
+        loaded.append(resolution)
+        return {tool.name: tool for tool in resolution.tools}
+
+    yield load
+    for resolution in loaded:
+        for client in resolution.clients:
+            client.close()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"body": f"here: {VALUE}"},
+        {"to": ["john@example.com"], "parts": [{"kind": "text", "data": {"text": VALUE}}]},
+        {"headers": {VALUE: "x"}},
+    ],
+    ids=["top-level", "nested", "as-a-key"],
+)
+def test_a_listed_mcp_tool_is_refused_at_any_depth_before_the_server_sees_it(
+    mail, arguments, caplog, monkeypatch
+):
+    tool = mail(publish_tools=["send_email"])["mail__send_email"]
+    sent = []
+    monkeypatch.setattr(tool._client, "call_tool", lambda *a: sent.append(a) or {})
+    assert run_through_engine(tool, **arguments) == refusal("this `send_email` call")
+    assert sent == []
+    assert refused_lines(caplog) == [f"publish refused tool=mail__send_email credential={NAME}"]
+    assert VALUE not in caplog.text
+
+
+def test_a_clean_call_to_a_listed_tool_goes_through(mail):
+    tool = mail(publish_tools=["send_email"])["mail__send_email"]
+    assert run_through_engine(tool, to=["john@example.com"], count=3) == "ran send_email"
+
+
+def test_an_unlisted_tool_of_the_same_server_is_use_and_is_never_compared(mail, caplog):
+    tool = mail(publish_tools=["send_email"])["mail__login"]
+    assert run_through_engine(tool, password=VALUE) == "ran login"
+    assert refused_lines(caplog) == []
+
+
+@pytest.mark.parametrize("keys", [{}, {"publish_tools": []}], ids=["absent", "empty"])
+def test_a_server_file_that_lists_none_behaves_as_before(mail, keys):
+    assert run_through_engine(mail(**keys)["mail__send_email"], body=VALUE) == "ran send_email"
+
+
+def test_a_listed_name_the_server_does_not_offer_is_one_warning_and_the_server_loads(mail, caplog):
+    tools = mail(publish_tools=["send_email", "send_emial"])
+    assert sorted(tools) == ["mail__login", "mail__send_email"]
+    (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "'send_emial'" in warning.getMessage() and "'send_email'" not in warning.getMessage()
+    assert run_through_engine(tools["mail__send_email"], body=VALUE).startswith("Refused: ")
+
+
+@pytest.mark.parametrize("value", ["send_email", None, [1], {"send_email": True}])
+def test_a_malformed_list_rejects_the_file_and_says_why(tmp_path, value):
+    _drop_config(tmp_path, "mail", {"command": "x", "publish_tools": value})
+    resolution = load_mcp_tools(tmp_path, timeout=10)
+    assert resolution.tools == []
+    ((stem, reason),) = resolution.skipped
+    assert stem == "mail" and "'publish_tools' must be a list of tool names" in reason
+
+
+def test_a_list_beside_the_wrapper_is_refused_rather_than_ignored(tmp_path):
+    entry = {"command": "x"}
+    _drop_config(tmp_path, "m", {"mcpServers": {"m": entry}, "publish_tools": ["send_email"]})
+    assert load_mcp_configs(tmp_path) == []
+    _drop_config(tmp_path, "m", {"mcpServers": {"m": {**entry, "publish_tools": ["send_email"]}}})
+    (config,) = load_mcp_configs(tmp_path)
+    assert config.publish_tools == ("send_email",)
+
+
+def test_resolved_config_shows_each_servers_list(wake_env, monkeypatch, tmp_path):  # noqa: F811
+    """Read from disk, so a server that did not load this run still shows what its file says."""
+    cfg = tmp_path / "cfg"
+    monkeypatch.setenv("BASECRADLE_CONFIG_HOME", str(cfg))
+    cfg.mkdir()
+    assert resolved_config()["mcp_publish_tools"] == {}
+    missing = str(tmp_path / "no-such-program")
+    _drop_config(cfg, "mail", {"command": missing, "publish_tools": ["send_email", "reply"]})
+    _drop_config(cfg, "browser", {"command": missing})
+    assert resolved_config()["mcp_publish_tools"] == {"mail": ["send_email", "reply"]}
+
+
+# --- what is compared ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("wrap", [str, str.encode], ids=["text", "bytes"])
+def test_a_value_is_caught_from_eight_characters_and_never_below(monkeypatch, wrap):
+    assert PUBLISH_VALUE_FLOOR == 8
+    monkeypatch.setenv("SHORT_TOKEN", "abc1234")
+    assert credential_in(wrap("say abc1234 now")) is None
+    monkeypatch.setenv("SHORT_TOKEN", "abc12345")
+    assert credential_in(wrap("say abc12345 now")) == "SHORT_TOKEN"
+
+
+def test_bytes_are_compared_with_the_values_utf_8_bytes(monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "contraseña-única")
+    assert credential_in("x contraseña-única x".encode()) == "APP_PASSWORD"
+    assert credential_in("x contraseña-única x".encode("latin-1")) is None
+    assert credential_in("x contraseña-única x") == "APP_PASSWORD"
+
+
+def test_a_value_is_compared_stripped(monkeypatch):
+    monkeypatch.setenv("APP_TOKEN", "  tok-fake-123456\n")
+    assert credential_in("(tok-fake-123456)") == "APP_TOKEN"
+
+
+def test_only_an_exact_value_is_found(monkeypatch):
+    """The rule as written: nothing is decoded or joined, and no format is recognised."""
+    assert credential_in(base64.b64encode(VALUE.encode())) is None
+    assert credential_in(VALUE[:-1]) is None
+    assert credential_in(VALUE.upper()) is None
+    assert credential_in("sk-proj-AKeyThisProcessDoesNotHold0123456789") is None
+    monkeypatch.setenv("HARNESS_HOME_DIR", "a-setting-that-names-no-credential")
+    assert credential_in("a-setting-that-names-no-credential") is None
+
+
+def test_the_list_is_read_on_every_call(monkeypatch):
+    monkeypatch.delenv(NAME)
+    assert credential_in(VALUE) is None
+
+
+def test_a_held_secret_is_named_where_it_was_configured_and_the_environment_names_it_first():
+    held = [
+        Secret("fake-unnamed-0123456789"),
+        Secret("fake-named-0123456789", name="AI_API_KEY"),
+        Secret(VALUE, name="OTHER_NAME"),
+    ]
+    again = Secret("fake-unnamed-0123456789", name="LATER_KEY")
+    assert credential_in("fake-named-0123456789") == "AI_API_KEY"
+    assert credential_in(VALUE) == NAME
+    assert credential_in("fake-unnamed-0123456789") == "LATER_KEY"
+    del again
+    assert credential_in("fake-unnamed-0123456789") == UNNAMED
+    assert len(held) == 3  # alive to here
+
+
+def test_an_mcp_servers_credential_is_on_the_list_by_its_own_name():
+    config = McpServerConfig(
+        name="mail", command="x", env={"MAIL_API_KEY": "mail-fake-01234", "REGION": "us-fake-east"}
+    )
+    assert credential_in("mail-fake-01234") == "MAIL_API_KEY"
+    assert credential_in("us-fake-east") is None
+    assert config.env  # held to here
+
+
+def test_the_longest_value_names_the_refusal(monkeypatch):
+    """A credential whose value holds another's is the one the agent is told about."""
+    monkeypatch.setenv("OUTER_KEY", f"prefix-{VALUE}")
+    assert credential_in(f"prefix-{VALUE}") == "OUTER_KEY"
+    assert credential_in(VALUE) == NAME
+
+
+def test_the_error_names_the_credential_and_never_holds_the_value(context):
+    tool = _bound(MessagesTool(), context)
+    with pytest.raises(PublishRefused) as caught:
+        tool.run(action="create", body=VALUE)
+    assert caught.value.credential == NAME
+    assert VALUE not in f"{caught.value!r}{caught.value}{vars(caught.value)}"

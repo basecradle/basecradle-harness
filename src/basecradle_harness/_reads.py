@@ -50,6 +50,7 @@ from basecradle_harness._governance import _resolve_user, _UserNotFound
 from basecradle_harness._idempotency import MESSAGE
 from basecradle_harness._observability import RED, head, kv, tool_failed, tool_target
 from basecradle_harness._platform import PlatformTool, explain
+from basecradle_harness._publish import refuse_secrets
 
 _log = logging.getLogger("basecradle_harness")
 
@@ -335,6 +336,7 @@ class MessagesTool(PlatformTool):
         second one. It is the difference between a peer being answered once and being answered
         twice by an agent that cannot remember doing it.
         """
+        refuse_secrets(body, tool=self.name, what="this message")
         tool_target("timeline", timeline)
         message = self.context.client.timelines.get(timeline).messages.create(
             body=body, idempotency_key=key

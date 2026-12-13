@@ -253,7 +253,7 @@ class OpenRouterAccountBalanceTool(Tool):
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._api_key = secret(api_key)  # never a plain attribute (issue #599)
-        self._management_key = secret(management_key)
+        self._management_key = secret(management_key, MANAGEMENT_KEY_VAR)
         self._base_url = base_url
         self._timeout = timeout
         self._cache_ttl = cache_ttl

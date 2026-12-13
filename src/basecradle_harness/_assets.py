@@ -66,6 +66,7 @@ from basecradle_harness._idempotency import ASSET
 from basecradle_harness._messages import FrameSampling, ImageContent, ToolResult, VideoContent
 from basecradle_harness._observability import tool_failed, tool_target
 from basecradle_harness._platform import PlatformTool
+from basecradle_harness._publish import refuse_secrets
 
 if TYPE_CHECKING:  # type-only: neither is a runtime dependency of this module
     # `_audio` reaches the model provider, which reaches back here — so the transcriber is
@@ -743,7 +744,11 @@ def _upload(
     and no key can un-spend it, so a killed wake's `generate_image` is surfaced to the model rather
     than re-run. Keying the upload would buy nothing and cost the one thing that matters here:
     the ordinal count, which must see exactly the creates the transcript's tool calls describe.
+
+    A file whose bytes, name or description carry a credential's value is refused before anything is
+    sent (`_publish`), here so that every uploader is covered by one call.
     """
+    refuse_secrets(data, filename, description, tool="upload", what="this file")
     buffer = io.BytesIO(data)
     buffer.name = filename
     tool_target("timeline", timeline)

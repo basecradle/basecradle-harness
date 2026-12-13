@@ -575,6 +575,19 @@ The floor, and it is not negotiable: **no capability may be claimed without some
   (`_direct_message._refusal`), and the brain check's report (`_brain_check._text`). It replaces the
   credential values this process holds, of 20 characters or more, and reads no shape. No fourth
   place, and no rule that guesses what a secret looks like, is added.
+- **A publish that carries a protected secret is refused, whole** (issue #1087, edge two of the same
+  law; @origin approved the design 2026-12-13). Five places publish what an agent composed, and each
+  calls `_publish.refuse_secrets` before any network request: the `messages` tool, `_assets._upload`
+  (every file, generated media and the code-execution harvest included), the direct message, the
+  `tasks` tool, and an MCP tool its server file lists under `publish_tools`. The comparison is with
+  the exact values of the one closed list (`_secret.credential_in`, from 8 characters), and decodes,
+  unpacks and joins nothing. **Using a secret is not publishing it**: the shell, code execution, a
+  fetch, a model call and an unlisted MCP tool are never compared, nor are a webhook endpoint's
+  description and a timeline's name, by the same ruling. The refusal and its `publish refused` line
+  name the credential, never its value, and no edited copy is ever sent. **A new place that sends an
+  agent's words or files to a timeline, a person or a mail server calls `refuse_secrets` first**, with
+  a refused and a clean case in `tests/test_publish.py`, and adding or removing a place is a
+  founder's decision. `WakeAgent._post` is not one: it carries the harness's words, never the agent's.
 - **MCP is safe-by-default.** `mcp/` ships **empty** and the locked `Policy` denies shell/exec, so
   a fresh install is safe by default. Loading an MCP server — **or** a drop-in `tools/` tool
   that needs a policy-denied capability — is the operator *knowingly leaving the safe zone*, so the

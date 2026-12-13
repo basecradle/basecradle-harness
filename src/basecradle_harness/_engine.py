@@ -85,6 +85,7 @@ from basecradle_harness._provider import Provider
 from basecradle_harness._repeats import REASON as REPEATED_REFUSAL
 from basecradle_harness._repeats import Repeats
 from basecradle_harness._retry import Retry, _default_backoff, connection_reason, log_brain_failure
+from basecradle_harness._secret import PublishRefused
 from basecradle_harness._server_tools import bound as bound_server_tools
 from basecradle_harness._server_tools import with_records
 from basecradle_harness._timeouts import bind_scale, last_timeout
@@ -1221,6 +1222,17 @@ class Engine:
         with tool_meter() as meter:
             try:
                 result = tool.run(**arguments)
+            except PublishRefused as exc:
+                # The refusal is the whole result, in its own words (issue #1087): nothing broke, and
+                # the agent's next move is in the sentence. It names the credential, never the value.
+                return str(exc), self._log_tool(
+                    name,
+                    started,
+                    executor=executor,
+                    meter=meter,
+                    reason="publish_refused",
+                    error=str(exc),
+                )
             except Exception as exc:  # noqa: BLE001 - any tool failure becomes model-readable
                 return f"Error running {name!r}: {exc}", self._log_tool(
                     name,

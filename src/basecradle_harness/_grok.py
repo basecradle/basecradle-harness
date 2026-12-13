@@ -174,7 +174,7 @@ class _GrokMediaTool(PlatformTool):
         model: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        self._api_key = secret(api_key)  # never a plain attribute (issue #599)
+        self._api_key = secret(api_key, "AI_API_KEY")  # never a plain attribute (issue #599)
         self._base_url = base_url.rstrip("/")
         self._model = model or self.default_model
         self._timeout = timeout

@@ -1752,7 +1752,7 @@ class WakeAgent:
         # mined. It verifies no `BCNOC1` (issue #955): that marker is ordinary content here.
         # Held as a `Secret` (issue #599): an HMAC key in `__dict__` is one crash report away from
         # anyone who can forge a marker.
-        self.probe_secret = secret(probe_secret)
+        self.probe_secret = secret(probe_secret, "NOC_PROBE_SECRET")
         self.marks = marks or MarkStore(harness.home)  # type: ignore[arg-type]
         # Activated tasks are tracked by a seen-set, not a high-water mark (see
         # `SeenStore`); it lives beside the marks, under the same home root.
@@ -6490,6 +6490,11 @@ def resolved_config() -> dict[str, object]:
       present here, or — handed back — present in ``tools`` and absent here. Read off the loaded
       servers, so a server that did not load this run withholds nothing it can report. ``[]`` for a
       config with no MCP server, or none that offers a withholdable tool.
+    - ``mcp_publish_tools`` — ``server name → the tools its file lists under ``publish_tools````
+      (issue #1087), by the server's own tool names and in the file's order: the MCP calls that are
+      refused when their arguments carry a credential's value. Read from disk, like ``mcp_servers``,
+      so a server that did not load this run still shows its list. A server that lists none is
+      absent; ``{}`` when none does.
     - ``mcp_request_timeout`` — the **resolved** per-request MCP timeout in seconds
       (`_timeout_from_env`: ``HARNESS_MCP_TIMEOUT`` if set to a positive number, else the ``20.0``
       default), the ceiling a wake gives any single MCP request — the handshake, ``tools/list``, or
@@ -6697,6 +6702,11 @@ def resolved_config() -> dict[str, object]:
             {config.name for config in mcp_configs} | {stem for stem, _reason in mcp_rejected}
         ),
         "mcp_withheld_tools": sorted(resolved.withheld),
+        "mcp_publish_tools": {
+            config.name: list(config.publish_tools)
+            for config in mcp_configs
+            if config.publish_tools
+        },
         "mcp_request_timeout": _timeout_from_env(),
         "model_params": model_params,
         "model_params_stripped": stripped,
