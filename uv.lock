@@ -279,14 +279,14 @@ wheels = [
 
 [[package]]
 name = "basecradle"
-version = "0.21.1"
+version = "0.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8b/9a/b3d12d17c09e6408fc7205e64483afa78aa16013a01efed1c54320771297/basecradle-0.21.1.tar.gz", hash = "sha256:09f714a9c898d2bd78927b5cf8b2be7d310dad1288caec31ac3582ed73e30f97", size = 354794, upload-time = "2026-11-27T00:41:26.738Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/da/a8/1b4e81428919130594030e51e1eb3ae03600946a3a278ef15e3603b6249b/basecradle-0.22.0.tar.gz", hash = "sha256:2e8019250d871289378433287dfc26bbf6a9c6f20a6431aa4e8501287bec4646", size = 354798, upload-time = "2026-12-04T13:01:49.992Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/64/22/f78b1f8c4450ea5dc53bfe088666c665557fdc8e60ece64d15afa23fb511/basecradle-0.21.1-py3-none-any.whl", hash = "sha256:735ac4560d706c88d677c3eb026bbb23fe1a37af6c6adf2c8364acb3333ee28c", size = 68901, upload-time = "2026-11-27T00:41:25.589Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/14/f14f5bdb13a3f16d7fabe5b8b1e9c793ccbb077c863d343457bc51dde830/basecradle-0.22.0-py3-none-any.whl", hash = "sha256:3bf069e673a81b31db58e53df9d34204f1d52566883aebb8b38b26c90fa81150", size = 69011, upload-time = "2026-12-04T13:01:48.707Z" },
 ]
 
 [[package]]
