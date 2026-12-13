@@ -28,8 +28,8 @@ service-account credential and the Anthropic adapter's SDK client do.
 is listed by `known_secrets` for as long as something holds it. The list holds the `Secret` objects
 themselves, weakly, never their values, so it adds no plain copy of a credential and keeps none
 alive. A value wrapped only to keep it out of a representation, not because it is a credential (an
-MCP server's ``env`` entry whose name names none), says so with ``credential=False`` and is not
-listed.
+MCP server's ``env`` entry whose name names none and which its file does not list under
+``secret_keys``), says so with ``credential=False`` and is not listed.
 
 **What reads that list is one exact replacement, at three places and nowhere else**
 (`without_held_values`, issue #1077). The harness redacts nothing inside: what an agent says,
@@ -57,8 +57,9 @@ from typing import Any
 _REDACTED = "[REDACTED]"
 
 #: The words a credential's name ends in. An environment variable or an MCP server's ``env`` key is
-#: judged by its name alone (`names_a_credential`); no text is ever read for one of these.
-CREDENTIAL_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSPHRASE")
+#: judged by its name alone (`names_a_credential`); no text is ever read for one of these. A
+#: credential under any other name in an MCP server's file is listed there (``secret_keys``).
+CREDENTIAL_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSPHRASE", "PASS")
 _CREDENTIAL_NAME = re.compile(f"[A-Z0-9_]*(?:{'|'.join(CREDENTIAL_WORDS)})(?:_BASE)?")
 
 #: The shortest held value `without_held_values` takes out of a text: a shorter one can be an

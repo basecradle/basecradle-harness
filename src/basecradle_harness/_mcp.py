@@ -306,7 +306,9 @@ def _waiver(rule: Withholding) -> str:
 # --- config -------------------------------------------------------------------
 
 #: The keys in a server's config that are the operator's, not the transport's (issue #553).
-_OPERATOR_KEYS = frozenset({"withheld_tools", "withheld_waivable", "publish_tools", "note"})
+_OPERATOR_KEYS = frozenset(
+    {"withheld_tools", "withheld_waivable", "publish_tools", "secret_keys", "note"}
+)
 
 
 @dataclass(frozen=True)
@@ -317,13 +319,16 @@ class McpServerConfig:
     the filename stem, used to namespace the server's tools and to label it in logs and the
     opt-out notice.
 
-    Four keys are the operator's, not the transport's (issue #553). ``withheld_tools`` names the
+    Five keys are the operator's, not the transport's (issue #553). ``withheld_tools`` names the
     server's tools the agent does not get — absent means `DEFAULT_WITHHELD`, ``[]`` means none, and
     only `WITHHOLDABLE` names are accepted. ``withheld_waivable`` tells the agent the withholding is
     a default it may ask to have lifted. ``publish_tools`` (issue #1087) names the server's tools that
     **publish**, such as one that sends mail: a call to one is refused when its arguments carry a
-    credential's value. Every other tool is use, and is never compared. ``note`` is the operator's own words to the model about this
-    server — what it is and what backs it — shown beside whatever the server says about itself.
+    credential's value. Every other tool is use, and is never compared. ``secret_keys`` (issue
+    #1087) names the ``env`` and ``headers`` entries whose values are credentials whatever they are
+    called (``Authorization``); an entry whose own name names a credential is one without it.
+    ``note`` is the operator's own words to the model about this server — what it is and what backs
+    it — shown beside whatever the server says about itself.
 
     Every value of ``env`` and ``headers`` is held as a `Secret` (issue #599): they are where an
     operator puts a server's credentials, and this dataclass's generated ``repr`` printed them in
@@ -341,21 +346,25 @@ class McpServerConfig:
     withheld_tools: tuple[str, ...] = DEFAULT_WITHHELD
     withheld_waivable: bool = False
     publish_tools: tuple[str, ...] = ()
+    secret_keys: tuple[str, ...] = ()
     note: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("env", "headers"):
             values = getattr(self, name)
-            object.__setattr__(
-                self,
-                name,
-                {
-                    k: v
-                    if isinstance(v, Secret)
-                    else Secret(v, credential=names_a_credential(k), name=k)
-                    for k, v in values.items()
-                },
-            )
+            object.__setattr__(self, name, {k: self._held(k, v) for k, v in values.items()})
+
+    def _held(self, key: str, value: str | Secret) -> Secret:
+        """`value` as a `Secret`, a credential when its `key` names one or ``secret_keys`` lists it.
+
+        A `Secret` handed in is kept as its holder built it, unless its key is listed: the list
+        decides, so one built as no credential is built again as one."""
+        listed = key in self.secret_keys
+        if isinstance(value, Secret):
+            if not listed:
+                return value
+            value = value.reveal()
+        return Secret(value, credential=listed or names_a_credential(key), name=key)
 
     @property
     def transport(self) -> str:
@@ -443,6 +452,7 @@ def _parse_config(path: Path) -> McpServerConfig:
         withheld_tools=_withheld_tools(data.get("withheld_tools", DEFAULT_WITHHELD)),
         withheld_waivable=_flag(data.get("withheld_waivable", False), "withheld_waivable"),
         publish_tools=_publish_tools(data.get("publish_tools", [])),
+        secret_keys=_secret_keys(data.get("secret_keys", [])),
         note=_note(data.get("note")),
     )
 
@@ -478,6 +488,18 @@ def _publish_tools(value: object) -> tuple[str, ...]:
     """
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ValueError("'publish_tools' must be a list of tool names")
+    return tuple(dict.fromkeys(value))
+
+
+def _secret_keys(value: object) -> tuple[str, ...]:
+    """``secret_keys`` validated: the entry's own ``env`` and ``headers`` names (issue #1087).
+
+    Anything else rejects the file, as `_publish_tools` does. A name in neither mapping is not a
+    fault of shape, and is only warned about (`load_mcp_tools`). Names are matched as written: a
+    header spelled in another case is a name the entry does not have.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("'secret_keys' must be a list of 'env' or 'headers' names")
     return tuple(dict.fromkeys(value))
 
 
@@ -1415,6 +1437,16 @@ def load_mcp_tools(
     configs, rejected = load_mcp_configs_report(home)
     resolution.skipped.extend(rejected)
     for config in configs:
+        absent = [key for key in config.secret_keys if key not in {*config.env, *config.headers}]
+        if absent:
+            # Said before the server is reached, and on every wake: a misspelled name leaves a
+            # credential unprotected (issue #1087), whether or not the server loads this time.
+            _log.warning(
+                "MCP server %r: 'secret_keys' names %s, which is in neither its 'env' nor its "
+                "'headers'; nothing is protected under that name.",
+                config.name,
+                ", ".join(repr(key) for key in absent),
+            )
         client: McpClient | None = None
         try:
             client = _connect(config, timeout)
