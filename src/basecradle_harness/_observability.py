@@ -31,7 +31,7 @@ peer, so this stream is the only place it exists. That is the trade the Unspoken
 on — *"we never force its action or inaction, but we do require full visibility, which is the price
 of that freedom"* — and it only holds if the record is really complete. A truncated narration would
 make the visibility partial and the trade a lie, so this one field is rendered in **full**
-(flattened, scrubbed, quoted — but never cut).
+(flattened and quoted — but never cut).
 
 It is a **flight recorder, not a control tower**: nobody watches it. The record exists so an agent's
 own memory can carry what it decided and why, and so the rare failure can be reconstructed after the
@@ -40,9 +40,13 @@ content the "never log content" rule yields to, and why it is never bounded.
 
 The other place foreign text enters the stream is an **error message** (a tool's exception, an
 SDK refusal), and that is why `kv` *renders* values rather than interpolating them: the text is
-not the harness's, so it is flattened to one line, scrubbed of credential shapes, bounded, and
-quoted before it goes near a record. An error message is a breadcrumb *to* the failure — the
-model still receives the full text as its tool result, and the transcript keeps it.
+not the harness's, so it is flattened to one line, bounded, and quoted before it goes near a
+record. An error message is a breadcrumb *to* the failure — the model still receives the full text
+as its tool result, and the transcript keeps it.
+
+**Nothing here is redacted** (issue #1077, `@origin`'s law of 2026-12-11: secrets are stopped at two
+edges, and nowhere inside). A line carries the text it was given. A deployed agent's lines are
+redacted once, by the log forwarder, where they leave the server.
 """
 
 from __future__ import annotations
@@ -66,7 +70,6 @@ from basecradle_harness._exceptions import (
     ProviderResponseError,
     ProviderTruncatedError,
 )
-from basecradle_harness._redaction import _TOKEN_CHAR, _TRAILING_RUN, bounded, scrub
 
 _log = logging.getLogger("basecradle_harness")
 
@@ -75,6 +78,11 @@ _log = logging.getLogger("basecradle_harness")
 #: to the failure, not a copy of it: the model already received the full error as its tool result,
 #: and the transcript keeps it.
 MAX_VALUE = 240
+
+#: One character of a token, and the run of them a text ends in: what a cut never falls inside
+#: (`bounded`, `_cut`).
+_TOKEN_CHAR = re.compile(r"[A-Za-z0-9_-]")
+_TRAILING_RUN = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 #: The ANSI SGR codes the fleet's journal is colored with (founder decision, 2026-08-17). Four
 #: colors and a reset, shared with the router's and the NOC's own lines so one palette reads
@@ -147,9 +155,9 @@ LOG_FORMAT = "%(levelname)s %(message)s"
 class Rendered(str):
     """Text the harness composed for a record — a head, a `kv` rendering, a whole structured line.
 
-    The one mark `ScrubbingFormatter` trusts (issue #912): an argument of a harness record that is
+    The one mark `OneLineFormatter` trusts (issue #912): an argument of a harness record that is
     `Rendered` (or a number) is interpolated as written, and **every other argument is foreign** —
-    flattened, scrubbed and quoted (`_Foreign`) — because that is the only way a formatter can tell
+    flattened and quoted (`_Foreign`) — because that is the only way a formatter can tell
     the harness's own ``kv(...)`` from a vendor's error text once both are strings. So the safe
     default is the unmarked one: an argument nobody thought about is quoted, never trusted.
 
@@ -176,21 +184,11 @@ RECORD_BYTES = 32 * 1024
 _CONTINUATION_RESERVE = 64
 
 
-class ScrubbingFormatter(logging.Formatter):
-    """The formatter every harness entrypoint's handler writes through: one scrubbed line per record.
+class OneLineFormatter(logging.Formatter):
+    """The formatter every harness entrypoint's handler writes through: one line per record.
 
-    Two floors, each over the whole record as rendered, so no call site has a rule to remember.
-
-    **No credential** (issue #857). `kv` scrubs each value it renders, but a prose line interpolates
-    its arguments itself (``_log.warning("…: %s", exc)``), and an exception's text is foreign: a
-    vendor's 401 body can echo the key it rejected. So the whole record is scrubbed here — message,
-    traceback and stack, a future prose site and another library's line included. A `kv` line is
-    scrubbed a second time, which changes nothing a value already lost, and **never across a value's
-    closing quote** (`scrub_line`): a quoted value ending in ``/heartbeat/`` or ``?token=`` holds no
-    secret, and on the whole line the rule that follows it would take the quote and leave foreign
-    text outside it. The traceback and stack are scrubbed apart from the message, by `_full_value`,
-    for the same reason. One over-redaction is stated: a bare value ending in ``bearer`` beside a
-    next field of eight or more characters goes with it, as it does on the box.
+    The floor is over the whole record as rendered, so no call site has a rule to remember. It
+    decides a record's *shape* and changes none of its words: nothing is redacted here (issue #1077).
 
     **One line, and text the harness did not write never at a head's position** (issue #912). The
     fleet recognises a contract line by its head where the head stands — the record's start, after
@@ -198,8 +196,8 @@ class ScrubbingFormatter(logging.Formatter):
     record is therefore rendered as exactly one line whose start is the harness's:
 
     - **a harness record's arguments are foreign unless `Rendered`** (`_prose_args`): a vendor's
-      error text, a tool's output, a model-chosen name is flattened, scrubbed and quoted when it holds
-      a space, an ``=`` or a ``"`` — the value rule of `kv`, unbounded — so a newline in it cannot
+      error text, a tool's output, a model-chosen name is flattened, and quoted when it holds a
+      space, an ``=`` or a ``"`` — the value rule of `kv`, unbounded — so a newline in it cannot
       start a record and a ``key=`` in it cannot read as a field. A bare token (a model slug, a uuid,
       a count) reads as it did;
     - **a traceback or stack rides at the line's end** as one quoted string (``… "Traceback (most
@@ -214,21 +212,20 @@ class ScrubbingFormatter(logging.Formatter):
     (`docs/telemetry.md` → Prose Lines). A clean line — every argument `Rendered`, a number, or a
     bare token — renders byte for byte as `logging.Formatter` renders it.
 
-    It protects only a process whose handler the harness installed (`log_handler`): a library caller
-    that configures its own handler gets `kv`'s scrub and the sites that scrub their own argument
-    (`_openai.ModelCatalog.rows`), and can install this formatter itself.
+    It shapes only a process whose handler the harness installed (`log_handler`): a library caller
+    that configures its own handler gets `kv`'s rendering, and can install this formatter itself.
     """
 
     def format(self, record: logging.LogRecord) -> str:
         return "\n".join(self._records(record, _encodable(self._line(record))))
 
     def _line(self, record: logging.LogRecord) -> str:
-        """The record as one line: its message in the envelope, scrubbed, then its traceback and
-        stack, each scrubbed on its own (`_full_value`) so no rule reaches between them."""
+        """The record as one line: its message in the envelope, then its traceback and stack, each
+        as one quoted string (`_full_value`)."""
         record.message = self._message(record)
         if self.usesTime():
             record.asctime = self.formatTime(record, self.datefmt)
-        line = scrub_line(_one_line(self.formatMessage(record)))
+        line = _one_line(self.formatMessage(record))
         if record.exc_info and not record.exc_text:
             record.exc_text = self.formatException(record.exc_info)
         for text in (record.exc_text, record.stack_info and self.formatStack(record.stack_info)):
@@ -256,7 +253,7 @@ class ScrubbingFormatter(logging.Formatter):
         inside a quoted value, so a reader counting quotes stays in step; each continuation is
         ``continued i/n: "…"`` in the record's own envelope, its piece quoted with its ``"`` turned
         to ``'`` as `kv` turns them. A cut never falls inside a ``[A-Za-z0-9_-]`` run unless one run
-        is half the budget long (`_cut`), so a credential the box redacts by length reaches it whole.
+        is half the budget long (`_cut`).
         """
         if len(line) * 4 <= RECORD_BYTES or len(line.encode()) <= RECORD_BYTES:
             return [line]
@@ -272,22 +269,6 @@ class ScrubbingFormatter(logging.Formatter):
             continuation.message = f"continued {index}/{len(pieces) + 1}: {quoted}"
             records.append(self.formatMessage(continuation))
         return records
-
-
-def scrub_line(line: str) -> str:
-    """`line` scrubbed between its values' closing quotes, never across one.
-
-    A ``"`` closes a value when it is the second, fourth, … in the line: every ``"`` a rendered
-    record holds is the harness's own, because `kv` and the foreign renderers turn the text's own
-    into ``'``. So a rule's match ends at a closing quote, and an opening quote stays with the text
-    after it, where ``api_key="…`` is still read whole."""
-    parts, start = [], 0
-    for count, match in enumerate(re.finditer('"', line), start=1):
-        if count % 2 == 0:
-            parts.append(line[start : match.start()])
-            start = match.start() + 1
-    parts.append(line[start:])
-    return '"'.join(scrub(part) for part in parts)
 
 
 def _encodable(line: str) -> str:
@@ -312,7 +293,7 @@ def _logger_name(name: str) -> str:
 
 
 #: The logger hierarchy whose records are the harness's own. Every other logger's record is another
-#: library's, rendered whole as foreign text (`ScrubbingFormatter._message`).
+#: library's, rendered whole as foreign text (`OneLineFormatter._message`).
 _HARNESS_LOGGER = "basecradle_harness"
 
 
@@ -337,7 +318,7 @@ def _prose_arg(value: Any) -> Any:
 
 class _Foreign:
     """A foreign argument, rendered by `kv`'s value rule without its bound when ``%s`` or ``%r``
-    asks for it: flattened, scrubbed, and quoted when it holds a space, an ``=`` or a ``"``."""
+    asks for it: flattened, and quoted when it holds a space, an ``=`` or a ``"``."""
 
     __slots__ = ("value",)
 
@@ -352,8 +333,8 @@ class _Foreign:
 
 
 def last_word(error: object) -> str:
-    """An error's text for a command's direct write to stderr: one line, scrubbed, and quoted when
-    it holds a space, an ``=`` or a ``"`` (issue #912).
+    """An error's text for a command's direct write to stderr: one line, and quoted when it holds a
+    space, an ``=`` or a ``"`` (issue #912).
 
     A command's last word goes past every handler, straight to the stream a box's journal reads,
     so it gets the formatter's rule for a foreign argument by hand: a newline in it cannot start a
@@ -363,7 +344,7 @@ def last_word(error: object) -> str:
 
 
 def _prose_value(text: str) -> str:
-    text = scrub(_flatten(text))
+    text = _flatten(text)
     if " " in text or "=" in text or '"' in text:
         return '"' + text.replace('"', "'") + '"'
     return text
@@ -386,8 +367,7 @@ def _cut(text: str, budget: int) -> tuple[str, str]:
     """`text` cut where its head fits `budget` UTF-8 bytes: ``(head, rest)``.
 
     The cut backs out of a ``[A-Za-z0-9_-]`` run, as `bounded` does, unless that would give up half
-    the budget (only a run that long, which no credential is, is ever cut inside), and never splits
-    an SGR escape."""
+    the budget (only a run that long is ever cut inside), and never splits an SGR escape."""
     head = text.encode()[:budget].decode(errors="ignore")
     if len(head) == len(text):
         return text, ""
@@ -401,15 +381,37 @@ def _cut(text: str, budget: int) -> tuple[str, str]:
     return head, text[len(head) :]
 
 
+def bounded(text: str, cap: int, *, marker: str = "…") -> str:
+    """`text` whole if it fits `cap` characters, else a head of it plus `marker` — never cut mid-token.
+
+    **The cut never falls inside a ``[A-Za-z0-9_-]`` run** (issue #787): it backs up to the last
+    character outside one, so a token (a uuid, a model slug, a file name) is either whole or absent,
+    never a fragment that reads as another token. A text that is one such run past the bound is
+    returned **empty**, which `kv` omits. The router's ``ai_otel_llm`` remap cuts by the same rule
+    (basecradle-router#385), so the fleet's lines are cut the same way whoever writes them.
+
+    The result, marker included, is at most `cap` characters. This is the one cut for any free-text
+    value bound for a log line; a site that slices one by hand is the defect it exists to retire.
+    """
+    if len(text) <= cap:
+        return text
+    cut = max(cap - len(marker), 0)
+    if _TOKEN_CHAR.match(text, cut):  # the next character continues the head's last run
+        while cut > 0 and _TOKEN_CHAR.match(text, cut - 1):
+            cut -= 1
+    head = text[:cut].rstrip()
+    return head + marker if head else ""
+
+
 def log_handler(fmt: str = LOG_FORMAT, stream: Any = None) -> logging.Handler:
-    """The stderr handler every harness entrypoint logs through — `ScrubbingFormatter` over `fmt`.
+    """The stderr handler every harness entrypoint logs through — `OneLineFormatter` over `fmt`.
 
     The one way an entrypoint configures logging (``logging.basicConfig(handlers=[log_handler()])``),
-    so no entrypoint can write an unscrubbed record; `tests/test_prose_scrub.py` holds every
-    ``basicConfig`` call in the package to it.
+    so no entrypoint can write a record of any other shape; `tests/test_one_line_records.py` holds
+    every ``basicConfig`` call in the package to it.
     """
     handler = JournalHandler(stream)
-    handler.setFormatter(ScrubbingFormatter(fmt))
+    handler.setFormatter(OneLineFormatter(fmt))
     return handler
 
 
@@ -439,11 +441,11 @@ class JournalHandler(logging.StreamHandler):
 
 
 def install_log_handler() -> None:
-    """For an entrypoint that keeps Python's default logging: the same output, scrubbed.
+    """For an entrypoint that keeps Python's default logging: the same output, one line a record.
 
     With no handler configured, a ``WARNING`` reaches stderr through `logging.lastResort` as its
-    bare message, unscrubbed. This installs the scrubbing handler in its place, at the same level
-    and in the same format, so the command's stderr reads as it did, minus any credential. A no-op
+    bare message, over as many lines as it holds. This installs the harness's handler in its place,
+    at the same level and in the same format, so the command's stderr reads as it did. A no-op
     when logging is already configured, so an embedding application's setup always wins.
     """
     logging.basicConfig(level=logging.WARNING, handlers=[log_handler("%(message)s")])
@@ -691,7 +693,7 @@ def kv(**fields: Any) -> Rendered:
     A **verdict** field (`_VERDICT_VALUES`) is colored — the whole ``key=value`` pair, by the same
     token-integrity rule `head` keeps, so ``outcome=ok`` stays greppable as ``outcome=ok`` and never
     becomes ``outcome=`` plus a colored ``ok``. The color is applied to the *rendered* pair, after
-    `_value` has flattened, scrubbed, bounded, and quoted it — so the escape can never end up inside
+    `_value` has flattened, bounded, and quoted it — so the escape can never end up inside
     a value, and a hostile error text still cannot forge one: a tool that returns the literal
     ``outcome=ok`` gets it rendered as a quoted `error` value, which is not a verdict field and is
     not colored.
@@ -721,16 +723,14 @@ def _field(key: str, rendered: str, *, colored: bool) -> str:
 
 
 def _value(value: Any) -> str:
-    """One field's value: single-line, redacted, bounded, and quoted when it isn't a bare token.
+    """One field's value: single-line, bounded, and quoted when it isn't a bare token.
 
-    Four jobs, in order — flatten (`_flatten`: one line, no control character), scrub (`scrub`),
-    truncate (`MAX_VALUE`, by `bounded`, never inside a token), then quote anything holding a space
-    or an ``=`` so it reads as *one* value rather than as extra fields. Scrub before the cut, so every
-    shape this module knows is redacted whole; the cut's own rule protects the shapes only the box
-    knows. A plain uuid, duration, or count passes through untouched, which is what keeps the common
-    line greppable.
+    Three jobs, in order — flatten (`_flatten`: one line, no control character), truncate
+    (`MAX_VALUE`, by `bounded`, never inside a token), then quote anything holding a space or an
+    ``=`` so it reads as *one* value rather than as extra fields. A plain uuid, duration, or count
+    passes through untouched, which is what keeps the common line greppable.
     """
-    text = bounded(scrub(_flatten(value)), MAX_VALUE)
+    text = bounded(_flatten(value), MAX_VALUE)
     if text and (" " in text or "=" in text or '"' in text):
         return '"' + text.replace('"', "'") + '"'
     return text
@@ -753,8 +753,7 @@ def log_unspoken(text: str | None, *, timeline: str | None = None, kind: str = "
     is not: an unspoken narration exists *only* here. Bounding it would quietly convert "full
     visibility" into "the first 240 characters of visibility", which is not the trade the founder's
     principle names. So it is flattened to one record (a severity filter must never see a decapitated
-    fragment), scrubbed of credential shapes (an agent can paste a key into its own prose), quoted so
-    it reads as one value — and never truncated.
+    fragment) and quoted so it reads as one value — and never truncated, and never changed.
 
     **Nobody is watching this line, and the agent is told so.** It is a flight recorder: written
     always, read rarely (a forensic dig), and fed to the agent's own memory, which is its real
@@ -770,14 +769,13 @@ def log_unspoken(text: str | None, *, timeline: str | None = None, kind: str = "
 
 
 def _full_value(value: str) -> Rendered:
-    """`_value`'s rendering minus the cap: flattened, scrubbed, quoted — never truncated.
+    """`_value`'s rendering minus the cap: flattened and quoted — never truncated.
 
-    The three jobs that make a value *safe* in a log stream are kept (one record per line; no
-    credential; one field, not several). The fourth — bounding it — is deliberately dropped for the
-    one field that has nowhere else to live (see `log_unspoken`). Quoted unconditionally, because a
-    narration is prose: it will contain spaces, and it may well contain an ``=``.
+    The two jobs that make a value *safe* in a log stream are kept (one record per line; one field,
+    not several). The third — bounding it — is deliberately dropped for the one field that has
+    nowhere else to live (see `log_unspoken`). Quoted unconditionally, because a narration is prose: it will contain spaces, and it may well contain an ``=``.
     """
-    text = scrub(_flatten(value))
+    text = _flatten(value)
     return Rendered('"' + text.replace('"', "'") + '"')
 
 
@@ -1512,26 +1510,6 @@ def routed_web_searches(usage: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-#: Where a redaction outside the log was written (issue #999): an exchange filed into memory, a fact
-#: the memory tool stored, a text file a tool saved. `docs/telemetry.md` → `secrets redacted`.
-REDACTED_EXCHANGE = "exchange"
-REDACTED_FACT = "fact"
-REDACTED_CAPTURE = "capture"
-
-
-def log_redacted(
-    kind: str, count: int, *, timeline: str | None = None, path: str | None = None
-) -> None:
-    """One INFO ``secrets redacted`` line for a text written outside the log that lost `count`
-    secrets to the one redaction (`_redaction.scrub_counted`), and none when it lost none.
-
-    Counted here, in the journal, because that is where the fleet counts a redaction the harness
-    wrote into a log line (`@briggs`'s rule for memory, issue #999): never the text itself, whose
-    surroundings would rebuild more than the marker removed."""
-    if count:
-        _log.info("secrets redacted %s", kv(kind=kind, count=count, timeline=timeline, path=path))
-
-
 def log_cost_unpriced(*, provider: str, charge: str, reason: str, model: str | None = None) -> None:
     """One WARNING naming a real charge the harness cannot price (`docs/telemetry.md`).
 
@@ -1778,7 +1756,7 @@ def tool_target(kind: str, identifier: str) -> None:
     identifier the call carries, exactly as the model gave it. It is written only if the run fails,
     on the WARNING companion as ``target=<kind>:<identifier>``, because the platform's own text
     (``No record exists for the given UUID.``) does not say which one it could not find (issue
-    #892). An identifier is not a secret; the value is scrubbed like every other. A later call in
+    #892). An identifier is not a secret. A later call in
     the same run replaces an earlier one, so the line names the request that failed. A no-op
     outside a tool run.
     """

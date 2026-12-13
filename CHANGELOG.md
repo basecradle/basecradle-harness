@@ -7,6 +7,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.226.0] - 2026-12-12
+
+### Removed: the harness redacts nothing inside itself (issue #1077)
+
+`@origin`'s law of 2026-12-11: an agent that knows a secret is not a leak, and a secret is stopped at two edges, where logs leave a server and where something is published. The harness blanked what it took for secrets in everything it wrote down, and a wrong guess cost an agent its own memory. All of it is gone.
+
+- **Kept as written now:** an exchange filed into memory (none is skipped for a redaction fault any more), a fact the memory tool stores and its key (no key is refused), a session transcript, the files a stdio MCP call saves, and every log line, traceback and other library's record. Nothing already on disk is rewritten.
+- **Removed:** the `_redaction` module, the public file `basecradle_harness/data/secret-shapes.json`, its page `docs/secret-shapes.md` and its recorder. A reader of that file finds none in this release.
+- **Telemetry contract:** the `secrets redacted` head and the `memory` line's `reason=redaction_failed` no longer exist. A value is flattened, bounded and quoted as before, and a cut still never falls inside a token.
+- **Renamed:** `_observability.ScrubbingFormatter` is `_observability.OneLineFormatter`. It still holds every record to one line that opens with the harness's own words. An application that uses the formatter in its own logging changes the name.
+- **What stays, exactly:** at three places a vendor's own error text leaves the process, and a vendor can echo the key it was sent, so there every credential value the process holds (20 characters or more, by exact match) is replaced with `[redacted]`: an error posted to a timeline, ntfy's refusal of a direct message, and `basecradle-harness-brain-check`'s report. Nothing reads a text's shape, so a key the process does not hold is the vendor's text. `Secret` is unchanged.
+- **The shipped prompt says so:** `initialize.md`'s bullet on secrets now tells the agent that nothing here hides a secret for it.
+
 ## [0.225.0] - 2026-12-04
 
 ### Changed: a credential's value a JSON writer escaped is read whole, as the router reads it (issue #1058, basecradle-router#580)

@@ -1368,7 +1368,7 @@ def test_every_line_is_built_through_kv_unless_the_page_lists_the_head(contract,
     raw = {site.head for site in sites if site.unescaped}
     assert not raw - listed, (
         f"%-formatted structured lines on {sorted(raw - listed)}: build them through kv(), which "
-        "flattens, scrubs, bounds and quotes every value."
+        "flattens, bounds and quotes every value."
     )
 
 

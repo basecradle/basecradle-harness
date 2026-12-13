@@ -6152,11 +6152,14 @@ def test_a_permanent_failure_is_reported_verbatim_and_the_item_is_marked_handled
     assert healthy_provider.prompts == []  # never re-driven — the report was the handling
 
 
-def test_a_reported_failure_never_posts_a_credential_the_vendor_echoed(platform, tmp_path):
+def test_a_reported_failure_never_posts_a_credential_the_vendor_echoed(
+    platform, tmp_path, monkeypatch
+):
     """A vendor or proxy can echo the request's own header into its error body, and the report
-    quotes that body to a timeline peers read: the key is posted as ``[redacted]``, every other
-    word as the vendor wrote it (issue #791)."""
+    quotes that body to a timeline peers read: the key this process holds is posted as
+    ``[redacted]``, every other word as the vendor wrote it (issues #791, #1077)."""
     sentinel = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
+    monkeypatch.setenv("AI_API_KEY", sentinel)
     echoed = ProviderBillingError(
         "billing",
         status_code=402,
@@ -6168,7 +6171,7 @@ def test_a_reported_failure_never_posts_a_credential_the_vendor_echoed(platform,
     assert len(agent.wake()) == 1
     (notice,) = _posts(platform)
     assert sentinel not in notice
-    assert "Insufficient credits for key [redacted]" in notice
+    assert "Insufficient credits for key Bearer [redacted]" in notice
 
 
 def test_an_oversized_asset_is_reported_and_never_re_driven(platform, tmp_path):
@@ -7001,3 +7004,14 @@ def test_a_recovered_turn_counts_as_marked_only_when_it_carried_that_one_item(pl
     assert agent._turn_marked(legacy, item, wake_module._MESSAGES) is False  # its mates unknown
     assert agent._turn_marked(batch, item, wake_module._MESSAGES) is False
     assert agent._marked(no_author, wake_module._MESSAGES) is False
+
+
+def test_a_turn_without_uuids_is_found_by_its_whole_rendering():
+    """A turn written before #297 carries no uuids and is matched by its rendered text: a whole
+    block of lines, never part of one."""
+    from basecradle_harness._wake import _carries
+
+    rendered = "[2026-06-04T00:00:00.000Z] john: first line\nsecond line"
+    assert _carries(f"earlier\n{rendered}\nlater", rendered)
+    assert not _carries(f"earlier\n{rendered} and more", rendered)
+    assert not _carries("earlier\n[2026-06-04T00:00:00.000Z] john: first line", rendered)

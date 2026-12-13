@@ -12,10 +12,10 @@ decisions (2026-07-21) shape every line of it:
 
 - **The vendor error is relayed verbatim, never softened** (decision 3). `verbatim` digs the vendor's
   own words out of the error and the report carries them unchanged, so the human — and any peer AI on
-  the timeline — sees the real cause and can act on it (shrink the file; add funds). The one span it
-  does not carry is a **credential**: a vendor or a proxy can echo a request header into its error
-  body, a timeline is read by peers, and a credential-shaped span is no part of the meaning a human
-  acts on, so it is posted as ``[redacted]`` exactly as a log line would carry it (issue #791).
+  the timeline — sees the real cause and can act on it (shrink the file; add funds). The one thing it
+  does not carry is **a credential this process holds**: a vendor or a proxy can echo a request
+  header into its error body, and the post is the harness handing that text to the timeline's peers,
+  so such a value is posted as ``[redacted]`` (`_secret.without_held_values`, issue #1077).
 
 **This is a sanctioned exception to the Unspoken Channel** (issue #293: "the harness never speaks for
 the agent"). That invariant's own boundary is *the model decides when the agent speaks* — and here
@@ -77,8 +77,8 @@ from basecradle_harness._exceptions import (
     ProviderPayloadTooLargeError,
 )
 from basecradle_harness._media import _detail_from_body
-from basecradle_harness._observability import RED, YELLOW, Rendered, head, kv
-from basecradle_harness._redaction import bounded, scrub
+from basecradle_harness._observability import RED, YELLOW, Rendered, bounded, head, kv
+from basecradle_harness._secret import without_held_values
 
 _log = logging.getLogger("basecradle_harness")
 
@@ -167,20 +167,18 @@ def verbatim(exc: BaseException) -> str:
     exception's own ``str`` already *is* the verbatim ``xAI gRPC error (...): <detail>`` line. Never
     softened, never translated — the human decides what to do from the real message.
 
-    **Every credential shape is scrubbed out of it, here, at the one place it is dug out** (issue
-    #791): a span `_redaction.scrub` matches becomes ``[redacted]``, the value of a
-    credential-named assignment becomes ``'<a redacted value>'`` with its name kept, taken whole as
-    the shell would read it (issue #918), and every other character stays as the vendor wrote it. The text is posted to a timeline peers read (`report_body`, the
-    stall note through `stall_detail`) and persisted as a claim's reason, so scrubbing it at the
-    source means no reader of it can be the one that forgot — and it is scrubbed whole, before
-    anything cuts it, so no rule is ever shown a credential cut short of its own minimum.
+    **A credential this process holds is replaced here, at the one place the text is dug out**
+    (`_secret.without_held_values`): a vendor can echo the key it was sent, and this text is posted to
+    a timeline peers read (`report_body`, `outage_body`, the stall note through `stall_detail`) and
+    persisted as a claim's reason. It is replaced whole, before anything cuts it, and every other
+    character stays as the vendor wrote it.
     """
     body = getattr(exc, "body", "") or ""
     if body:
         detail = _detail_from_body(body)
         if detail:
-            return scrub(detail)
-    return scrub(str(exc))
+            return without_held_values(detail)
+    return without_held_values(str(exc))
 
 
 def provider_label(provider: str | None) -> str:
@@ -222,8 +220,7 @@ def stall_detail(error: BaseException) -> str:
     the text stays in the log where it belongs.
     """
     if isinstance(error, ProviderError):
-        # Scrubbed before it is cut, and before it is kept on the claim as the note's words.
-        detail = bounded(scrub(verbatim(error)).strip(), STALL_DETAIL_CAP) or type(error).__name__
+        detail = bounded(verbatim(error).strip(), STALL_DETAIL_CAP) or type(error).__name__
         return f"last error: {detail}"
     return f"last error: an internal fault ({type(error).__name__}); the details are in its log"
 
@@ -238,11 +235,11 @@ def stall_body(*, item: str, resumes: int, tool_calls: int, detail: str) -> str:
     only the resumes that failed on the turn (`_wake.RESUME_CEILING`), so it says that many failed
     and makes no claim about how many tries there were in all.
 
-    `detail` is scrubbed again here, at the post (issue #791). What `stall_detail` hands over is
-    already clean, but a stall can also be posted from a claim's persisted reason, and a claim
-    written before the scrub reached `verbatim` carries the vendor's text as it was.
+    A credential this process holds is replaced again here, at the post. `verbatim` has done it to
+    what `stall_detail` hands over, but a stall can also be posted from a claim's persisted reason,
+    and a claim written by an earlier release can carry the vendor's text as it was.
     """
-    detail = scrub(detail)
+    detail = without_held_values(detail)
     progress = (
         f" It had made {tool_calls} tool call{'s' if tool_calls != 1 else ''} toward it."
         if tool_calls
@@ -270,7 +267,7 @@ def outage_body(*, provider: str | None, exc: ProviderError) -> str:
     Posted once per outage per timeline, and only by the router's last attempt, so by the time it is
     read every retry the fleet makes has failed. Three things, in the order a reader needs them:
     **that the agent could not finish answering** (it may have posted partway through the turn) and why (the vendor's own words, relayed as every report
-    relays them: `verbatim`, credential-shaped spans redacted, cut at `STALL_DETAIL_CAP` because a
+    relays them: `verbatim`, cut at `STALL_DETAIL_CAP` because a
     vendor that is down answers with an HTML error page as often as with a sentence), **that nothing
     is lost**, and **what starts the next wake**. That last clause is the one that makes the promise
     true: nothing wakes the agent again until something happens on the timeline, the same fact the

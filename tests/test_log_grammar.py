@@ -614,7 +614,7 @@ def test_a_long_journalctl_error_is_cut_between_tokens_never_inside_one(
 ):
     """journalctl's stderr is quoted on the UNPROVABLE line, cut by the one rule every log value
     is cut by: never inside a token (issue #787)."""
-    unknown = "zq_Q7mT2vXk9LpR4sWn8YbC3dFh6JgK1aEe5Uo0"  # a shape no rule knows; its only z leads
+    unknown = "zq_Q7mT2vXk9LpR4sWn8YbC3dFh6JgK1aEe5Uo0"  # fabricated; its only z leads
     monkeypatch.setattr(_log_grammar, "_READBACK_TIMEOUT_S", 0.0)
 
     def run(argv, **kwargs):

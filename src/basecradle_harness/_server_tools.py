@@ -58,7 +58,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from basecradle_harness._messages import Message, ServerToolRecord, ServerToolUse
-from basecradle_harness._redaction import scrub, stable_cut
 
 #: The most uses one turn's record lists by name; any beyond are counted, not listed.
 MAX_LISTED = 4
@@ -201,14 +200,10 @@ def bound(found: ServerToolRecord | None) -> ServerToolRecord | None:
 
 
 def _capped(use: ServerToolUse) -> ServerToolUse:
-    """One use, redacted and then bounded (issue #999). Redacted here, at arrival and before the
-    cut, because this is the one record bounded at arrival and never again: redacted later, a
-    marker longer than the value it replaced would carry the record past its cap. Each cut ends
-    where the next scrub reads the head back as itself (`stable_cut`), so `bound` stays a fixed
-    point."""
+    """One use, bounded: each field on one line and cut to its cap."""
     name = _cut(_one_line(use.name), NAME_CAP) or "server_tool"
-    failed = _cut(scrub(_one_line(use.failed)), FAILURE_CAP)
-    return ServerToolUse(name=name, input=_cut_quoted(scrub(_one_line(use.input))), failed=failed)
+    failed = _cut(_one_line(use.failed), FAILURE_CAP)
+    return ServerToolUse(name=name, input=_cut_quoted(_one_line(use.input)), failed=failed)
 
 
 def _one_line(text: str) -> str:
@@ -226,13 +221,13 @@ def _cut_quoted(text: str) -> str:
     cut = text[: INPUT_CAP - len(_ELLIPSIS)]
     while len(_quoted(cut + _ELLIPSIS)) - 2 > INPUT_CAP:
         cut = cut[:-1]
-    return text[: stable_cut(text, len(cut), len(text))[0]] + _ELLIPSIS
+    return cut + _ELLIPSIS
 
 
 def _cut(text: str, cap: int) -> str:
     if len(text) <= cap:
         return text
-    return text[: stable_cut(text, cap - len(_ELLIPSIS), len(text))[0]] + _ELLIPSIS
+    return text[: cap - len(_ELLIPSIS)] + _ELLIPSIS
 
 
 def mark_failed(message: Message, index: int, reason: str) -> bool:
@@ -247,7 +242,7 @@ def mark_failed(message: Message, index: int, reason: str) -> bool:
     if found is None or not 0 <= index < len(found.uses):
         return False
     use = found.uses[index]
-    failed = _cut(scrub(_one_line(reason)), FAILURE_CAP) or "failed"
+    failed = _cut(_one_line(reason), FAILURE_CAP) or "failed"
     found.uses[index] = ServerToolUse(name=use.name, input=use.input, failed=failed)
     return True
 

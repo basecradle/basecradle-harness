@@ -764,35 +764,36 @@ def test_the_previous_adapter_files_a_cut_off_reply_and_its_resume_as_it_always_
     assert FRAGMENT in texts[0] and REST in texts[1] and FRAGMENT not in texts[1]
 
 
-def test_the_words_before_the_cut_are_put_back_as_the_wake_redacted_them_with_the_rest(
-    provider, fake_mempalace
-):
-    """Issue #1020: the wake redacts across the cut, the adapter never does. The fragment reached
-    the record redacted alone, where no shape knew the opening of the key; the resume arrives with
-    the same words as the one redaction of the whole reply left them, and they go in its place."""
+def test_the_words_before_the_cut_are_the_sessions_when_the_record_agrees(provider, fake_mempalace):
+    """Issue #1020: the resume arrives with the reply so far as the session holds it, and the record
+    takes that when it holds as many pieces. (They are the same words in a wake; they differ here so
+    the test can see which was filed.)"""
     convo_miner, _ = fake_mempalace
-    provider.observe(_cut(assistant="the token is ghp_AbCdEf1234"))
-    assert provider.records.read(TIMELINE, M0).cut_pieces == ["the token is ghp_AbCdEf1234"]
+    provider.observe(_cut(assistant="the plan, as recorded"))
+    assert provider.records.read(TIMELINE, M0).cut_pieces == ["the plan, as recorded"]
 
-    provider.observe(_resume(assistant=" so use it.", continues=("the token is [redacted]",)))
+    provider.observe(
+        _resume(assistant=" so use it.", continues=("the plan, as the session holds it",))
+    )
 
     (drawer,) = convo_miner.filed
-    assert "the token is [redacted]\n so use it." in drawer["text"]
-    assert "AbCdEf" not in provider.records.path(TIMELINE, M0).read_text()
+    assert "the plan, as the session holds it\n so use it." in drawer["text"]
+    assert "as recorded" not in provider.records.path(TIMELINE, M0).read_text()
 
 
 def test_every_piece_is_put_back_when_the_record_holds_each_one(provider, fake_mempalace):
-    """A key opened in the first piece, a resume that wrote nothing, then the rest (review of
-    #1020): the first piece's opening goes too, because every piece is handed back."""
+    """A first piece, a resume that wrote nothing, then the rest (review of #1020): every piece is
+    handed back, the empty one included."""
     convo_miner, _ = fake_mempalace
-    provider.observe(_cut(assistant="The key is ghp_AbCdEf12"))
-    provider.observe(_resume(assistant="", cut_off=True, continues=("The key is [redacted]",)))
-    assert provider.records.read(TIMELINE, M0).cut_pieces == ["The key is [redacted]", ""]
+    provider.observe(_cut(assistant="The plan, as recorded"))
+    provider.observe(_resume(assistant="", cut_off=True, continues=("The plan, whole",)))
+    assert provider.records.read(TIMELINE, M0).cut_pieces == ["The plan, whole", ""]
 
-    provider.observe(_resume(assistant=" and done.", continues=("The key is [redacted]", "")))
+    provider.observe(_resume(assistant=" and done.", continues=("The plan, whole", "")))
 
     (drawer,) = convo_miner.filed
-    assert "The key is [redacted]\n and done." in drawer["text"] and "AbCdEf" not in drawer["text"]
+    assert "The plan, whole\n and done." in drawer["text"]
+    assert "as recorded" not in drawer["text"]
 
 
 def test_a_count_that_differs_keeps_every_word_and_swaps_nothing(provider, fake_mempalace):
@@ -827,12 +828,6 @@ def test_without_the_words_before_the_cut_the_reply_so_far_is_kept_as_it_is(
     first, second = (drawer["text"] for drawer in convo_miner.filed)
     assert f"{FRAGMENT}\n{REST}" in first and f"{FRAGMENT}\n{REST}" in second
     assert "something else" not in second
-
-
-def test_the_adapter_never_redacts():
-    """One owner for the redaction of what memory is handed: the wake (`WakeAgent._observe`)."""
-    source = Path(_mempalace_provider.__file__).read_text()
-    assert "_redaction" not in source and "scrub" not in source
 
 
 def test_a_record_set_aside_by_a_wake_killed_before_its_marker_went_is_never_filed(

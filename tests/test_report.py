@@ -153,12 +153,15 @@ def test_verbatim_of_a_plain_provider_error_is_its_str():
     assert verbatim(ProviderError("plain cause")) == "plain cause"
 
 
-# --- a credential in the vendor's words never reaches the timeline (issue #791) -----------------
+# --- a credential this process holds never reaches the timeline (issues #791, #1077) -------------
 
-#: A fabricated, correctly shaped OpenRouter key — the sentinel no posted body may carry.
+#: A fabricated OpenRouter key, held under ``AI_API_KEY`` — the sentinel no posted body may carry.
 SENTINEL_KEY = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
+#: A made-up credential-shaped line the process does not hold: left as the vendor wrote it.
+MADE_UP_LINE = "EXAMPLE_TOKEN=not-a-real-value-12345"
 #: A vendor (or a proxy in front of one) echoing the request's own header into its error body.
-ECHOED = f"Invalid request: header Authorization: Bearer {SENTINEL_KEY} is not accepted here"
+ECHOED = f"Invalid request: header Authorization: Bearer {SENTINEL_KEY} beside {MADE_UP_LINE}"
+POSTED = f"Invalid request: header Authorization: Bearer [redacted] beside {MADE_UP_LINE}"
 
 
 def _echoing(cls, status):
@@ -169,18 +172,23 @@ def _echoing(cls, status):
     )
 
 
-def test_verbatim_scrubs_a_credential_and_keeps_every_other_word():
-    """Only the span a credential rule matches changes; the vendor's sentence is otherwise intact."""
-    assert verbatim(_echoing(ProviderPayloadTooLargeError, 413)) == (
-        "Invalid request: header Authorization: [redacted] is not accepted here"
-    )
-    # The `str` fallback (the native xAI gRPC path) is scrubbed the same way.
+def test_verbatim_replaces_a_held_credential_and_keeps_every_other_word(monkeypatch):
+    monkeypatch.setenv("AI_API_KEY", SENTINEL_KEY)
+    assert verbatim(_echoing(ProviderPayloadTooLargeError, 413)) == POSTED
+    # The `str` fallback (the native xAI gRPC path) is treated the same way.
     assert verbatim(ProviderError(f"xAI gRPC error (UNAUTHENTICATED): bad key {SENTINEL_KEY}")) == (
         "xAI gRPC error (UNAUTHENTICATED): bad key [redacted]"
     )
 
 
-def test_report_body_never_posts_a_credential_the_vendor_echoed():
+def test_verbatim_guesses_at_nothing_it_does_not_hold(monkeypatch):
+    """No rule reads a text's shape: a key this process does not hold is the vendor's text."""
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    assert verbatim(_echoing(ProviderPayloadTooLargeError, 413)) == ECHOED
+
+
+def test_report_body_never_posts_a_credential_the_vendor_echoed(monkeypatch):
+    monkeypatch.setenv("AI_API_KEY", SENTINEL_KEY)
     for exc, provider in (
         (_echoing(ProviderPayloadTooLargeError, 413), "xai"),
         (_echoing(ProviderContextLengthError, 400), "openai"),
@@ -188,17 +196,4 @@ def test_report_body_never_posts_a_credential_the_vendor_echoed():
     ):
         body = report_body(classify(exc), item="your message", provider=provider, exc=exc)
         assert SENTINEL_KEY not in body
-        assert "header Authorization: [redacted] is not accepted here" in body
-
-
-def test_a_vendor_sentence_with_a_prefix_inside_a_word_is_posted_whole():
-    """Issue #794: the scrub redacts credentials, never words, so a vendor sentence quoting
-    ``task-…``, ``disk-…`` or ``risk-…`` reaches peers with every word it was written with."""
-    sentence = "task-specification rejected: disk-quota-exceeded-for-org (risk-assessment-pending)"
-    exc = ProviderPayloadTooLargeError(
-        "Provider returned HTTP 413",
-        status_code=413,
-        body='{"error": {"message": "' + sentence + '"}}',
-    )
-    assert verbatim(exc) == sentence
-    assert sentence in report_body(classify(exc), item="your message", provider="openai", exc=exc)
+        assert POSTED in body

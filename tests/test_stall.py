@@ -675,7 +675,16 @@ SENTINEL_KEY = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
 #: A timeout whose text names the URL it was calling — a proxy that takes its key in the query.
 ECHOED_TIMEOUT = (
     f"The read operation timed out calling https://proxy.example.com/v1/chat?api_key={SENTINEL_KEY}"
+    " EXAMPLE_TOKEN=not-a-real-value-12345"
 )
+#: What a note says of it: the held key replaced, the made-up line beside it as the vendor wrote it.
+POSTED_TIMEOUT = "v1/chat?api_key=[redacted] EXAMPLE_TOKEN=not-a-real-value-12345"
+
+
+@pytest.fixture
+def _holds_the_key(monkeypatch):
+    """The process holds the key the vendor echoes."""
+    monkeypatch.setenv("PROXY_API_KEY", SENTINEL_KEY)
 
 
 class _StallsEchoingTheKey(_WorksThenStalls):
@@ -686,26 +695,27 @@ class _StallsEchoingTheKey(_WorksThenStalls):
             raise ProviderTimeoutError(ECHOED_TIMEOUT) from None
 
 
-def test_a_stall_detail_scrubs_before_it_cuts():
-    """Scrubbed whole, then cut: a cut first could leave a bearer credential shorter than the rule's
-    eight characters — ``Bearer abc.`` — which no rule would then match."""
-    pad = "x" * (STALL_DETAIL_CAP - len("Bearer abc.") - 1)
-    detail = stall_detail(
-        ProviderServerError(f"{pad} Bearer abc.{SENTINEL_KEY[:20]} rejected", status_code=502)
-    )
-    assert "abc" not in detail
+def test_a_stall_detail_replaces_a_held_key_before_it_cuts(monkeypatch):
+    """Replaced whole, then cut: a cut first could leave part of a key, which is no exact match."""
+    key = "fake.key.with.dots.in.it.0123456789"  # dots are cut points, so a cut could fall inside
+    monkeypatch.setenv("PROXY_API_KEY", key)
+    for offset in range(STALL_DETAIL_CAP - 50, STALL_DETAIL_CAP + 2):
+        detail = stall_detail(ProviderServerError("x " * (offset // 2) + key, status_code=502))
+        assert "fake" not in detail, detail
 
 
-def test_a_note_scrubs_a_detail_it_is_handed_raw():
-    """A claim written before the scrub reached `verbatim` carries the vendor's text as it was."""
+def test_a_note_replaces_a_held_key_in_a_detail_it_is_handed_raw(_holds_the_key):
+    """A claim's reason can hold the vendor's text as it was: replaced again at the post."""
     body = stall_body(
         item="your message", resumes=2, tool_calls=0, detail=f"last error: {ECHOED_TIMEOUT}"
     )
     assert SENTINEL_KEY not in body
-    assert "proxy.example.com/v1/chat[redacted]" in body
+    assert POSTED_TIMEOUT in body
 
 
-def test_a_stall_note_never_posts_a_credential_the_vendor_echoed(platform, tmp_path):
+def test_a_stall_note_never_posts_a_credential_the_vendor_echoed(
+    platform, tmp_path, _holds_the_key
+):
     """End to end: the resumes time out with a text echoing the key, and the posted note — and the
     claim it is persisted on — carry ``[redacted]`` where the key was."""
     _died_mid_tool_chain(platform, tmp_path, M0)
@@ -717,15 +727,17 @@ def test_a_stall_note_never_posts_a_credential_the_vendor_echoed(platform, tmp_p
     (note,) = _stall_posts(platform)
     body = json.loads(note.content)["message"]["body"]
     assert SENTINEL_KEY not in body
-    assert "proxy.example.com/v1/chat[redacted]" in body
+    assert POSTED_TIMEOUT in body
     assert (
         "The read operation timed out calling" in body
     )  # every other word, as the vendor wrote it
 
 
-def test_a_stall_posted_from_a_pre_fix_claim_never_posts_its_credential(platform, tmp_path):
+def test_a_stall_posted_from_a_raw_claim_never_posts_its_credential(
+    platform, tmp_path, _holds_the_key
+):
     """A claim persisted by an older harness holds the vendor's raw words; the note posted from it
-    on the next wake is scrubbed at the post."""
+    on the next wake has the key replaced at the post."""
     _died_mid_tool_chain(platform, tmp_path, M0)
     for _ in range(RESUME_CEILING):
         serve_messages(platform, page(message(uuid=M0, body=BODY)))
@@ -744,7 +756,7 @@ def test_a_stall_posted_from_a_pre_fix_claim_never_posts_its_credential(platform
     (note,) = _stall_posts(platform)
     body = json.loads(note.content)["message"]["body"]
     assert SENTINEL_KEY not in body
-    assert "proxy.example.com/v1/chat[redacted]" in body
+    assert POSTED_TIMEOUT in body
 
 
 # --- a stalled marked wake (issue #950) ---------------------------------------------------------

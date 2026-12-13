@@ -215,18 +215,21 @@ def test_the_notice_is_the_harness_speaking_for_itself_with_the_vendors_words():
     assert "a new message on this timeline starts one" in body  # what makes the promise true
 
 
-def test_the_notice_never_posts_a_credential_the_vendor_echoed():
+def test_the_notice_never_posts_a_credential_the_vendor_echoed(monkeypatch):
     sentinel = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
+    monkeypatch.setenv("AI_API_KEY", sentinel)
     echoed = ProviderServerError(
         "down",
         status_code=502,
-        body='{"error": {"message": "Bad gateway for key Bearer ' + sentinel + '"}}',
+        body='{"error": {"message": "Bad gateway for key Bearer '
+        + sentinel
+        + ', EXAMPLE_TOKEN=not-a-real-value-12345"}}',
     )
 
     body = outage_body(provider="openrouter", exc=echoed)
 
     assert sentinel not in body
-    assert "Bad gateway for key [redacted]" in body
+    assert "Bad gateway for key Bearer [redacted], EXAMPLE_TOKEN=not-a-real-value-12345" in body
 
 
 def test_the_notice_cuts_an_error_page_short():

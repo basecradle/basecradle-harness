@@ -3,7 +3,7 @@
 `basecradle_harness._mempalace_provider.MemPalaceProvider` files every exchange into MemPalace, and
 before it does, it writes the exchange here, **in a format that is ours**: one small JSON file per
 exchange, beside the palace and never inside it, in a directory no MemPalace command reads. The
-record is what the exchange *was* — both halves, redacted, as the wake handed them over — and it
+record is what the exchange *was* — both halves, as the wake handed them over — and it
 says whether it has been filed. Timelines are deleted fast, so the platform cannot be the copy of
 record; MemPalace's drawers cannot be either, because a drawer is the library's and is shaped for
 search. So the record comes first and the drawers are filed from it, and a filing that could not
@@ -29,9 +29,7 @@ with ``cut_off`` set and keeps its marker, so it is unfiled; a resume of the sam
 same record (`continued`) and it is filed once, whole. A record whose resume never came is filed as
 it stands, with the one marker line `CUT_OFF_MARKER` after its words (`exchange_text`), once nothing
 can resume it any more. The record never loses a word: a continuation is added to it, never put in
-place of what is there. The one thing ever put in place of a word is a redaction: the words just
-before a cut, which the wake redacted alone, are taken again as the wake redacted them with their
-continuation (`continued`, issue #1020), so a secret the cut fell inside keeps no part.
+place of what is there.
 
 **One writer per agent, by the fleet's guarantee, not by a lock here.** The router runs one wake at
 a time per agent, which is what the session transcript already relies on (CLAUDE.md, Delivery
@@ -81,7 +79,8 @@ READABLE_FORMATS = frozenset({1, 2})
 #: (issue #1011, the capital's decision of 2026-11-25), after the reply's own words, where recall
 #: shows it. Exactly this text, on its own line, and only on that path: a reply a resume completed
 #: carries none. It is the one line the harness writes into a filed exchange of the agent's, by that
-#: decision, and it is never scrubbed: it says what happened to the reply, and recall needs it.
+#: decision, and the palace scrub never removes it: it says what happened to the reply, and recall
+#: needs it.
 CUT_OFF_MARKER = "Cut off. No resume arrived."
 
 #: The first word of every name the adapter files under: ``basecradle:<timeline>:<id>:<piece>``.
@@ -208,7 +207,7 @@ class Record:
     skipped: str | None = None
     #: While the record is held, the pieces of the cut-off reply its `assistant` ends on, oldest
     #: first, each as an exchange handed it, and the words of `assistant` before them
-    #: (`cut_before`): what a resume's `MemoryExchange.continues` is put in place of (`continued`,
+    #: (`cut_before`): what a resume's `MemoryExchange.continues` is matched against (`continued`,
     #: issue #1020). ``None`` on a record that was never held. Both added within format 2: a reader
     #: that does not know them ignores them, and holds and files the record as before.
     cut_pieces: list[str] | None = None
@@ -293,15 +292,14 @@ def continued(
     word as the model wrote it. A word the cut did split stays in its two halves. An empty side adds
     nothing. The record keeps every word it had.
 
-    **Redacted across the cut by the wake, never here** (issue #1020). Each piece of a cut-off reply
-    reached the record redacted without what came after it (`Record.cut_pieces`), and the
-    continuation arrives redacted with them as one text, so a secret a cut fell inside keeps none of
-    its tail in it. Its opening can still be in an earlier piece, if no shape knew it there;
-    ``continues`` is every earlier piece as that one redaction left it (`MemoryExchange.continues`),
-    and they are put in the pieces' place, **only when the record holds exactly that many**: then
-    every exchange of the reply reached it, in order. A count that differs (an exchange that never
-    arrived, a record held before the pieces were kept) keeps every word it has, and the
-    continuation starts a new run of pieces after them, as one that continues nothing does.
+    **The reply so far is read from the session when the record agrees with it** (issue #1020).
+    ``continues`` is every earlier piece of the reply as the session holds it
+    (`MemoryExchange.continues`), and the record kept the same pieces as each exchange handed them
+    over (`Record.cut_pieces`). They are the same words, so the session's are used **only when the
+    record holds exactly that many**: then every exchange of the reply reached it, in order. A count
+    that differs (an exchange that never arrived, a record held before the pieces were kept) keeps
+    every word the record has, and the continuation starts a new run of pieces after them, as one
+    that continues nothing does.
     """
     pieces = record.cut_pieces
     before = record.cut_before or ""

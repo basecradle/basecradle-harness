@@ -21,7 +21,6 @@ import sys
 import time
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -49,7 +48,6 @@ from basecradle_harness._mempalace_provider import (  # noqa: E402
     render_hits,
 )
 from basecradle_harness._mining import _LEGACY_RECALL_HEADING  # noqa: E402
-from basecradle_harness._wake import WakeAgent  # noqa: E402
 from tests.test_prune import START, hourly  # noqa: E402
 from tests.test_truncation import BODY, _CutOff, _CutOffThenDown, _Finishes  # noqa: E402
 from tests.test_wake import (  # noqa: E402  # noqa: E402
@@ -277,28 +275,6 @@ def test_a_held_lock_is_retried_then_left_unfiled_and_the_next_wake_files_it_onc
 
     assert _names(palace).count(f"basecradle:{TIMELINE}:{ITEMS[1]}:1") == 1
     assert provider.records.read(TIMELINE, ITEMS[1]).filed
-
-
-# --- the redaction ----------------------------------------------------------------------------------
-
-
-def test_a_redaction_failure_writes_nothing(tmp_path, monkeypatch):
-    palace = tmp_path / "palace"
-    provider = _new(palace)
-
-    def broken(text):
-        raise RuntimeError("the redaction failed")
-
-    monkeypatch.setattr("basecradle_harness._wake.scrub_counted", broken)
-    wake = SimpleNamespace(
-        memory_provider=provider, _degraded=False, timeline_uuid=TIMELINE, me_uuid=AGENT
-    )
-
-    WakeAgent._observe(
-        wake, "[2026-11-23T10:00:00Z] john: my key is k-123", "Noted.", item=ITEMS[0]
-    )
-
-    assert not palace.exists() and not records_dir(palace).exists()
 
 
 # --- the rollback ------------------------------------------------------------------------------------

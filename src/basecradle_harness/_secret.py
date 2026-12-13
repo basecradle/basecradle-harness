@@ -24,23 +24,41 @@ What it does not do, stated: a credential a **vendor SDK** keeps on its own clie
 object out of every representation of itself holds it in a `Sealed` — the Google adapter's
 service-account credential and the Anthropic adapter's SDK client do.
 
-**Every credential held here is known by value** (issue #999): a `Secret` built as a credential
-(the default) is listed by `known_secrets` for as long as something holds it, so the one redaction
-every text the harness writes goes through (`_redaction`) blanks its value wherever it appears. The
-list holds the `Secret` objects themselves, weakly, never their values, so it adds no plain copy of
-a credential and keeps none alive. A value wrapped only to keep it out of a representation, not
-because it is a credential (an MCP server's ``env`` entry whose name names none), says so with
-``credential=False`` and is not listed.
+**Every credential held here is known by value**: a `Secret` built as a credential (the default)
+is listed by `known_secrets` for as long as something holds it. The list holds the `Secret` objects
+themselves, weakly, never their values, so it adds no plain copy of a credential and keeps none
+alive. A value wrapped only to keep it out of a representation, not because it is a credential (an
+MCP server's ``env`` entry whose name names none), says so with ``credential=False`` and is not
+listed.
+
+**What reads that list is one exact replacement, at three places and nowhere else**
+(`without_held_values`, issue #1077). The harness redacts nothing inside: what an agent says,
+remembers, stores and logs is written as it is. But it sometimes hands a vendor's error text to
+someone else, and a vendor can echo back the key it was sent, so the values this process itself
+holds are taken out of that text at `_report.verbatim` (the automatic notice posted to a timeline),
+`_direct_message._refusal` (ntfy's refusal) and `_brain_check._text` (the brain check's verdict). It
+knows no key's shape and reads no name in the text: a value the process holds, or nothing.
 """
 
 from __future__ import annotations
 
 import hmac
+import os
+import re
 import threading
 import weakref
 from typing import Any
 
 _REDACTED = "[REDACTED]"
+
+#: The words a credential's name ends in. An environment variable or an MCP server's ``env`` key is
+#: judged by its name alone (`names_a_credential`); no text is ever read for one of these.
+CREDENTIAL_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSPHRASE")
+_CREDENTIAL_NAME = re.compile(f"[A-Z0-9_]*(?:{'|'.join(CREDENTIAL_WORDS)})(?:_BASE)?")
+
+#: The shortest held value `without_held_values` takes out of a text: a shorter one can be an
+#: ordinary word.
+HELD_VALUE_FLOOR = 20
 
 
 class Secret:
@@ -133,16 +151,48 @@ class Sealed:
 _HELD: weakref.WeakValueDictionary[int, Secret] = weakref.WeakValueDictionary()
 
 #: Held while `_HELD` is written or read, so a `Secret` built on one thread never changes the
-#: mapping under a snapshot another thread is taking (a log line, a memory write).
+#: mapping under a snapshot another thread is taking (`known_secrets`).
 _HELD_LOCK = threading.Lock()
 
 
 def known_secrets() -> list[str]:
-    """The value of every credential `Secret` alive in this process (`_redaction.configured_values`
-    reads them, so a credential the harness holds is blanked wherever it would be written)."""
+    """The value of every credential `Secret` alive in this process, for `configured_values`."""
     with _HELD_LOCK:
         held = list(_HELD.values())
     return [secret.reveal() for secret in held]
+
+
+def names_a_credential(name: str) -> bool:
+    """Whether `name` (an environment variable's, an MCP server's ``env`` key or header) names a
+    credential: upper-cased with ``-`` read as ``_``, it is capitals, digits and ``_`` ending in one
+    of `CREDENTIAL_WORDS` and, optionally, ``_BASE`` (``AI_API_KEY``, ``X-API-Key``)."""
+    return _CREDENTIAL_NAME.fullmatch(name.upper().replace("-", "_")) is not None
+
+
+def configured_values() -> list[str]:
+    """The credentials this process holds, by value, longest first: every environment variable whose
+    name names one, and every credential `Secret` alive, each at least `HELD_VALUE_FLOOR` long.
+
+    Read on every call, never cached: the environment can change under a running process, and a
+    cache would be one more place a credential sits in plain text."""
+    candidates = [value for name, value in os.environ.items() if names_a_credential(name)]
+    # Stripped, as a vendor echoes a key: an ``agent.env`` value can carry a trailing newline.
+    values = {value.strip() for value in (*candidates, *known_secrets())}
+    return sorted((v for v in values if len(v) >= HELD_VALUE_FLOOR), key=len, reverse=True)
+
+
+def without_held_values(text: str) -> str:
+    """`text` with every credential this process holds (`configured_values`) as ``[redacted]``.
+
+    For a vendor's error text handed to someone else, at the three places the module docstring
+    names, and always before the text is cut. Each value is found exactly (`str.find`): no pattern
+    is made from one, and nothing else in the text is read or changed."""
+    for value in configured_values():
+        at = text.find(value)
+        while at != -1:
+            text = f"{text[:at]}[redacted]{text[at + len(value) :]}"
+            at = text.find(value, at + len("[redacted]"))
+    return text
 
 
 def secret(value: str | None) -> Secret | None:

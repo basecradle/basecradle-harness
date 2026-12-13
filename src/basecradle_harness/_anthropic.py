@@ -228,6 +228,7 @@ from basecradle_harness._observability import (
     UNPRICED_TIER,
     UNREADABLE,
     ServerToolTally,
+    bounded,
     generation_id,
     log_cost_unpriced,
     log_llm_call,
@@ -238,7 +239,6 @@ from basecradle_harness._observability import (
     usage_reported,
 )
 from basecradle_harness._openai_wire import format_citations
-from basecradle_harness._redaction import bounded, scrub
 from basecradle_harness._secret import Sealed
 from basecradle_harness._server_tools import mark_failed, record, summarize
 
@@ -1245,7 +1245,7 @@ def _image_block(image: ImageContent) -> dict[str, Any]:
         mime = header[len("data:") :].split(";", 1)[0]
         if not mime or ";base64" not in header:
             raise ProviderError(
-                f"Unsupported inline image URL for Anthropic: {bounded(scrub(header), 64)!r}."
+                f"Unsupported inline image URL for Anthropic: {bounded(header, 64)!r}."
             )
         return {"type": "image", "source": {"type": "base64", "media_type": mime, "data": payload}}
     return {"type": "image", "source": {"type": "url", "url": url}}

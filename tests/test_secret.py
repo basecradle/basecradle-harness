@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import gc
+import importlib
+import importlib.resources
 import io
 import json
 import logging
@@ -26,17 +29,32 @@ import httpx
 import pytest
 import respx
 
+from basecradle_harness import _secret
 from basecradle_harness._anthropic import AnthropicProvider
 from basecradle_harness._audio import Transcriber
 from basecradle_harness._direct_message import DirectMessageTool
 from basecradle_harness._grok import GrokGenerateImageTool
 from basecradle_harness._images import GenerateImageTool
-from basecradle_harness._mcp import HttpMcpClient, McpServerConfig, StdioMcpClient, revealed
+from basecradle_harness._mcp import (
+    HttpMcpClient,
+    McpServerConfig,
+    StdioMcpClient,
+    revealed,
+)
 from basecradle_harness._openrouter_account import OpenRouterAccountBalanceTool
 from basecradle_harness._platform import PlatformContext
 from basecradle_harness._refuseless_account import RefuselessAccountBalanceTool
 from basecradle_harness._rerank import MemPalaceReranker
-from basecradle_harness._secret import Secret, reveal, secret
+from basecradle_harness._secret import (
+    HELD_VALUE_FLOOR,
+    Secret,
+    configured_values,
+    known_secrets,
+    names_a_credential,
+    reveal,
+    secret,
+    without_held_values,
+)
 from basecradle_harness._token import SelfHealingBaseCradle
 from basecradle_harness._xai_account import XaiAccountBalanceTool
 from basecradle_harness._xai_sdk import XaiSdkProvider
@@ -290,3 +308,88 @@ def test_a_stdio_mcp_server_is_started_with_the_env_value_itself(monkeypatch):
 def test_a_tool_still_hands_its_explicit_key_on(build, attribute, value):
     found = getattr(build(), attribute)
     assert (found() if callable(found) else found) == value
+
+
+# --- a held value in a vendor's error text (issue #1077) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "names_one"),
+    [
+        ("AI_API_KEY", True),
+        ("BASECRADLE_TOKEN", True),
+        ("BASECRADLE_PASSWORD", True),
+        ("NOC_PROBE_SECRET", True),
+        ("GPG_PASSPHRASE", True),
+        ("SECRET_KEY_BASE", True),
+        ("X-API-Key", True),
+        ("AI_MODEL", False),
+        ("KEYBOARD", False),
+        ("TOKEN_LIMIT", False),
+    ],
+)
+def test_a_name_names_a_credential_by_its_last_word(name, names_one):
+    assert names_a_credential(name) is names_one
+
+
+def test_a_held_value_is_replaced_exactly_and_nothing_else_is_read(monkeypatch):
+    """By value, longest first, stripped, every occurrence; a made-up credential-shaped line the
+    process does not hold is left as written."""
+    long = "Pz4Wq8Lm2Xv7Tn9Rb5Kc3Hd6Jf1Gs0Ya"
+    monkeypatch.setenv("FAL_KEY", f"{long}\n")  # an env file's trailing newline
+    monkeypatch.setenv("OTHER_TOKEN", long[:HELD_VALUE_FLOOR])  # a prefix of the first
+    monkeypatch.setenv("AI_MODEL", "not-a-credential-by-its-name")
+    text = f"{long} {long}. EXAMPLE_TOKEN=not-a-real-value-12345 not-a-credential-by-its-name"
+    assert without_held_values(text) == (
+        "[redacted] [redacted]. EXAMPLE_TOKEN=not-a-real-value-12345 not-a-credential-by-its-name"
+    )
+
+
+def test_a_held_secret_object_is_replaced_whatever_the_environment_holds():
+    held = secret("fabricated-value-only-a-Secret-holds-01")
+    assert without_held_values(f"key {reveal(held)} refused") == "key [redacted] refused"
+
+
+def test_a_value_wrapped_only_for_privacy_is_left():
+    """An MCP server's ``env`` entry whose name names no credential is wrapped to keep it out of a
+    representation, and is not a credential to replace (a browsers path)."""
+    path = "/home/nova/.cache/ms-playwright/chromium"
+    config = McpServerConfig(name="pw", command="npx", env={"BROWSERS_PATH": path})
+    assert revealed(config.env) == {"BROWSERS_PATH": path}
+    assert path not in known_secrets()
+    assert without_held_values(f"launching {path}") == f"launching {path}"
+
+
+def test_a_held_secret_is_known_while_it_lives_and_forgotten_after():
+    value = "fabricated-value-only-a-Secret-holds-02"
+    held = Secret(value)
+    assert value in known_secrets()
+    assert value not in repr(vars(_secret))  # held weakly, as objects: a walk finds no value
+    del held
+    gc.collect()
+    assert value not in known_secrets()
+    assert without_held_values(f"key {value}") == f"key {value}"
+
+
+def test_a_value_under_the_floor_is_left(monkeypatch):
+    """A short value is an ordinary word as often as a credential."""
+    monkeypatch.setenv("DB_PASSWORD", "x" * (HELD_VALUE_FLOOR - 1))
+    assert without_held_values("x" * (HELD_VALUE_FLOOR - 1)) == "x" * (HELD_VALUE_FLOOR - 1)
+
+
+def test_the_held_values_are_read_on_every_call_never_cached(monkeypatch):
+    monkeypatch.setenv("FAL_KEY", "first-fabricated-value-0001")
+    assert "first-fabricated-value-0001" in configured_values()
+    monkeypatch.setenv("FAL_KEY", "second-fabricated-value-0002")
+    assert "second-fabricated-value-0002" in configured_values()
+    assert "first-fabricated-value-0001" not in configured_values()
+
+
+def test_the_interior_redaction_is_gone():
+    """The module cannot be imported and the package carries no file of secret shapes."""
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("basecradle_harness._redaction")
+    package = importlib.resources.files("basecradle_harness")
+    assert {entry.name for entry in (package / "data").iterdir() if entry.is_file()} == {
+        "prices.json"
+    }

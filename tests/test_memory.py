@@ -70,6 +70,18 @@ def test_overwrite_keeps_created_at_and_advances_updated_at(memory):
     assert second_updated >= first_updated  # updated_at moves forward (never back)
 
 
+def test_a_fact_and_its_key_are_stored_as_written(memory, monkeypatch):
+    """Nothing is redacted on the way into a fact, and no key is refused for what it holds (issue
+    #1077): the made-up line, and a value this process holds under a credential's name."""
+    held = "Pz4Wq8Lm2Xv7Tn9Rb5Kc3Hd6Jf1Gs0Ya"  # fabricated
+    monkeypatch.setenv("FAL_KEY", held)
+    line = "EXAMPLE_TOKEN=not-a-real-value-12345"
+    value = f"{line} and {held}"
+
+    assert memory.run(action="write", key=line, value=value) == f"Remembered '{line}'."
+    assert memory.run(action="read", key=line) == value
+
+
 # --- delete ------------------------------------------------------------------
 
 

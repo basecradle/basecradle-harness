@@ -1871,7 +1871,7 @@ def _generic_openai_provider(
     # (``openroutr``) is a well-formed slug and so runs generic; without this line nothing would
     # say the agent lost that vendor's conventions. INFO, not WARNING: for a real generic vendor it
     # is the expected state on every wake, and a warning nobody acts on is one nobody reads.
-    # Built through `kv`, so a host or a slug is scrubbed, bounded and quoted like any value, and the
+    # Built through `kv`, so a host or a slug is bounded and quoted like any value, and the
     # adapter's surface is `sdk_surface=` — `surface=` is a memory recall's (issue #759).
     _log.info(
         "provider %s",
