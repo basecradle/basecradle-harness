@@ -38,7 +38,7 @@ from basecradle_harness import (
     load_mcp_configs,
     load_mcp_tools,
 )
-from basecradle_harness._mcp import McpImageStore
+from basecradle_harness._mcp import McpImageStore, revealed
 from basecradle_harness._secret import (
     HELD_VALUE_FLOOR,
     PUBLISH_VALUE_FLOOR,
@@ -513,10 +513,6 @@ def test_resolved_config_shows_each_servers_list(wake_env, monkeypatch, tmp_path
 #: A name the name rule passes over, as an ``env`` key and as a header.
 LISTED = {"env": "EMAIL_LOGIN", "headers": "Authorization"}
 
-#: What a server that really starts is handed: it is on the list until this process exits, so it is
-#: a value no other test asks about.
-SERVER_VALUE = "srv-FAKEfakeFAKEfake0123456789"
-
 
 @pytest.fixture(params=LISTED)
 def listed(request, monkeypatch, tmp_path):
@@ -525,7 +521,9 @@ def listed(request, monkeypatch, tmp_path):
     where, name = request.param, LISTED[request.param]
     transport = {"command": "x"} if where == "env" else {"url": "https://mcp.test/mcp"}
     _drop_config(tmp_path, "mail", {**transport, where: {name: VALUE}})
-    assert load_mcp_configs(tmp_path) and credential_in(VALUE) is None  # unlisted, it is no secret
+    (unlisted,) = load_mcp_configs(tmp_path)
+    assert credential_in(VALUE) is None  # held, and not yet a credential
+    assert revealed(getattr(unlisted, where)) == {name: VALUE}
     _drop_config(tmp_path, "mail", {**transport, where: {name: VALUE}, "secret_keys": [name]})
     (config,) = load_mcp_configs(tmp_path)
     return config, name
@@ -559,15 +557,15 @@ def test_a_listed_keys_value_is_taken_out_of_a_vendors_error(listed):
 
 def test_a_servers_own_password_is_refused_in_its_own_mail(mail, caplog):
     """The case in hand, end to end: the server runs with the value, and its mail may not carry it."""
-    keys = {"env": {"EMAIL_LOGIN": SERVER_VALUE}, "publish_tools": ["send_email"]}
-    assert (
-        run_through_engine(mail(**keys)["mail__send_email"], body=SERVER_VALUE) == "ran send_email"
-    )
+    # A server that started holds its credentials until this process exits: no other test's value.
+    value = "srv-FAKEfakeFAKEfake-own-password"
+    keys = {"env": {"EMAIL_LOGIN": value}, "publish_tools": ["send_email"]}
+    assert run_through_engine(mail(**keys)["mail__send_email"], body=value) == "ran send_email"
     tools = mail(**keys, secret_keys=["EMAIL_LOGIN"])
-    assert run_through_engine(tools["mail__send_email"], body=SERVER_VALUE) == refusal(
+    assert run_through_engine(tools["mail__send_email"], body=value) == refusal(
         "this `send_email` call", "EMAIL_LOGIN"
     )
-    assert run_through_engine(tools["mail__login"], password=SERVER_VALUE) == "ran login"  # use
+    assert run_through_engine(tools["mail__login"], password=value) == "ran login"  # use
     assert not [r for r in caplog.records if "secret_keys" in r.getMessage()]
 
 
@@ -602,14 +600,15 @@ def test_a_malformed_list_of_secret_keys_rejects_that_one_file_and_says_why(tmp_
 
 
 def test_a_secret_key_in_neither_mapping_is_one_warning_and_the_server_loads(mail, caplog):
+    value = "srv-FAKEfakeFAKEfake-neither-mapping"
     tools = mail(
-        env={"EMAIL_LOGIN": SERVER_VALUE, "EMAIL_HOST": "x"},
+        env={"EMAIL_LOGIN": value, "EMAIL_HOST": "x"},
         secret_keys=["EMAIL_LOGIN", "EMAIL_LOGON"],
     )
     assert sorted(tools) == ["mail__login", "mail__send_email"]
     (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert "'EMAIL_LOGON'" in warning.getMessage() and "'EMAIL_LOGIN'" not in warning.getMessage()
-    assert SERVER_VALUE not in caplog.text
+    assert value not in caplog.text
 
 
 def test_a_misspelled_secret_key_is_said_even_when_the_server_does_not_load(tmp_path, caplog):
@@ -617,6 +616,16 @@ def test_a_misspelled_secret_key_is_said_even_when_the_server_does_not_load(tmp_
     _drop_config(tmp_path, "mail", {"command": missing, "secret_keys": ["EMAIL_LOGON"]})
     load_mcp_tools(tmp_path, timeout=10)
     assert len([r for r in caplog.records if "'EMAIL_LOGON'" in r.getMessage()]) == 1
+
+
+def test_a_listed_header_the_entry_has_is_not_warned_about(tmp_path, caplog):
+    headers = {"Authorization": "Bearer fake-01234"}
+    entry = {"url": "http://127.0.0.1:9/mcp", "headers": headers, "secret_keys": ["Authorization"]}
+    _drop_config(tmp_path, "mail", entry)
+    with respx.mock as mock:
+        mock.route().mock(side_effect=httpx.ConnectError("refused"))
+        assert len(load_mcp_tools(tmp_path, timeout=10).skipped) == 1
+    assert "secret_keys" not in caplog.text
 
 
 def test_secret_keys_beside_the_wrapper_are_refused_rather_than_ignored(tmp_path):
@@ -637,6 +646,12 @@ def test_a_secret_built_as_no_credential_becomes_one_when_its_key_is_listed():
     assert config.env == plain_config.env  # the same value, sent the same way
 
 
+def test_a_secret_handed_in_under_an_unlisted_key_is_kept_as_it_was_built():
+    held = Secret("login-fake-01234", name="ITS_OWN_NAME")
+    config = McpServerConfig(name="mail", command="x", env={"EMAIL_LOGIN": held})
+    assert config.env["EMAIL_LOGIN"] is held
+
+
 def test_resolved_config_shows_each_servers_secret_keys_and_never_a_value(
     wake_env,  # noqa: F811
     monkeypatch,
@@ -647,7 +662,9 @@ def test_resolved_config_shows_each_servers_secret_keys_and_never_a_value(
     cfg.mkdir()
     assert resolved_config()["mcp_secret_keys"] == {}
     missing = str(tmp_path / "no-such-program")
-    entry = {"command": missing, "env": {"EMAIL_LOGIN": VALUE}, "secret_keys": ["EMAIL_LOGIN"]}
+    # A misspelled name protects nothing, so it is not shown; nor is a value listed for its name.
+    listed = ["EMAIL_LOGIN", "EMAIL_LOGON", VALUE]
+    entry = {"command": missing, "env": {"EMAIL_LOGIN": VALUE}, "secret_keys": listed}
     _drop_config(cfg, "mail", entry)
     _drop_config(cfg, "browser", {"command": missing})
     report = resolved_config()

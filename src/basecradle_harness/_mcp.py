@@ -367,6 +367,11 @@ class McpServerConfig:
         return Secret(value, credential=listed or names_a_credential(key), name=key)
 
     @property
+    def protected_keys(self) -> tuple[str, ...]:
+        """The ``secret_keys`` this entry really has, so the ones that protect something."""
+        return tuple(key for key in self.secret_keys if key in self.env or key in self.headers)
+
+    @property
     def transport(self) -> str:
         """``"stdio"`` when a command is set, else ``"http"`` (a url)."""
         return "stdio" if self.command else "http"
@@ -1437,7 +1442,7 @@ def load_mcp_tools(
     configs, rejected = load_mcp_configs_report(home)
     resolution.skipped.extend(rejected)
     for config in configs:
-        absent = [key for key in config.secret_keys if key not in {*config.env, *config.headers}]
+        absent = [key for key in config.secret_keys if key not in config.protected_keys]
         if absent:
             # Said before the server is reached, and on every wake: a misspelled name leaves a
             # credential unprotected (issue #1087), whether or not the server loads this time.

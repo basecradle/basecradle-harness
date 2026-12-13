@@ -6502,8 +6502,9 @@ def resolved_config() -> dict[str, object]:
       absent; ``{}`` when none does.
     - ``mcp_secret_keys`` — ``server name → the names its file lists under ``secret_keys````
       (issue #1087): the ``env`` and ``headers`` entries whose values are credentials whatever they
-      are called. Names only, never a value, and read from disk exactly as ``mcp_publish_tools`` is,
-      so a misspelled name shows here and is a WARNING in the log.
+      are called. Read from disk as ``mcp_publish_tools`` is, but only the listed names the entry
+      has (`McpServerConfig.protected_keys`): a misspelled one protects nothing, so it is missing
+      here and a WARNING in the log, and a value listed by mistake for its name is never printed.
     - ``mcp_request_timeout`` — the **resolved** per-request MCP timeout in seconds
       (`_timeout_from_env`: ``HARNESS_MCP_TIMEOUT`` if set to a positive number, else the ``20.0``
       default), the ceiling a wake gives any single MCP request — the handshake, ``tools/list``, or
@@ -6712,7 +6713,7 @@ def resolved_config() -> dict[str, object]:
         ),
         "mcp_withheld_tools": sorted(resolved.withheld),
         "mcp_publish_tools": _listed_per_server(mcp_configs, "publish_tools"),
-        "mcp_secret_keys": _listed_per_server(mcp_configs, "secret_keys"),
+        "mcp_secret_keys": _listed_per_server(mcp_configs, "protected_keys"),
         "mcp_request_timeout": _timeout_from_env(),
         "model_params": model_params,
         "model_params_stripped": stripped,
@@ -6720,7 +6721,7 @@ def resolved_config() -> dict[str, object]:
 
 
 def _listed_per_server(configs: list[McpServerConfig], key: str) -> dict[str, list[str]]:
-    """`resolved_config`'s view of one list in the MCP server files: ``server name → its names``.
+    """`resolved_config`'s view of one `McpServerConfig` list, `key`: ``server name → its names``.
 
     Two files naming one server: the first one's list shows, since its tools win a shared name. It
     is what each file says, never what loaded: the second one's other tools load with its own list.
