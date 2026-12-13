@@ -97,7 +97,7 @@ def _drawers(home, *, registered_here=0, unhashed=0):
 
 
 @pytest.fixture
-def fake(monkeypatch, mempalace_not_installed):
+def fake(monkeypatch, mempalace_not_installed, fake_chromadb):
     """Install fake ``mempalace.palace`` / ``.searcher`` / ``.convo_miner``; return their records."""
     state = types.SimpleNamespace(
         collection=None,

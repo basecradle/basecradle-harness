@@ -131,6 +131,7 @@ from basecradle_harness._mempalace import (
     _CONVERSATIONS_WING,
     _REGISTRY_ROOM,
     MemPalaceMemoryProvider,
+    PalaceRefused,
     _import,
     candidate_pool,
     chunker_version,
@@ -1643,7 +1644,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         try:
             collection = _import("palace").get_collection(str(palace), create=False, read_only=True)
-        except ImportError:
+        except (ImportError, PalaceRefused):
             raise
         except Exception as error:  # noqa: BLE001 - a vendor refusal of any class, relayed in one line
             detail = f": {error}" if paths else ""
@@ -1795,7 +1796,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"sample summary: probes {len(rows)}, passed {len(rows) - len(failing)}, "
                     f"failed {len(failing)}, failing digest {digest(failing)}"
                 )
-    except ImportError as error:
+    except (ImportError, PalaceRefused) as error:
         print(f"{PROG}: {last_word(error)}", file=sys.stderr)
         return 1
     return 1 if failing else 0

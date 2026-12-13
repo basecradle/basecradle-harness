@@ -288,6 +288,25 @@ _MISSING = (
     "provider:  pip install basecradle-harness[mempalace]"
 )
 
+# The ChromaDB implementation a palace is opened with, and the only one the harness opens one with
+# (issue #1068). ChromaDB reads ``chroma_api_impl`` from ``CHROMA_API_IMPL`` or from a ``.env`` in the
+# working directory, and MemPalace leaves it unset, so either can turn the "embedded"
+# ``PersistentClient`` MemPalace opens into ChromaDB's HTTP client: every exchange filed goes to a
+# server, and the server's answers are parsed by ``orjson``, whose open advisories `osv-scanner.toml`
+# dismisses on the strength of this refusal.
+_EMBEDDED_CHROMA = "chromadb.api.rust.RustBindingsAPI"
+
+# The MemPalace submodules `_import` hands out without asking: neither opens a palace nor imports
+# ChromaDB. ``config`` says where MemPalace keeps its config (`cli_config_dir`), which the orphan
+# sweep and the CLI binding read; ``ids`` is a hash, asked once per drawer (`filed_by_observe`).
+# Everything else is gated, so a submodule added later is gated by default.
+_OPENS_NO_PALACE = frozenset({"config", "ids"})
+
+# Whether the refusal standing now has been logged at ERROR. A wake is one process and asks at every
+# recall and every filing, so the ERROR is written once; the wake's own WARNING follows each one. A
+# palace that may be opened again clears it.
+_refusal_logged = False
+
 # The file the `mempalace` CLI keeps its config in, inside the directory upstream reads it from
 # (`cli_config_dir`), and the key it reads the default palace from
 # (`mempalace.config.MempalaceConfig`). Upstream's own names — the harness publishes into the
@@ -1133,14 +1152,99 @@ def _bounded(n_results: int | None, default: int) -> int:
     return max(1, min(n_results, MAX_N_RESULTS))
 
 
+class PalaceRefused(ValueError):
+    """The harness will not open a palace: ChromaDB is not set to its embedded implementation.
+
+    Not an `ImportError`: that is "the extra is not installed", which `MemPalaceProvider.observe`
+    reads as nothing to record for. This one a person can undo, so the exchange is still recorded
+    and the next wake after the setting is fixed files it.
+    """
+
+
+def _refusal(why: str, remedy: str) -> str:
+    """What a refused palace is told as: the log's ERROR, a command's last word, a tool's result."""
+    return (
+        f"MemPalace memory is refused: {why}, so a palace might be opened over HTTP instead of "
+        "from disk. ChromaDB reads its settings from the environment and from a .env file in the "
+        f"working directory; {remedy} there."
+    )
+
+
+def _settings_at_fault(error: Exception) -> str:
+    """The names of the ChromaDB settings a pydantic refusal is about, never their values.
+
+    ``ValidationError`` lists them; ``SettingsError``, raised for a list or a mapping that is not
+    JSON, says one in its text. Anything else has no name to give, and answers the empty string.
+    """
+    try:
+        return ", ".join(sorted({str(each["loc"][0]) for each in error.errors()}))
+    except Exception:  # noqa: BLE001 - not a ValidationError, or not its shape
+        named = re.match(r'error parsing value for field "(\w+)" from source', str(error))
+        return named.group(1) if named else ""
+
+
+def _require_embedded_chroma() -> None:
+    """Raise `PalaceRefused` unless ChromaDB would open a palace embedded (issue #1068).
+
+    Reads ChromaDB's own public setting the way ChromaDB resolves it, and changes nothing. Asked
+    before MemPalace's palace modules are imported, because MemPalace builds the settings it opens
+    every palace with as it is imported. Settings that cannot be read are refused too: the
+    harness cannot say what they would open. That refusal names the settings and is raised with no
+    cause, because pydantic's own text quotes the value, and a wake logs the whole chain.
+    """
+    global _refusal_logged
+    try:
+        from chromadb.config import Settings
+
+        found = Settings().chroma_api_impl
+    except ImportError:
+        raise  # MemPalace requires ChromaDB, so the extra is missing or broken: `_import` says so
+    except Exception as error:  # noqa: BLE001 - pydantic's refusal of any bad ChromaDB setting
+        names = _settings_at_fault(error)
+        if type(error) is RuntimeError:
+            # ChromaDB's own word that it cannot run here (a SQLite too old): nothing in a setting.
+            said = " ".join(str(error).split())
+            refusal = (
+                f"MemPalace memory is refused: ChromaDB cannot be loaded ({said}), so the harness "
+                "cannot tell how it would open a palace."
+            )
+        else:
+            refusal = _refusal(
+                f"ChromaDB's settings could not be read ({type(error).__name__}"
+                f"{f': {names}' if names else ''})",
+                f"correct {names or 'what it cannot read'}",
+            )
+    else:
+        if found == _EMBEDDED_CHROMA:
+            _refusal_logged = False
+            return
+        refusal = _refusal(
+            f"ChromaDB's chroma_api_impl setting is {found!r}, not {_EMBEDDED_CHROMA!r}",
+            "remove CHROMA_API_IMPL",
+        )
+    if not _refusal_logged:
+        _refusal_logged = True
+        _log.error("Memory is off: %s", refusal)
+    raise PalaceRefused(refusal)
+
+
 def _import(submodule: str):
     """Import a MemPalace submodule lazily, with a clear "install the extra" error.
 
     Lazy so the base package never imports MemPalace (or its heavy ChromaDB dependency)
     unless the operator actually selected this provider. A missing package is turned into
     an actionable `ImportError` naming the extra, not a raw "No module named" trace.
+
+    **The one door to a palace** (issue #1068): both adapters, the scrub, the prune and the palace
+    check reach MemPalace only through here, so here is where ChromaDB must be embedded
+    (`_require_embedded_chroma`). Open a palace any other way and nothing checks it.
     """
     try:
+        # The package first: its ``__init__`` cleans ``sys.path`` before ChromaDB's compiled half
+        # is imported, and imports no ChromaDB itself.
+        __import__("mempalace")
+        if submodule not in _OPENS_NO_PALACE:
+            _require_embedded_chroma()
         return __import__(f"mempalace.{submodule}", fromlist=[submodule])
     except ImportError as error:
         # A long message on the raise, deliberately: the message is the actionable bit.

@@ -240,7 +240,9 @@ def test_pool_diagnosis_needs_a_sample_and_runs_alone(home, capsys):
     assert "--token-ceiling applies to --end-to-end" in capsys.readouterr().err
 
 
-def test_pool_diagnosis_runs_with_the_sample_flags_and_no_reranker(home, monkeypatch):
+def test_pool_diagnosis_runs_with_the_sample_flags_and_no_reranker(
+    home, monkeypatch, fake_chromadb
+):
     """The same probe flags as ``--end-to-end``, the reranker switched off, the palace read-only."""
     monkeypatch.setenv("HARNESS_MEMPALACE_RERANK_MODEL", "z-ai/glm-5.3-flash")
     opened = []

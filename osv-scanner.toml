@@ -50,3 +50,41 @@ reason = "High; ChromaDB HTTP server only (SimpleRBACAuthorizationProvider ignor
 id = "PYSEC-2026-3815"
 ignoreUntil = 2027-02-05
 reason = "PYSEC twin of GHSA-xph7-9rjv-w5fr; same reach. Capital, 2026-11-07, issue #816."
+
+# orjson (the mempalace extra, by way of chromadb 1.5.9), three advisories with no fixed release.
+# ChromaDB calls orjson only in its HTTP client and its HTTP server. MemPalace opens an embedded
+# client unless ChromaDB's chroma_api_impl setting says otherwise, and the harness refuses memory
+# when it does (_mempalace._require_embedded_chroma), so the harness itself opens neither.
+# tests/test_mempalace_embedded.py holds that check on every door, and
+# tests/test_mempalace_embedded_real.py holds both halves on the real libraries. Decided by
+# @origin, 2026-12-12, issue #1068. Each PYSEC record is listed with its GHSA twin.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+ignoreUntil = 2027-01-11
+reason = "Treated as Critical; hash collisions in orjson.loads() can swap one object key for another; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+
+[[IgnoredVulns]]
+id = "GHSA-8w9h-qcf8-jg86"
+ignoreUntil = 2027-01-11
+reason = "GHSA twin of PYSEC-2026-4403; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+ignoreUntil = 2027-01-11
+reason = "Treated as Critical; use-after-free in orjson.loads() on a released memoryview; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+
+[[IgnoredVulns]]
+id = "GHSA-xx49-6mph-j9xm"
+ignoreUntil = 2027-01-11
+reason = "GHSA twin of PYSEC-2026-4405; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+ignoreUntil = 2027-01-11
+reason = "Treated as Critical; heap buffer overflow in orjson.dumps() on nested arrays; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+
+[[IgnoredVulns]]
+id = "GHSA-x24x-6cph-g679"
+ignoreUntil = 2027-01-11
+reason = "GHSA twin of PYSEC-2026-4406; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"

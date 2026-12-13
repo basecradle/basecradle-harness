@@ -133,7 +133,7 @@ class FakeCollection:
 
 
 @pytest.fixture
-def palace(tmp_path, monkeypatch):
+def palace(tmp_path, monkeypatch, fake_chromadb):
     """A HARNESS_HOME whose faked MemPalace serves the classes above; returns its record."""
     home = tmp_path / "harness"
     (home / "mempalace").mkdir(parents=True)
