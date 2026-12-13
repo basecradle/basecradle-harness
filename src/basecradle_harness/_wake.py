@@ -6702,7 +6702,8 @@ def resolved_config() -> dict[str, object]:
             {config.name for config in mcp_configs} | {stem for stem, _reason in mcp_rejected}
         ),
         "mcp_withheld_tools": sorted(resolved.withheld),
-        # Two files naming one server: the first one's tools load, so the first one's list shows.
+        # Two files naming one server: the first one's list shows, since its tools win a shared name.
+        # What each file says, never what loaded: the second one's other tools load with its own list.
         "mcp_publish_tools": {
             name: names
             for name, names in {

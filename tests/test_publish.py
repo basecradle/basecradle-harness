@@ -366,7 +366,7 @@ def test_a_generated_file_is_compared_again_as_a_finished_file(context):
 # --- a call the recovery makes again, whose first outcome nobody knows ---------------------------
 
 
-def test_a_reissued_call_is_never_told_nothing_was_sent(context):
+def test_a_reissued_call_is_never_told_nothing_was_sent(context, caplog):
     """The wake that first made it may have sent it, before the credential was provisioned."""
     registry = ToolRegistry()
     registry.register(_bound(MessagesTool(), context))
@@ -382,6 +382,7 @@ def test_a_reissued_call_is_never_told_nothing_was_sent(context):
         "recorded, so whether it reached anyone is unknown: check for yourself before sending "
         "anything. Using the key is allowed; publishing it is not."
     )
+    assert text in tool_lines(caplog)[1] and "Nothing was sent" not in caplog.text
 
 
 # --- an MCP tool its server file lists as one that publishes ------------------------------------

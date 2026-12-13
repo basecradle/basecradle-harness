@@ -1225,13 +1225,14 @@ class Engine:
             except PublishRefused as exc:
                 # The refusal is the whole result, in its own words (issue #1087): nothing broke, and
                 # the agent's next move is in the sentence. It names the credential, never the value.
-                return exc.reissued() if reissue else str(exc), self._log_tool(
+                told = exc.reissued() if reissue else str(exc)
+                return told, self._log_tool(
                     name,
                     started,
                     executor=executor,
                     meter=meter,
                     reason="publish_refused",
-                    error=str(exc),
+                    error=told,
                 )
             except Exception as exc:  # noqa: BLE001 - any tool failure becomes model-readable
                 return f"Error running {name!r}: {exc}", self._log_tool(
