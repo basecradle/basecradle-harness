@@ -382,7 +382,9 @@ def test_a_reissued_call_is_never_told_nothing_was_sent(context, caplog):
         "recorded, so whether it reached anyone is unknown: check for yourself before sending "
         "anything. Using the key is allowed; publishing it is not."
     )
-    assert text in tool_lines(caplog)[1] and "Nothing was sent" not in caplog.text
+    # The line says what the agent was told, cut at the length every `error=` is.
+    assert "It was not sent again." in tool_lines(caplog)[1]
+    assert "Nothing was sent" not in caplog.text
 
 
 # --- an MCP tool its server file lists as one that publishes ------------------------------------
