@@ -206,7 +206,12 @@ from basecradle_harness._install import (
 )
 from basecradle_harness._journal import owned_streams, route_crashes
 from basecradle_harness._key_spend import log_key_spend
-from basecradle_harness._mcp import McpImageStore, _timeout_from_env, load_mcp_configs_report
+from basecradle_harness._mcp import (
+    McpImageStore,
+    McpServerConfig,
+    _timeout_from_env,
+    load_mcp_configs_report,
+)
 from basecradle_harness._memory_provider import (
     MemoryExchange,
     MemoryProvider,
@@ -6495,6 +6500,11 @@ def resolved_config() -> dict[str, object]:
       refused when their arguments carry a credential's value. Read from disk, like ``mcp_servers``,
       so a server that did not load this run still shows its list. A server that lists none is
       absent; ``{}`` when none does.
+    - ``mcp_secret_keys`` — ``server name → the names its file lists under ``secret_keys````
+      (issue #1087): the ``env`` and ``headers`` entries whose values are credentials whatever they
+      are called. Read from disk as ``mcp_publish_tools`` is, but only the listed names the entry
+      has (`McpServerConfig.protected_keys`): a misspelled one protects nothing, so it is missing
+      here and a WARNING in the log, and a value listed by mistake for its name is never printed.
     - ``mcp_request_timeout`` — the **resolved** per-request MCP timeout in seconds
       (`_timeout_from_env`: ``HARNESS_MCP_TIMEOUT`` if set to a positive number, else the ``20.0``
       default), the ceiling a wake gives any single MCP request — the handshake, ``tools/list``, or
@@ -6702,19 +6712,22 @@ def resolved_config() -> dict[str, object]:
             {config.name for config in mcp_configs} | {stem for stem, _reason in mcp_rejected}
         ),
         "mcp_withheld_tools": sorted(resolved.withheld),
-        # Two files naming one server: the first one's list shows, since its tools win a shared name.
-        # What each file says, never what loaded: the second one's other tools load with its own list.
-        "mcp_publish_tools": {
-            name: names
-            for name, names in {
-                c.name: list(c.publish_tools) for c in reversed(mcp_configs)
-            }.items()
-            if names
-        },
+        "mcp_publish_tools": _listed_per_server(mcp_configs, "publish_tools"),
+        "mcp_secret_keys": _listed_per_server(mcp_configs, "protected_keys"),
         "mcp_request_timeout": _timeout_from_env(),
         "model_params": model_params,
         "model_params_stripped": stripped,
     }
+
+
+def _listed_per_server(configs: list[McpServerConfig], key: str) -> dict[str, list[str]]:
+    """`resolved_config`'s view of one `McpServerConfig` list, `key`: ``server name → its names``.
+
+    Two files naming one server: the first one's list shows, since its tools win a shared name. It
+    is what each file says, never what loaded: the second one's other tools load with its own list.
+    """
+    listed = {c.name: list(getattr(c, key)) for c in reversed(configs)}
+    return {name: names for name, names in listed.items() if names}
 
 
 def _reported_output_cap(model_params: dict[str, object]) -> int | None:

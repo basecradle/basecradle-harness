@@ -581,7 +581,11 @@ The floor, and it is not negotiable: **no capability may be claimed without some
   (every file, generated media and the code-execution harvest included), the direct message, the
   `tasks` tool, and an MCP tool its server file lists under `publish_tools`. The comparison is with
   the exact values of the one closed list (`_secret.credential_in`, from 8 characters), and decodes,
-  unpacks and joins nothing. **Using a secret is not publishing it**: the shell, code execution, a
+  unpacks and joins nothing. **What puts a value on that list is its name or its listing, never its
+  shape** (@origin, 2026-12-13): a name ending in one of `_secret.CREDENTIAL_WORDS`, or an `env` or
+  `headers` entry its MCP server file lists under `secret_keys`, the list the NOC writes; a listed
+  name the entry does not have is one WARNING per wake, because it protects nothing.
+  **Using a secret is not publishing it**: the shell, code execution, a
   fetch, a model call and an unlisted MCP tool are never compared, nor are a webhook endpoint's
   description and a timeline's name, by the same ruling. The refusal and its `publish refused` line
   name the credential, never its value, and no edited copy is ever sent. A tool that makes a file
