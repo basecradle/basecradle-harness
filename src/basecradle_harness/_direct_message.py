@@ -42,8 +42,8 @@ precisely because it is a *wire* limit — unlike a context cap, which is measur
 the model reads (see CLAUDE.md → Context Discipline).
 
 **The credential goes to ntfy and nowhere else.** `NTFY_DM_TOKEN` is read at call time, sent in
-one `Authorization` header, and written by the harness into no line of its own. ntfy's refusal is
-handed back as ntfy wrote it (issue #1092): it goes to the agent whose token it is and to the
+one `Authorization` header, and added by the harness to no message of its own. A refusal or a
+transport error is handed back as it was written (issue #1092): it goes to the agent whose token it is and to the
 log, both inside, so nothing in it is compared or replaced. What is compared is the *message*,
 before it is sent (`_publish.refuse_secrets`).
 """

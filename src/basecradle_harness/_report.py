@@ -241,6 +241,8 @@ STALL_NOTHING_WRITTEN = "each ran out of its output budget before writing anythi
 STALL_PAST_BUDGET = "each was cut off at its output budget before the answer was complete"
 
 #: The details that are the harness's own words, with no vendor's text in them to compare or cut.
+#: `stall_detail`'s internal-fault sentence is not one: it is compared like a vendor's text, which can
+#: only withhold it.
 _HARNESS_DETAILS = frozenset({STALL_UNREPORTED, STALL_NOTHING_WRITTEN, STALL_PAST_BUDGET})
 
 
