@@ -14,8 +14,8 @@ Three properties carry the tool, and each has an "obviously fine" broken form pi
 - **The arithmetic shown is the arithmetic done.** Both terms are quantized to cents at the parse
   boundary, so the context line's subtraction lands exactly on the headline — a model that
   re-does it does not find a discrepancy.
-- **Nothing but computed figures leaves the tool.** Not the key, not a response body: OpenRouter's
-  error envelope carries `error.message` and `user_id`.
+- **The tool answers with computed figures only**, never a response body: OpenRouter's error
+  envelope carries a `user_id` that is account detail.
 """
 
 from __future__ import annotations
@@ -211,7 +211,7 @@ def test_the_headline_shape_is_uniform_across_signs(tool, used):
     )
 
 
-# --- the key: carried, never leaked ------------------------------------------
+# --- the key: carried in the header, and no part of the answer ----------------
 
 
 def test_it_reads_exactly_one_documented_endpoint(tool):
@@ -915,7 +915,7 @@ def test_no_object_holds_the_inference_key_in_plain_view(monkeypatch):
         assert INFERENCE not in repr(vars(tool))
 
 
-# --- review findings on #853: the transport never quotes the key; slugs follow the table ------
+# --- review findings on #853: an unsendable key is a config fault; slugs follow the table -----
 
 
 #: Every control character an environment variable can hold (NUL it cannot), each both ways.
@@ -927,10 +927,8 @@ _CONTROL_KEYS = [
 
 @pytest.mark.parametrize(("via", "char"), _CONTROL_KEYS)
 def test_a_key_with_a_control_character_is_refused_before_any_request(monkeypatch, via, char):
-    """h11 rejects such a header with an error quoting the whole header, key included.
-
-    Left to the transport, that error's text was the tool's answer: the key in the transcript the
-    brain's vendor is sent, and in the WARNING the `tool` line writes.
+    """A key that cannot be sent as a header is the configuration fault it is, named by where the
+    key came from. Left to the transport, h11 rejects the header and the read is a network failure.
     """
     key = f"sk-or-v1-SECRET{char}INNER"
     if via == "env":
@@ -953,7 +951,7 @@ def test_a_key_with_a_control_character_is_refused_before_any_request(monkeypatc
 
 
 def test_a_transport_error_is_named_by_its_type_never_its_text(monkeypatch):
-    """Whatever a transport error's message carries, only its type reaches the answer."""
+    """The type is the whole reason the tool gives, whatever the error's message says."""
     _brain_on_openrouter(monkeypatch)
     leaky = httpx.LocalProtocolError(f"Illegal header value b'Bearer {INFERENCE}'")
     with respx.mock(assert_all_called=True) as mock:

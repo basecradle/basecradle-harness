@@ -5233,7 +5233,8 @@ class WakeAgent:
 
         The model is the thing that just failed, so the harness posts the notice itself, mechanically,
         through the SDK under the agent's identity (`_post`, which costs no vendor credit). The
-        vendor error rides inside **verbatim** (decision 3). This is the sanctioned
+        vendor error rides inside **verbatim** (decision 3), unless it carries a credential held
+        (`_report._postable`). This is the sanctioned
         Unspoken-Channel exception: the model cannot be reached to speak, which is the one case that
         invariant could not cover (see `_report`).
 

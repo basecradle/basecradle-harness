@@ -80,10 +80,9 @@ or render a four-tenths-of-a-cent overrun as an alarming ``-$0.00`` overdraft.)
 
 Everything fails **soft**: no key, a rejected key, an unusable host, an unreachable endpoint, or an
 unexpected response all return a clear ``"unavailable — <reason>"`` string rather than raising,
-so a billing check never derails a wake. And it is careful with what it exposes: it never logs or
-returns the key, and it never surfaces a response *body* — OpenRouter's 4xx envelope carries an
-``error.message`` (which can echo what it was handed) and a ``user_id`` that is account detail,
-so only computed figures leave here.
+so a billing check never derails a wake. It answers with computed figures and never with a response
+*body*: OpenRouter's 4xx envelope carries a ``user_id`` that is account detail. A transport error is
+named by its type, and a key that cannot be sent as a header is refused before any request.
 """
 
 from __future__ import annotations
@@ -137,8 +136,8 @@ class _BalanceUnavailable(Exception):
     """An internal signal carrying a model-readable reason a figure couldn't be read.
 
     Raised by the request/parse helpers and turned into the tool's ``"unavailable — <reason>"``
-    return string by `run`. Its message is always safe to show the model — it names *what* went
-    wrong (a status code, a shape problem), never the key or the raw payload.
+    return string by `run`. Its message names *what* went wrong (a status code, a shape
+    problem) and never quotes the raw payload.
     """
 
     def __init__(self, message: str, *, slug: str = "provider_error") -> None:
@@ -217,7 +216,7 @@ class OpenRouterAccountBalanceTool(Tool):
 
     It degrades to a clear ``"OpenRouter account balance unavailable — <reason>"`` string in every
     failure mode (no key, a rejected key, an unusable host, endpoint unreachable, unexpected
-    response) rather than raising. It never logs or returns the key or a response body.
+    response) rather than raising. It never returns a response body.
 
     Args:
         api_key: An OpenRouter API key to read with, whose own usage and limit are reported.
@@ -287,8 +286,8 @@ class OpenRouterAccountBalanceTool(Tool):
             return cached
         if any(ord(char) < 32 or ord(char) == 127 for char in key):
             # Refused before any client exists, never left to the transport: h11 rejects such a
-            # header with an error whose text quotes the whole header, key included, so the
-            # failure itself would carry the key into the tool's answer and the log.
+            # header, and the read would report it as a network failure retrying can fix rather
+            # than the configuration fault it is.
             return tool_failed(
                 f"OpenRouter account balance unavailable — {credential.source} contains a control "
                 "character (a line break or a tab, picked up when it was pasted), so it cannot be "
@@ -406,9 +405,8 @@ class OpenRouterAccountBalanceTool(Tool):
 def _get(client: httpx.Client, credential: _Credential, path: str, action: str) -> dict[str, Any]:
     """GET an API path and decode it, mapping every failure to a soft reason.
 
-    Never surfaces the response *body*: OpenRouter's error envelope carries an
-    ``error.message`` that can echo what it was handed and a ``user_id``, and the contract is
-    that only computed figures ever leave this tool.
+    Never surfaces the response *body*: OpenRouter's error envelope carries a ``user_id`` that is
+    account detail, and the contract is that this tool answers with computed figures only.
     """
     try:
         response = client.get(f"{credential.root}{path}")
@@ -417,9 +415,7 @@ def _get(client: httpx.Client, credential: _Credential, path: str, action: str) 
             f"the OpenRouter API did not answer in time trying to {action}.", slug="timeout"
         ) from None
     except httpx.RequestError as exc:
-        # The error's *type*, never its text: a transport error can quote the request it
-        # failed on, headers included (h11's illegal-header error carries the whole
-        # `Authorization` value), and the contract is that the key never leaves this tool.
+        # The error's *type*, not its text: the type is the whole reason this tool gives.
         raise _BalanceUnavailable(
             f"couldn't reach the OpenRouter API ({type(exc).__name__}).", slug="transport"
         ) from None
@@ -462,7 +458,7 @@ def read_key_usage(
     decided `key` is an OpenRouter key and `root` is where it goes; this sends it nowhere else.
     """
     if any(ord(char) < 32 or ord(char) == 127 for char in key):
-        # Refused before any client exists, as the tool refuses it: h11's error quotes the header.
+        # Refused before any client exists, as the tool refuses it: it cannot be sent as a header.
         raise _BalanceUnavailable("AI_API_KEY contains a control character.", slug="config:auth")
     credential = _Credential(
         secret(key), "AI_API_KEY", None, root.rstrip("/"), "AI_BASE_URL", False

@@ -31,18 +31,18 @@ alive. A value wrapped only to keep it out of a representation, not because it i
 MCP server's ``env`` entry whose name names none and which its file does not list under
 ``secret_keys``), says so with ``credential=False`` and is not listed.
 
-**What reads that list is one exact replacement, at three places and nowhere else**
-(`without_held_values`, issue #1077). The harness redacts nothing inside: what an agent says,
-remembers, stores and logs is written as it is. But it sometimes hands a vendor's error text to
-someone else, and a vendor can echo back the key it was sent, so the values this process itself
-holds are taken out of that text at `_report.verbatim` (the automatic notice posted to a timeline),
-`_direct_message._refusal` (ntfy's refusal) and `_brain_check._text` (the brain check's verdict). It
-knows no key's shape and reads no name in the text: a value the process holds, or nothing.
+**One place replaces a value from that list, and nowhere else does** (`without_held_values`, issue
+#1077): `_brain_check._text`, the brain check's verdict, which is read by the program that ran the
+check. A vendor can echo back the key it was sent, so the values this process itself holds are taken
+out of that text. It knows no key's shape and reads no name in the text: a value the process holds,
+or nothing. Everything else is kept as it was written, a vendor's error included (issue #1092).
 
 **The same list is what a publish is compared with** (`credential_in`, issue #1087): a message, a
 file, a direct message, a task or a listed MCP call that carries one of these values is refused
 whole (`PublishRefused`, raised by `_publish.refuse_secrets`). It replaces nothing: the agent reads
-the refusal, which names the credential and never its value, and sends again without it.
+the refusal, which names the credential and never its value, and sends again without it. A notice the
+harness posts itself is compared the same way, and one whose vendor text carries a value is posted
+without that text (`_report._postable`, issue #1092).
 """
 
 from __future__ import annotations
@@ -68,7 +68,8 @@ HELD_VALUE_FLOOR = 20
 
 #: The shortest held value a publish is compared with (`credential_in`). Lower than
 #: `HELD_VALUE_FLOOR` because the two do different things on a chance match: that one rewrites a
-#: vendor's words, this one hands the agent an error it can act on.
+#: vendor's words; this one hands the agent an error it can act on, or leaves a vendor's words out
+#: of a notice that says so.
 PUBLISH_VALUE_FLOOR = 8
 
 #: What `credential_in` calls a credential whose holder gave it no name.
@@ -267,9 +268,9 @@ class PublishRefused(Exception):
 def without_held_values(text: str) -> str:
     """`text` with every credential this process holds (`configured_values`) as ``[redacted]``.
 
-    For a vendor's error text handed to someone else, at the three places the module docstring
-    names, and always before the text is cut. Each value is found exactly (`str.find`): no pattern
-    is made from one, and nothing else in the text is read or changed."""
+    For the brain check's report alone (`_brain_check._text`), and no other caller is added: a
+    vendor's error is kept as written, or left out of a notice whole. Each value is found exactly
+    (`str.find`): no pattern is made from one, and nothing else in the text is read or changed."""
     for value in configured_values():
         at = text.find(value)
         while at != -1:

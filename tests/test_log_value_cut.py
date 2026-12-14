@@ -23,7 +23,7 @@ from basecradle_harness._observability import (
     bounded,
     kv,
 )
-from basecradle_harness._report import STALL_DETAIL_CAP, stall_detail
+from basecradle_harness._report import STALL_DETAIL_CAP, stall_body, stall_detail
 
 #: A fabricated token. It contains no ``z`` outside its first character, so "no ``z`` in the line"
 #: means "no part of it is there".
@@ -102,17 +102,24 @@ def test_a_long_value_with_word_boundaries_is_still_bounded_and_quoted():
 # --- the sites that cut a value bound for a log line ---------------------------------------------
 
 
-def test_a_stall_detail_never_quotes_part_of_a_token():
-    """`stall_detail` is the ``reason=`` of the ``wake stalled`` line and the stall note's text."""
+def _stall_note(text: str) -> str:
+    detail = stall_detail(ProviderServerError(text, status_code=502))
+    return stall_body(item="your message", resumes=2, tool_calls=0, detail=detail)
+
+
+def test_a_stall_note_never_quotes_part_of_a_token():
+    """The note cuts the vendor's error where it is posted; the ``detail=`` of the ``wake stalled``
+    line is cut by `kv`."""
+    frame = len(_stall_note("e")) - 1
+    assert "z" not in _stall_note("e")  # the note's own words, so a ``z`` is the token's
     for offset in range(STALL_DETAIL_CAP - 50, STALL_DETAIL_CAP + 2):
-        detail = stall_detail(ProviderServerError(PAD[:offset] + TOKEN, status_code=502))
-        assert _no_part_or_whole(detail), detail
-        assert len(detail) <= len("last error: ") + STALL_DETAIL_CAP
+        note = _stall_note(PAD[:offset] + TOKEN)
+        assert _no_part_or_whole(note), note
+        assert len(note) <= frame + STALL_DETAIL_CAP
 
 
-def test_a_stall_detail_that_would_be_empty_names_the_class():
-    detail = stall_detail(ProviderServerError(TOKEN * 20, status_code=502))
-    assert detail == "last error: ProviderServerError"
+def test_a_stall_note_whose_quote_would_be_empty_says_why():
+    assert "(last error: one too long to quote here)" in _stall_note(TOKEN * 20)
 
 
 def test_the_vertex_inline_media_refusal_never_quotes_part_of_a_token():

@@ -458,11 +458,7 @@ def test_an_unreachable_endpoint_degrades(tool):
 
 
 def test_a_transport_error_is_named_by_its_type_never_its_text(tool):
-    """h11 rejects a key holding a line break with an error quoting the whole header, key and all.
-
-    Relayed as text, that error put the key into the tool's answer, the transcript and the `tool`
-    line's WARNING (found in review of issue #853, whose OpenRouter sibling had the same flaw).
-    """
+    """The type is the whole reason the tool gives, as its OpenRouter sibling does (issue #853)."""
     leaky = httpx.LocalProtocolError(f"Illegal header value b'Bearer {KEY}'")
     with respx.mock(assert_all_called=False) as mock:
         mock.get(PREVIEW_URL).mock(side_effect=leaky)

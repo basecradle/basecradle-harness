@@ -8,6 +8,8 @@ pins the parts in isolation: which class an exception falls in, that the vendor 
 
 from __future__ import annotations
 
+import pytest
+
 from basecradle_harness._exceptions import (
     ProviderAPIError,
     ProviderAuthError,
@@ -153,15 +155,16 @@ def test_verbatim_of_a_plain_provider_error_is_its_str():
     assert verbatim(ProviderError("plain cause")) == "plain cause"
 
 
-# --- a credential this process holds never reaches the timeline (issues #791, #1077) -------------
+# --- a notice never carries a credential this process holds (issues #791, #1077, #1092) ---------
 
 #: A fabricated OpenRouter key, held under ``AI_API_KEY`` — the sentinel no posted body may carry.
 SENTINEL_KEY = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
-#: A made-up credential-shaped line the process does not hold: left as the vendor wrote it.
-MADE_UP_LINE = "EXAMPLE_TOKEN=not-a-real-value-12345"
-#: A vendor (or a proxy in front of one) echoing the request's own header into its error body.
-ECHOED = f"Invalid request: header Authorization: Bearer {SENTINEL_KEY} beside {MADE_UP_LINE}"
-POSTED = f"Invalid request: header Authorization: Bearer [redacted] beside {MADE_UP_LINE}"
+#: A vendor (or a proxy in front of one) echoing the request's own header into its error body,
+#: beside a made-up credential-shaped line no process holds.
+ECHOED = (
+    f"Invalid request: header Authorization: Bearer {SENTINEL_KEY} beside "
+    "EXAMPLE_TOKEN=not-a-real-value-12345"
+)
 
 
 def _echoing(cls, status):
@@ -172,28 +175,55 @@ def _echoing(cls, status):
     )
 
 
-def test_verbatim_replaces_a_held_credential_and_keeps_every_other_word(monkeypatch):
+def test_verbatim_is_the_vendors_text_as_written_whatever_it_carries(monkeypatch):
+    """What stays inside the process is never rewritten: only a notice is judged, at its post."""
     monkeypatch.setenv("AI_API_KEY", SENTINEL_KEY)
-    assert verbatim(_echoing(ProviderPayloadTooLargeError, 413)) == POSTED
-    # The `str` fallback (the native xAI gRPC path) is treated the same way.
-    assert verbatim(ProviderError(f"xAI gRPC error (UNAUTHENTICATED): bad key {SENTINEL_KEY}")) == (
-        "xAI gRPC error (UNAUTHENTICATED): bad key [redacted]"
+    assert verbatim(_echoing(ProviderPayloadTooLargeError, 413)) == ECHOED
+    grpc = f"xAI gRPC error (UNAUTHENTICATED): bad key {SENTINEL_KEY}"
+    assert verbatim(ProviderError(grpc)) == grpc
+
+
+#: Each report, as it is posted around `{}`: the vendor's text, or the sentence in its place.
+REPORTS = [
+    pytest.param(
+        _echoing(ProviderPayloadTooLargeError, 413),
+        "I couldn't process your message: xAI rejected the request — {}. The original file is "
+        "untouched; a smaller or cropped version may work.",
+        id="payload_too_large",
+    ),
+    pytest.param(
+        _echoing(ProviderContextLengthError, 400),
+        "I couldn't process your message: xAI rejected the request — {}. This conversation has "
+        "grown too long for my context window here.",
+        id="context_length",
+    ),
+    pytest.param(
+        _echoing(ProviderBillingError, 402),
+        "I can't respond right now — my xAI account is out of credit ({}). Add funds to the xAI "
+        "account to resume. When the account is funded, post here and I will pick up where I "
+        "stopped.",
+        id="billing",
+    ),
+]
+
+
+@pytest.mark.parametrize(("exc", "around"), REPORTS)
+def test_a_report_that_would_carry_a_held_key_is_posted_without_the_vendors_text(
+    monkeypatch, exc, around
+):
+    monkeypatch.setenv("AI_API_KEY", SENTINEL_KEY)
+    body = report_body(classify(exc), item="your message", provider="xai", exc=exc)
+    assert body == around.format(
+        "the provider's error text is not shown here because it carries one of this agent's keys; "
+        "the failure is recorded in the agent's log"
     )
 
 
-def test_verbatim_guesses_at_nothing_it_does_not_hold(monkeypatch):
+@pytest.mark.parametrize(("exc", "around"), REPORTS)
+def test_a_report_carries_the_vendors_text_as_written_when_no_held_key_is_in_it(
+    monkeypatch, exc, around
+):
     """No rule reads a text's shape: a key this process does not hold is the vendor's text."""
     monkeypatch.delenv("AI_API_KEY", raising=False)
-    assert verbatim(_echoing(ProviderPayloadTooLargeError, 413)) == ECHOED
-
-
-def test_report_body_never_posts_a_credential_the_vendor_echoed(monkeypatch):
-    monkeypatch.setenv("AI_API_KEY", SENTINEL_KEY)
-    for exc, provider in (
-        (_echoing(ProviderPayloadTooLargeError, 413), "xai"),
-        (_echoing(ProviderContextLengthError, 400), "openai"),
-        (_echoing(ProviderBillingError, 402), "openrouter"),
-    ):
-        body = report_body(classify(exc), item="your message", provider=provider, exc=exc)
-        assert SENTINEL_KEY not in body
-        assert POSTED in body
+    body = report_body(classify(exc), item="your message", provider="xai", exc=exc)
+    assert body == around.format(ECHOED)

@@ -58,9 +58,9 @@ not `httpx` errors at all, so each is guarded where it actually happens rather t
 `/ 100.0` (`_cents`); `json` raises **`RecursionError`**, not a `ValueError`, on a deeply nested
 body (`_get`); and `httpx` ASCII-encodes a header value at **client construction**, so a key
 carrying a pasted smart quote raises `UnicodeEncodeError` before any request exists for
-`except httpx.RequestError` to see (`run`). And it is careful with what it exposes: it never logs or
-returns the key, and it never returns a raw billing payload (whose `changes` ledger carries
-purchase/invoice history) — only the computed figures the agent needs.
+`except httpx.RequestError` to see (`run`). A transport error is named by its type. And it never
+returns a raw billing payload (whose `changes` ledger carries purchase/invoice history) — only the
+computed figures the agent needs.
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ class _BalanceUnavailable(Exception):
     """An internal signal carrying a model-readable reason a figure couldn't be read.
 
     Raised by the request/parse helpers and turned into the tool's ``"unavailable — <reason>"``
-    return string by `run`. Its message is always safe to show the model — it names *what* went
-    wrong (a status code, a shape problem), never the key or the raw payload.
+    return string by `run`. Its message names *what* went wrong (a status code, a shape
+    problem) and never quotes the raw payload.
     """
 
     def __init__(self, message: str, *, slug: str = "provider_error") -> None:
@@ -144,7 +144,7 @@ class XaiAccountBalanceTool(Tool):
 
     It degrades to a clear ``"xAI account balance unavailable — <reason>"`` string in every
     failure mode (no key, wrong scope, endpoint unreachable, unexpected response) rather than
-    raising. It never logs or returns the key or a raw billing payload — only computed figures.
+    raising. It never returns a raw billing payload — only computed figures.
 
     Args:
         management_key: The Management Key. ``None`` (the default) reads `XAI_MANAGEMENT_KEY`
@@ -306,9 +306,7 @@ class XaiAccountBalanceTool(Tool):
         try:
             response = client.get(f"{self._base_url}{path}")
         except httpx.RequestError as exc:
-            # The error's *type*, never its text: a transport error can quote the request it
-            # failed on, headers included (h11's illegal-header error carries the whole
-            # `Authorization` value), and the contract is that the key never leaves this tool.
+            # The error's *type*, not its text: the type is the whole reason this tool gives.
             raise _BalanceUnavailable(
                 f"couldn't reach the xAI Management API ({type(exc).__name__}).", slug="transport"
             ) from None
