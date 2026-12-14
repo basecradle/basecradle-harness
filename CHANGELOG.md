@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.228.0] - 2026-12-14
+
+### Changed: a vendor's error is no longer rewritten (issue #1092)
+
+Decided by `@origin` on 2026-12-14. A vendor's error is kept as the vendor wrote it wherever it stays inside the process, and a notice that would publish a credential in one is posted without the vendor's text. Nothing is replaced with `[redacted]` in any of these places any more.
+
+- **The three notices the harness posts by itself** (the failure report, the outage notice and the stall note) compare the vendor's text, whole and before it is cut, with the exact values every publish is compared with, from 8 characters up. On a match the notice keeps its own sentences and says, where the text would have stood: "the provider's error text is not shown here because it carries one of this agent's keys; the failure is recorded in the agent's log". On no match the text is posted as written, as before.
+- **The direct-message tool returns ntfy's refusal as ntfy wrote it**, in the tool's result and on the log lines.
+- **A stalled turn's reason is stored on its claim whole and as written**, and cut only where the stall note is posted. A claim an earlier release wrote keeps what it holds. A stall note whose quoted error is one unbroken run too long to quote says so, where it used to name the error's class.
+- **`basecradle-harness-brain-check` is unchanged**: its report still replaces each held value of 20 characters or more.
+
 ## [0.227.0] - 2026-12-13
 
 ### Added: a publish that carries a protected secret is refused (issue #1087)

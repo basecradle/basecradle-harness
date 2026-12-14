@@ -48,8 +48,9 @@ Everything fails **soft**: no key, a rejected key, the rate limit (60 balance re
 key), the vendor's ``gateway_down`` (its billing service unreachable), any other non-2xx, an
 unreachable host, an unusable ``AI_BASE_URL`` or an unexpected shape each return a clear
 ``"unavailable — <reason>"`` and record the failure on the ``tool`` line (`tool_failed`), a status
-named by `docs/telemetry.md` → Fault Slugs. It never logs, returns or keeps the key in plain view
-(the figure cache is keyed on a digest of it), and never surfaces a response *body*: the error
+named by `docs/telemetry.md` → Fault Slugs. A transport error is named by its type, and a key that
+cannot be sent as a header is refused before any request. No attribute holds the key in plain view
+(the figure cache is keyed on a digest of it), and no response *body* is surfaced: the error
 envelope's ``message`` is the vendor's prose about the account, so only the error ``code`` is read,
 and only to recognize ``gateway_down``.
 
@@ -106,8 +107,8 @@ GATEWAY_DOWN = "gateway_down"
 class _BalanceUnavailable(Exception):
     """A model-readable reason the figures could not be read, and the `tool` line's slug for it.
 
-    Its message is always safe to show the model: it names *what* went wrong (a status, a shape),
-    never the key or the vendor's own error prose.
+    Its message names *what* went wrong (a status, a shape) and never quotes the vendor's own
+    error prose.
     """
 
     def __init__(self, message: str, *, slug: str = "provider_error") -> None:
@@ -259,8 +260,8 @@ def read_credits(
     key and `root` is where it goes; this function sends it nowhere else.
     """
     if any(ord(char) < 32 or ord(char) == 127 for char in key):
-        # Refused before any client exists: h11 rejects such a header with an error whose text
-        # quotes the whole header, and the read would report it as a network failure.
+        # Refused before any client exists: h11 rejects such a header, and the read would report it
+        # as a network failure retrying can fix rather than the configuration fault it is.
         raise _BalanceUnavailable(
             "AI_API_KEY contains a control character (a line break or a tab, picked up when it "
             "was pasted), so it cannot be sent as a header.",

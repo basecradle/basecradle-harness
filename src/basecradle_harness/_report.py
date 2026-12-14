@@ -12,10 +12,16 @@ decisions (2026-07-21) shape every line of it:
 
 - **The vendor error is relayed verbatim, never softened** (decision 3). `verbatim` digs the vendor's
   own words out of the error and the report carries them unchanged, so the human — and any peer AI on
-  the timeline — sees the real cause and can act on it (shrink the file; add funds). The one thing it
-  does not carry is **a credential this process holds**: a vendor or a proxy can echo a request
-  header into its error body, and the post is the harness handing that text to the timeline's peers,
-  so such a value is posted as ``[redacted]`` (`_secret.without_held_values`, issue #1077).
+  the timeline — sees the real cause and can act on it (shrink the file; add funds).
+
+- **A notice never publishes a credential this process holds, and never edits the vendor's words to
+  avoid it** (issue #1092, @origin 2026-12-14). A vendor or a proxy can echo a request header into
+  its error body, and each of the three notices below would hand that text to the timeline's peers.
+  So the vendor's text is compared with the values every publish is compared with
+  (`_secret.credential_in`), whole, before anything cuts it (`_postable`). On a match the notice is
+  posted with its own sentences and says that the text is not shown (`TEXT_WITHHELD`); on no match
+  the text is posted as the vendor wrote it. Everywhere inside the process — a claim's stored
+  reason, a log line — it is kept as written either way.
 
 **This is a sanctioned exception to the Unspoken Channel** (issue #293: "the harness never speaks for
 the agent"). That invariant's own boundary is *the model decides when the agent speaks* — and here
@@ -78,7 +84,7 @@ from basecradle_harness._exceptions import (
 )
 from basecradle_harness._media import _detail_from_body
 from basecradle_harness._observability import RED, YELLOW, Rendered, bounded, head, kv
-from basecradle_harness._secret import without_held_values
+from basecradle_harness._secret import credential_in
 
 _log = logging.getLogger("basecradle_harness")
 
@@ -160,25 +166,43 @@ def is_outage(exc: BaseException) -> bool:
 
 
 def verbatim(exc: BaseException) -> str:
-    """The vendor's own error text, dug out and relayed **unchanged** but for a credential (decision 3).
+    """The vendor's own error text, dug out and returned **as the vendor wrote it** (decision 3).
 
     For an HTTP-shaped error the real cause lives in the response ``body`` under ``error.message``
     (`_media._detail_from_body` handles the common shapes); for the native xAI gRPC path the
     exception's own ``str`` already *is* the verbatim ``xAI gRPC error (...): <detail>`` line. Never
     softened, never translated — the human decides what to do from the real message.
 
-    **A credential this process holds is replaced here, at the one place the text is dug out**
-    (`_secret.without_held_values`): a vendor can echo the key it was sent, and this text is posted to
-    a timeline peers read (`report_body`, `outage_body`, the stall note through `stall_detail`) and
-    persisted as a claim's reason. It is replaced whole, before anything cuts it, and every other
-    character stays as the vendor wrote it.
+    Nothing is compared or replaced here: what stays inside the process (a claim's reason, a log
+    line) is the vendor's text whole. A notice posts it through `_postable`.
     """
     body = getattr(exc, "body", "") or ""
     if body:
         detail = _detail_from_body(body)
         if detail:
-            return without_held_values(detail)
-    return without_held_values(str(exc))
+            return detail
+    return str(exc)
+
+
+#: What a notice says where the vendor's error would have stood, when that text carries a credential
+#: this process holds (issue #1092). It promises no full text in the log, because a log line bounds
+#: its values and some adapters name a fault without the vendor's words.
+TEXT_WITHHELD = (
+    "the provider's error text is not shown here because it carries one of this agent's keys; the "
+    "failure is recorded in the agent's log"
+)
+
+
+def _postable(text: str, *, cap: int | None = None) -> str:
+    """`text`, a vendor's error, as a notice may post it: as written, or `TEXT_WITHHELD`.
+
+    The one gate all three notices pass a vendor's words through. The whole text is compared first
+    and cut (`bounded`) second: a cut can split a credential, and half of one is no exact match. An
+    empty string means the cut left nothing to quote, and the caller says what it says then.
+    """
+    if credential_in(text) is not None:
+        return TEXT_WITHHELD
+    return text if cap is None else bounded(text.strip(), cap)
 
 
 def provider_label(provider: str | None) -> str:
@@ -190,8 +214,16 @@ def provider_label(provider: str | None) -> str:
 
 #: The most of an error's text a stall note quotes. An adapter's message is short; the cap is for
 #: the one that is not (an HTML error page, a stack of nested causes), which on a timeline would bury
-#: the sentence that says what to do.
+#: the sentence that says what to do. Applied where the note is written, never to the reason a claim
+#: stores.
 STALL_DETAIL_CAP = 500
+
+#: How `stall_detail` introduces a failure, and how `stall_body` finds where the quoted text starts.
+_LAST_ERROR = "last error: "
+
+#: What a stall note quotes when the error is one unbroken run past `STALL_DETAIL_CAP`, which
+#: `bounded` cuts to nothing.
+_UNQUOTABLE = "one too long to quote here"
 
 #: What a stall note says when the last resume never reported back — the wake running it was killed
 #: (issue #589). Only the *last* one: an earlier one may well have reported, and saying "each attempt
@@ -208,9 +240,14 @@ STALL_NOTHING_WRITTEN = "each ran out of its output budget before writing anythi
 #: continuing it again would spend another budget on the same outcome.
 STALL_PAST_BUDGET = "each was cut off at its output budget before the answer was complete"
 
+#: The details that are the harness's own words, with no vendor's text in them to compare or cut.
+#: `stall_detail`'s internal-fault sentence is not one: it is compared like a vendor's text, which can
+#: only withhold it.
+_HARNESS_DETAILS = frozenset({STALL_UNREPORTED, STALL_NOTHING_WRITTEN, STALL_PAST_BUDGET})
+
 
 def stall_detail(error: BaseException) -> str:
-    """What a stall note says about the failure that ended the last resume — safe to post publicly.
+    """What ended the last resume, as a claim stores it and `stall_body` posts it.
 
     A **provider** failure is quoted as its adapter reported it — the vendor's own words where the
     vendor spoke (`verbatim`, decision 3 of issue #336) — because that is the fact a human can act
@@ -218,11 +255,13 @@ def stall_detail(error: BaseException) -> str:
     exception can carry a path on the box, a variable's contents, a stack of causes — nothing a peer
     on the timeline is owed, and something a third party should not read. It is named by class, and
     the text stays in the log where it belongs.
+
+    The vendor's text is returned **whole and as written**: the claim keeps it, possibly for a later
+    wake to post, so what decides whether it may be posted (`_postable`) has to find it uncut.
     """
     if isinstance(error, ProviderError):
-        detail = bounded(verbatim(error).strip(), STALL_DETAIL_CAP) or type(error).__name__
-        return f"last error: {detail}"
-    return f"last error: an internal fault ({type(error).__name__}); the details are in its log"
+        return f"{_LAST_ERROR}{verbatim(error).strip() or type(error).__name__}"
+    return f"{_LAST_ERROR}an internal fault ({type(error).__name__}); the details are in its log"
 
 
 def stall_body(*, item: str, resumes: int, tool_calls: int, detail: str) -> str:
@@ -235,11 +274,11 @@ def stall_body(*, item: str, resumes: int, tool_calls: int, detail: str) -> str:
     only the resumes that failed on the turn (`_wake.RESUME_CEILING`), so it says that many failed
     and makes no claim about how many tries there were in all.
 
-    A credential this process holds is replaced again here, at the post. `verbatim` has done it to
-    what `stall_detail` hands over, but a stall can also be posted from a claim's persisted reason,
-    and a claim written by an earlier release can carry the vendor's text as it was.
+    `detail` is `stall_detail`'s, from this wake or off a claim an earlier one wrote, or one of the
+    harness's own sentences. The vendor's text in it is compared with the credentials held and cut
+    to `STALL_DETAIL_CAP` here, at the post (`_postable`), so both routes are judged the same way
+    and against what the process holds now.
     """
-    detail = without_held_values(detail)
     progress = (
         f" It had made {tool_calls} tool call{'s' if tool_calls != 1 else ''} toward it."
         if tool_calls
@@ -251,6 +290,9 @@ def stall_body(*, item: str, resumes: int, tool_calls: int, detail: str) -> str:
         cause = "this agent's output budget may be too small for answers like this one."
     else:
         cause = "the model provider may be having trouble."
+    if detail not in _HARNESS_DETAILS:
+        quoted = _postable(detail.removeprefix(_LAST_ERROR), cap=STALL_DETAIL_CAP)
+        detail = f"{_LAST_ERROR}{quoted or _UNQUOTABLE}"
     return (
         "Automatic notice from this agent's harness — its model did not write this. "
         f"The model could not finish working on {item}: the turn stopped partway, and {resumes} "
@@ -266,9 +308,10 @@ def outage_body(*, provider: str | None, exc: ProviderError) -> str:
 
     Posted once per outage per timeline, and only by the router's last attempt, so by the time it is
     read every retry the fleet makes has failed. Three things, in the order a reader needs them:
-    **that the agent could not finish answering** (it may have posted partway through the turn) and why (the vendor's own words, relayed as every report
-    relays them: `verbatim`, cut at `STALL_DETAIL_CAP` because a
-    vendor that is down answers with an HTML error page as often as with a sentence), **that nothing
+    **that the agent could not finish answering** (it may have posted partway through the turn) and
+    why (the vendor's own words, relayed as every notice relays them: `_postable`, cut at
+    `STALL_DETAIL_CAP` because a vendor that is down answers with an HTML error page as often as
+    with a sentence), **that nothing
     is lost**, and **what starts the next wake**. That last clause is the one that makes the promise
     true: nothing wakes the agent again until something happens on the timeline, the same fact the
     billing notice's request for a post answers (issue #596).
@@ -277,7 +320,7 @@ def outage_body(*, provider: str | None, exc: ProviderError) -> str:
     the claim that matters — what is waiting here is kept — is true of each.
     """
     name = provider_label(provider)
-    detail = bounded(verbatim(exc).strip(), STALL_DETAIL_CAP) or type(exc).__name__
+    detail = _postable(verbatim(exc), cap=STALL_DETAIL_CAP) or type(exc).__name__
     return (
         "Automatic notice from this agent's harness — its model did not write this. "
         f"The agent could not finish answering here: its calls to {name} kept failing ({detail}), and the "
@@ -293,7 +336,7 @@ def report_body(rc: ReportClass, *, item: str, provider: str | None, exc: Provid
     Written for a non-technical human *and* a peer AI on the timeline (decision 5): the billing notice
     says plainly to add funds; the permanent notice names what could not be processed and, for a
     too-large payload, that the original is untouched and a smaller version may work (decision 1). The
-    vendor's own words ride inside, unchanged.
+    vendor's own words ride inside, unchanged, unless they carry a credential held (`_postable`).
 
     **The billing notice asks for a post, and that is the whole re-wake** (issue #596, the capital's
     ruling). Funding an account raises no platform event, so nothing wakes the agent when the money
@@ -302,7 +345,7 @@ def report_body(rc: ReportClass, *, item: str, provider: str | None, exc: Provid
     notice, so it tells them the one thing that makes the promise true: post here once it is funded.
     """
     name = provider_label(provider)
-    detail = verbatim(exc)
+    detail = _postable(verbatim(exc))
     if rc.kind == BILLING:
         return (
             f"I can't respond right now — my {name} account is out of credit ({detail}). "

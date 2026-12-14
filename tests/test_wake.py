@@ -6152,26 +6152,32 @@ def test_a_permanent_failure_is_reported_verbatim_and_the_item_is_marked_handled
     assert healthy_provider.prompts == []  # never re-driven — the report was the handling
 
 
-def test_a_reported_failure_never_posts_a_credential_the_vendor_echoed(
-    platform, tmp_path, monkeypatch
+@pytest.mark.parametrize("held", [True, False])
+def test_a_reported_failure_that_echoes_a_held_key_is_posted_without_the_vendors_text(
+    platform, tmp_path, monkeypatch, held
 ):
-    """A vendor or proxy can echo the request's own header into its error body, and the report
-    quotes that body to a timeline peers read: the key this process holds is posted as
-    ``[redacted]``, every other word as the vendor wrote it (issues #791, #1077)."""
+    """A vendor or proxy can echo the request's own header into its error body, and the report is
+    read by the timeline's peers: when that text carries a key this process holds, the report is
+    posted without it, and otherwise as the vendor wrote it (issue #1092)."""
     sentinel = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
-    monkeypatch.setenv("AI_API_KEY", sentinel)
+    if held:
+        monkeypatch.setenv("AI_API_KEY", sentinel)
+    else:
+        monkeypatch.delenv("AI_API_KEY", raising=False)
+    text = f"Insufficient credits for key Bearer {sentinel}"
     echoed = ProviderBillingError(
-        "billing",
-        status_code=402,
-        body='{"error": {"message": "Insufficient credits for key Bearer ' + sentinel + '"}}',
+        "billing", status_code=402, body='{"error": {"message": "' + text + '"}}'
     )
     serve_messages(platform, page(message(uuid=M0, body="are you there?")))
     agent, _ = build_wake(tmp_path, provider=RaisingProvider(echoed))
 
     assert len(agent.wake()) == 1
     (notice,) = _posts(platform)
-    assert sentinel not in notice
-    assert "Insufficient credits for key Bearer [redacted]" in notice
+    assert (sentinel in notice) is not held
+    assert (text in notice) is not held
+    assert "Insufficient credits" not in notice or not held  # no part of the vendor's text
+    assert ("the provider's error text is not shown here" in notice) is held
+    assert "account is out of credit" in notice  # the notice's own sentences, either way
 
 
 def test_an_oversized_asset_is_reported_and_never_re_driven(platform, tmp_path):

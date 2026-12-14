@@ -327,22 +327,25 @@ def test_an_unreachable_server_is_reported_never_swallowed(tool):
     assert "ntfy.sh" in result
 
 
-# --- the credential never leaks ----------------------------------------------
+# --- ntfy's refusal, as ntfy wrote it -----------------------------------------
 
 
 @respx.mock
-def test_a_response_echoing_the_token_loses_the_token_and_nothing_else(tool):
-    # ntfy has no reason to echo the credential; the guard is mechanical so no later edit
-    # has to remember to be careful. The made-up line beside it is left as written (issue #1077).
-    beside = "EXAMPLE_TOKEN=not-a-real-value-12345"
-    respx.post(NTFY_URL).mock(
-        return_value=httpx.Response(400, text=f"bad token {TOKEN} sent, {beside}")
+def test_a_refusal_that_echoes_the_token_is_returned_as_written(tool, caplog):
+    """The refusal goes to the agent whose token it is and to the log, both inside the process, so
+    nothing in it is replaced (issue #1092)."""
+    refusal = f"bad token {TOKEN} sent, EXAMPLE_TOKEN=not-a-real-value-12345"
+    respx.post(NTFY_URL).mock(return_value=httpx.Response(400, text=refusal))
+
+    with caplog.at_level(logging.WARNING, logger="basecradle_harness"):
+        result = tool.run(body="hello")
+
+    assert result == (
+        "Couldn't deliver the direct message to @origin: ntfy.sh returned HTTP 400: "
+        f"{refusal}. Nothing was sent."
     )
-
-    result = tool.run(body="hello")
-
-    assert TOKEN not in result
-    assert f"bad token [redacted] sent, {beside}" in result
+    (line,) = _dm_lines(caplog)
+    assert refusal in line
 
 
 @respx.mock
@@ -358,22 +361,9 @@ def test_a_long_refusal_is_cut_between_tokens_never_inside_one(tool):
 
 
 @respx.mock
-def test_the_token_is_replaced_before_the_refusal_is_cut():
-    """A token straddling the cut is replaced whole. This one holds dots, where a cut may fall, so a
-    cut made first would leave part of it, which is no exact match."""
-    token = "fake.ntfy.token.with.dots.0123456789"
-    tool = DirectMessageTool(token=token, sleep=lambda _seconds: None)
-    tool.bind(_context())
-    for offset in range(150, 205):
-        body = ("w " * 120)[:offset] + f" {token}"
-        respx.post(NTFY_URL).mock(return_value=httpx.Response(400, text=body))
-        result = tool.run(body="hello")
-        assert "fake" not in result, result
-
-
-@respx.mock
 @pytest.mark.parametrize("response", [httpx.Response(200), httpx.Response(401, text="nope")])
-def test_no_log_record_ever_carries_the_token(tool, caplog, response):
+def test_the_harness_writes_the_token_into_no_line_of_its_own(tool, caplog, response):
+    """Neither answer echoes the token, so a record carrying it would be the harness's doing."""
     respx.post(NTFY_URL).mock(return_value=response)
 
     with caplog.at_level(logging.DEBUG, logger="basecradle_harness"):

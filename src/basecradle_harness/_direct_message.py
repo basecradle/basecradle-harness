@@ -41,10 +41,11 @@ and picking which of them to drop is not this tool's call. Bytes are the right u
 precisely because it is a *wire* limit — unlike a context cap, which is measured in what
 the model reads (see CLAUDE.md → Context Discipline).
 
-**The credential never leaves.** `NTFY_DM_TOKEN` is read at call time, sent in one
-`Authorization` header, and interpolated into no log line and no error string; ntfy's own
-response text has it replaced before it is shown to the model, so the invariant is
-mechanical rather than a promise to be careful.
+**The credential goes to ntfy and nowhere else.** `NTFY_DM_TOKEN` is read at call time, sent in
+one `Authorization` header, and added by the harness to no message of its own. A refusal or a
+transport error is handed back as it was written (issue #1092): it goes to the agent whose token it is and to the
+log, both inside, so nothing in it is compared or replaced. What is compared is the *message*,
+before it is sent (`_publish.refuse_secrets`).
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ import httpx
 from basecradle_harness._observability import bounded, kv, tool_failed
 from basecradle_harness._platform import PlatformTool
 from basecradle_harness._publish import refuse_secrets
-from basecradle_harness._secret import reveal, secret, without_held_values
+from basecradle_harness._secret import reveal, secret
 
 logger = logging.getLogger("basecradle_harness")
 
@@ -98,10 +99,10 @@ _HANDLE_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 class _DeliveryFailed(Exception):
     """ntfy could not be reached or refused the message, with a model-readable reason.
 
-    Its message is always safe to show: it names the status or the transport failure, and any
-    response text it carries has had the publish token replaced (`_refusal`). `slug` is the same fact
-    as the line's ``reason=``: ``transport`` (ntfy never answered), ``server_error`` (it failed on
-    its own side), or ``refused`` (its verdict on this request, a 4xx).
+    Its message names the status or the transport failure, with ntfy's own response text as ntfy
+    wrote it (`_refusal`). `slug` is the same fact as the line's ``reason=``: ``transport`` (ntfy
+    never answered), ``server_error`` (it failed on its own side), or ``refused`` (its verdict on
+    this request, a 4xx).
     """
 
     def __init__(self, message: str, slug: str) -> None:
@@ -117,8 +118,8 @@ class DirectMessageTool(PlatformTool):
     plain HTTPS to ntfy.sh. Opt-in everywhere (its plugin declares `opt_in=True`), because it
     interrupts a human.
 
-    Every failure comes back as readable text — a missing token, an oversize body, a refusal
-    from ntfy, an unreachable server — and none of them carry the token.
+    Every failure comes back as readable text: a missing token, an oversize body, a refusal
+    from ntfy in ntfy's own words, an unreachable server.
 
     Args:
         token: The ntfy publish token. ``None`` (the default) reads `NTFY_DM_TOKEN` from the
@@ -298,17 +299,13 @@ class DirectMessageTool(PlatformTool):
 
 
 #: The most of ntfy's refusal body quoted back. Its text reaches the model as the tool's result and
-#: the journal as the ``tool`` line's ``error``, so it is cut by `bounded` — never inside a token.
+#: the journal as the ``tool`` line's ``error``, so it is cut by `bounded`, never inside a word.
 _REFUSAL_CAP = 200
 
 
 def _refusal(response: httpx.Response) -> str:
-    """Why ntfy refused, as one model-readable sentence that never carries the token.
-
-    ntfy has no reason to echo the credential back, which is exactly why this is mechanical: the
-    token is a value this process holds (``NTFY_DM_TOKEN``, or the `Secret` this tool holds), and it
-    is replaced wherever it stands, before the cut (`without_held_values`)."""
-    detail = bounded(without_held_values(response.text.strip()), _REFUSAL_CAP)
+    """Why ntfy refused, as one model-readable sentence quoting ntfy's answer as ntfy wrote it."""
+    detail = bounded(response.text.strip(), _REFUSAL_CAP)
     if detail:
         return f"ntfy.sh returned HTTP {response.status_code}: {detail}."
     return f"ntfy.sh returned HTTP {response.status_code}."

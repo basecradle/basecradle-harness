@@ -529,7 +529,7 @@ class Claim:
     #: (`ClaimStore.recount`): a timeout keeps it, progress clears it, and a fault of the provider,
     #: the platform or the harness puts it back. `RESUME_CEILING` reads it; a record written before
     #: it existed reads ``0``, which is where it stood. On an in-flight claim, `reason` is the last
-    #: counted failure in the words a stall note would quote.
+    #: counted failure, the vendor's text whole and as written; a stall note judges and cuts it.
     resumes: int = 0
 
     @property
@@ -1218,7 +1218,7 @@ class ClaimStore:
         Every way a resume *reports back* then settles what the count should be:
 
         - **a fault of the turn** (a timeout, a continuation that wrote nothing) keeps it, and
-          records `reason` — the words the stall note will quote if the next wake has to post it;
+          records `reason`, which the stall note is written from if the next wake has to post it;
         - **progress** (a continuation cut off at the output budget, issue #490) clears it, because
           continuing a long answer converges and counting it would stall an agent for being
           thorough;
@@ -4312,7 +4312,7 @@ class WakeAgent:
         if claim.resumes >= RESUME_CEILING:
             # The ceiling was reached and nobody stalled the item: the last resume never reported
             # back (the wake running it was killed), or its stall note was refused by the platform —
-            # in which case the words it would have posted are on the claim (issue #589). Stall it
+            # in which case the reason it would have quoted is on the claim (issue #589). Stall it
             # now, before the model is called, rather than replay it again. The count rides the
             # take-over, so a wake that dies stalling it leaves it for the next.
             if not self.claims.reclaim(
@@ -4548,8 +4548,8 @@ class WakeAgent:
                 disposition = _PENDING
             elif attempt < RESUME_CEILING:
                 # It timed out — twice over, since the in-wake retry already doubled its budget.
-                # That is this turn being too much to finish in time, and it counts; the words the
-                # stall note would quote ride the claim in case the next wake has to post it.
+                # That is this turn being too much to finish in time, and it counts; the reason
+                # rides the claim, as written, in case the next wake has to post the note.
                 self.claims.recount(
                     self.timeline_uuid, uuid, kind=kind, resumes=attempt, reason=stall_detail(exc)
                 )
@@ -5233,7 +5233,8 @@ class WakeAgent:
 
         The model is the thing that just failed, so the harness posts the notice itself, mechanically,
         through the SDK under the agent's identity (`_post`, which costs no vendor credit). The
-        vendor error rides inside **verbatim** (decision 3). This is the sanctioned
+        vendor error rides inside **verbatim** (decision 3), unless it carries a credential held
+        (`_report._postable`). This is the sanctioned
         Unspoken-Channel exception: the model cannot be reached to speak, which is the one case that
         invariant could not cover (see `_report`).
 

@@ -569,12 +569,16 @@ The floor, and it is not negotiable: **no capability may be claimed without some
   not a finding and starts no work. The harness owns edge two, the refusal of a publish that carries
   a protected secret. So log lines, memory, stored facts, session transcripts and the files a tool
   saves are kept as written (issue #1077); a fleet server's logs are redacted where they leave it.
-  **What stays is one exact-value replacement at three places where a vendor's own error text leaves
-  the process** (`_secret.without_held_values`): a vendor's error posted to a timeline
-  (`_report.verbatim`, and again where the stall note posts), ntfy's refusal of a direct message
-  (`_direct_message._refusal`), and the brain check's report (`_brain_check._text`). It replaces the
-  credential values this process holds, of 20 characters or more, and reads no shape. No fourth
-  place, and no rule that guesses what a secret looks like, is added.
+  **A vendor's error is never rewritten** (@origin, 2026-12-14, issue #1092): in a tool's result, a
+  log line or a claim's stored reason it stays as the vendor wrote it. **A notice the harness posts
+  by itself (the failure report, the outage notice, the stall note) that would carry a held
+  credential in the vendor's text is posted without that text**, and says so
+  (`_report._postable`, the one gate all three pass it through). The comparison is every publish's
+  own, `_secret.credential_in`, on the whole text before anything cuts it, so a claim stores its
+  reason whole and the cut is made at the post. **One exact-value replacement stays**
+  (`_secret.without_held_values`, 20 characters or more): the brain check's report
+  (`_brain_check._text`). No second place, and no rule that guesses what a secret looks like, is
+  added.
 - **A publish that carries a protected secret is refused, whole** (issue #1087, edge two of the same
   law; @origin approved the design 2026-12-13). Five places publish what an agent composed, and each
   calls `_publish.refuse_secrets` before any network request: the `messages` tool, `_assets._upload`

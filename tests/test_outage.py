@@ -215,21 +215,46 @@ def test_the_notice_is_the_harness_speaking_for_itself_with_the_vendors_words():
     assert "a new message on this timeline starts one" in body  # what makes the promise true
 
 
-def test_the_notice_never_posts_a_credential_the_vendor_echoed(monkeypatch):
-    sentinel = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
-    monkeypatch.setenv("AI_API_KEY", sentinel)
+#: A fabricated OpenRouter key, and a vendor's error echoing it beside a made-up line.
+SENTINEL_KEY = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
+ECHOED = f"Bad gateway for key Bearer {SENTINEL_KEY}, EXAMPLE_TOKEN=not-a-real-value-12345"
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_notice_that_would_carry_a_held_key_is_posted_without_the_vendors_text(monkeypatch, held):
+    """And one whose text carries no key this process holds quotes it as written (issue #1092)."""
+    if held:
+        monkeypatch.setenv("AI_API_KEY", SENTINEL_KEY)
+    else:
+        monkeypatch.delenv("AI_API_KEY", raising=False)
     echoed = ProviderServerError(
-        "down",
-        status_code=502,
-        body='{"error": {"message": "Bad gateway for key Bearer '
-        + sentinel
-        + ', EXAMPLE_TOKEN=not-a-real-value-12345"}}',
+        "down", status_code=502, body='{"error": {"message": "' + ECHOED + '"}}'
     )
 
     body = outage_body(provider="openrouter", exc=echoed)
 
-    assert sentinel not in body
-    assert "Bad gateway for key Bearer [redacted], EXAMPLE_TOKEN=not-a-real-value-12345" in body
+    shown = (
+        "the provider's error text is not shown here because it carries one of this agent's keys; "
+        "the failure is recorded in the agent's log"
+        if held
+        else ECHOED
+    )
+    assert body == (
+        f"{NOTICE} — its model did not write this. The agent could not finish answering here: its "
+        f"calls to OpenRouter kept failing ({shown}), and the harness has stopped retrying for "
+        "now. This kind of failure is usually temporary. Nothing is lost: what is waiting here is "
+        "kept and will be picked up on the next wake, and a new message on this timeline starts "
+        "one."
+    )
+
+
+def test_a_key_the_cut_would_split_is_found_before_the_cut(monkeypatch):
+    key = "fake.key.with.dots.in.it.0123456789"  # dots are cut points, so a cut could fall inside
+    monkeypatch.setenv("AI_API_KEY", key)
+    for offset in range(STALL_DETAIL_CAP - 50, STALL_DETAIL_CAP + 2):
+        down = ProviderServerError("x " * (offset // 2) + key, status_code=502)
+        body = outage_body(provider="openrouter", exc=down)
+        assert "fake" not in body, body
 
 
 def test_the_notice_cuts_an_error_page_short():

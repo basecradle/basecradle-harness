@@ -12,7 +12,7 @@ Three properties carry the tool, each pinned below in its "obviously fine" broke
 - **The key is the brain's, so it goes only where the brain's calls go** — the default host or
   ``AI_BASE_URL``, read at call time and only under ``AI_PROVIDER=refuseless``, and the cache is
   keyed on both without ever holding the key.
-- **Nothing but figures leaves the tool**: never the key, never the vendor's error prose.
+- **The tool answers with figures only**, never the vendor's error prose.
 """
 
 from __future__ import annotations

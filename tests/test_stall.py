@@ -36,6 +36,7 @@ from basecradle_harness._report import (
     STALL_DETAIL_CAP,
     STALL_NOTHING_WRITTEN,
     STALL_PAST_BUDGET,
+    STALL_UNREPORTED,
     stall_body,
     stall_detail,
 )
@@ -662,13 +663,26 @@ def test_an_internal_fault_is_named_never_quoted():
     assert detail == "last error: an internal fault (OSError); the details are in its log"
 
 
-def test_a_long_vendor_error_is_capped_not_softened():
-    detail = stall_detail(ProviderServerError("x " * 2_500, status_code=502))
-    assert detail.startswith("last error: x x")
-    assert len(detail) <= len("last error: ") + STALL_DETAIL_CAP
+def _note(detail):
+    return stall_body(item="your message", resumes=2, tool_calls=0, detail=detail)
 
 
-# --- a credential in the vendor's words never reaches the note (issue #791) ---------------------
+def _quoted(body):
+    """What a note quotes between its parentheses."""
+    quoted = body.split(" to resume it failed (", 1)[1].split(" The harness has stopped", 1)[0]
+    return quoted.split("). It had made ", 1)[0].removesuffix(").")
+
+
+def test_a_long_vendor_error_is_capped_in_the_note_not_on_the_claim():
+    text = ("x " * 2_500).strip()
+    detail = stall_detail(ProviderServerError(text, status_code=502))
+    assert detail == f"last error: {text}"  # whole: the post compares it before it cuts it
+    quoted = _quoted(_note(detail))
+    assert quoted.startswith("last error: x x")
+    assert len(quoted) <= len("last error: ") + STALL_DETAIL_CAP
+
+
+# --- a note never carries a credential this process holds (issues #791, #1092) ------------------
 
 #: A fabricated, correctly shaped OpenRouter key — the sentinel no posted note may carry.
 SENTINEL_KEY = "sk-or-v1-0f3a9c2b7d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e"
@@ -677,8 +691,11 @@ ECHOED_TIMEOUT = (
     f"The read operation timed out calling https://proxy.example.com/v1/chat?api_key={SENTINEL_KEY}"
     " EXAMPLE_TOKEN=not-a-real-value-12345"
 )
-#: What a note says of it: the held key replaced, the made-up line beside it as the vendor wrote it.
-POSTED_TIMEOUT = "v1/chat?api_key=[redacted] EXAMPLE_TOKEN=not-a-real-value-12345"
+#: What a note says where that text would have stood.
+WITHHELD = (
+    "last error: the provider's error text is not shown here because it carries one of this "
+    "agent's keys; the failure is recorded in the agent's log"
+)
 
 
 @pytest.fixture
@@ -695,49 +712,72 @@ class _StallsEchoingTheKey(_WorksThenStalls):
             raise ProviderTimeoutError(ECHOED_TIMEOUT) from None
 
 
-def test_a_stall_detail_replaces_a_held_key_before_it_cuts(monkeypatch):
-    """Replaced whole, then cut: a cut first could leave part of a key, which is no exact match."""
+def test_a_stall_detail_is_the_vendors_text_as_written(_holds_the_key):
+    """It is what a claim stores, inside the process: judged and cut only where a note is posted."""
+    assert stall_detail(ProviderTimeoutError(ECHOED_TIMEOUT)) == f"last error: {ECHOED_TIMEOUT}"
+
+
+def test_a_key_the_cut_would_split_is_found_before_the_cut(monkeypatch):
     key = "fake.key.with.dots.in.it.0123456789"  # dots are cut points, so a cut could fall inside
     monkeypatch.setenv("PROXY_API_KEY", key)
     for offset in range(STALL_DETAIL_CAP - 50, STALL_DETAIL_CAP + 2):
-        detail = stall_detail(ProviderServerError("x " * (offset // 2) + key, status_code=502))
-        assert "fake" not in detail, detail
+        text = "x " * (offset // 2) + key
+        body = _note(stall_detail(ProviderServerError(text, status_code=502)))
+        assert _quoted(body) == WITHHELD
 
 
-def test_a_note_replaces_a_held_key_in_a_detail_it_is_handed_raw(_holds_the_key):
-    """A claim's reason can hold the vendor's text as it was: replaced again at the post."""
-    body = stall_body(
-        item="your message", resumes=2, tool_calls=0, detail=f"last error: {ECHOED_TIMEOUT}"
+def test_a_note_that_would_carry_a_held_key_is_posted_without_the_vendors_text(_holds_the_key):
+    assert _note(f"last error: {ECHOED_TIMEOUT}") == (
+        "Automatic notice from this agent's harness — its model did not write this. The model "
+        "could not finish working on your message: the turn stopped partway, and 2 attempts to "
+        f"resume it failed ({WITHHELD}). The harness has stopped retrying so it does not loop, and "
+        "nothing more will happen on it by itself. What would help: send it again, ideally split "
+        "into smaller steps. If this keeps happening, the model provider may be having trouble."
     )
-    assert SENTINEL_KEY not in body
-    assert POSTED_TIMEOUT in body
 
 
-def test_a_stall_note_never_posts_a_credential_the_vendor_echoed(
-    platform, tmp_path, _holds_the_key
+def test_a_note_quotes_the_vendor_as_written_when_no_held_key_is_in_it(monkeypatch):
+    monkeypatch.delenv("PROXY_API_KEY", raising=False)
+    assert _quoted(_note(f"last error: {ECHOED_TIMEOUT}")) == f"last error: {ECHOED_TIMEOUT}"
+
+
+@pytest.mark.parametrize("detail", [STALL_UNREPORTED, STALL_NOTHING_WRITTEN, STALL_PAST_BUDGET])
+def test_the_harnesss_own_sentences_are_never_taken_for_a_vendors(monkeypatch, detail):
+    """A held value can be an ordinary word of the harness's own sentence; only a vendor's text is
+    compared, so the sentence stands."""
+    monkeypatch.setenv("APP_PASS", detail[-12:])
+    assert _quoted(_note(detail)) == detail
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_the_claim_keeps_the_vendors_words_and_the_note_is_judged_at_the_post(
+    platform, tmp_path, monkeypatch, held
 ):
-    """End to end: the resumes time out with a text echoing the key, and the posted note — and the
-    claim it is persisted on — carry ``[redacted]`` where the key was."""
+    """End to end: the resumes time out with a text echoing the key. The claim stores it as the
+    vendor wrote it, and the note is posted without it when this process holds the key."""
+    if held:
+        monkeypatch.setenv("PROXY_API_KEY", SENTINEL_KEY)
+    else:
+        monkeypatch.delenv("PROXY_API_KEY", raising=False)
     _died_mid_tool_chain(platform, tmp_path, M0)
-    for _ in range(RESUME_CEILING):
+    for resume in range(1, RESUME_CEILING + 1):
         serve_messages(platform, page(message(uuid=M0, body=BODY)))
         _wake(tmp_path, _StallsEchoingTheKey(speaks=False)).wake()
-        assert SENTINEL_KEY not in (_claim(tmp_path).reason or "")
+        if resume < RESUME_CEILING:
+            assert _claim(tmp_path).reason == f"last error: {ECHOED_TIMEOUT}"
+    # Settled now, and its reason is still the vendor's text.
+    assert _claim(tmp_path).reason.endswith(f"last error: {ECHOED_TIMEOUT}")
 
     (note,) = _stall_posts(platform)
     body = json.loads(note.content)["message"]["body"]
-    assert SENTINEL_KEY not in body
-    assert POSTED_TIMEOUT in body
-    assert (
-        "The read operation timed out calling" in body
-    )  # every other word, as the vendor wrote it
+    assert _quoted(body) == (WITHHELD if held else f"last error: {ECHOED_TIMEOUT}")
 
 
-def test_a_stall_posted_from_a_raw_claim_never_posts_its_credential(
+def test_a_stall_posted_from_a_claims_reason_is_judged_the_same_way(
     platform, tmp_path, _holds_the_key
 ):
-    """A claim persisted by an older harness holds the vendor's raw words; the note posted from it
-    on the next wake has the key replaced at the post."""
+    """The wake that posts the note is not the one that failed: what it has is the claim's reason,
+    whole, with the key past where the note is cut."""
     _died_mid_tool_chain(platform, tmp_path, M0)
     for _ in range(RESUME_CEILING):
         serve_messages(platform, page(message(uuid=M0, body=BODY)))
@@ -747,7 +787,7 @@ def test_a_stall_posted_from_a_raw_claim_never_posts_its_credential(
     claim = _claim(tmp_path)
     store._write(
         store._path(TIMELINE_UUID, "messages", M0),
-        replace(claim, reason=f"last error: {ECHOED_TIMEOUT}"),
+        replace(claim, reason=f"last error: {'x ' * STALL_DETAIL_CAP}{ECHOED_TIMEOUT}"),
     )
 
     serve_messages(platform, page(message(uuid=M0, body=BODY)))
@@ -755,8 +795,7 @@ def test_a_stall_posted_from_a_raw_claim_never_posts_its_credential(
 
     (note,) = _stall_posts(platform)
     body = json.loads(note.content)["message"]["body"]
-    assert SENTINEL_KEY not in body
-    assert POSTED_TIMEOUT in body
+    assert _quoted(body) == WITHHELD
 
 
 # --- a stalled marked wake (issue #950) ---------------------------------------------------------
