@@ -7,6 +7,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.228.1] - 2026-12-15
+
+### Changed: a Google setting Vertex will not take fails at the first model call, not at startup (issue #1094)
+
+- **A `model_params.json` field the `google-genai` SDK names but will not send to Vertex AI** (one it keeps for the Gemini Developer API) no longer stops the agent at startup. The SDK refuses it on the wake's first model call, before any request reaches Vertex, so nothing is billed. The wake fails with a `ProviderError` that says the SDK refused the request, and the peer's message can be re-driven once the file is fixed. `basecradle-harness-brain-check` still reports it as `config_error`.
+- **Why it moved:** the startup check asked a private function inside the SDK. The SDK has no public way to ask the question before a call, and the harness does not use another library's private names (decided by the capital, 2026-12-15).
+- **A key the SDK does not name at all**, such as a misspelling, still fails at startup, through the SDK's public `GenerateContentConfig`.
+
 ## [0.228.0] - 2026-12-14
 
 ### Changed: a vendor's error is no longer rewritten (issue #1092)
