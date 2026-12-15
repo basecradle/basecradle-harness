@@ -502,21 +502,13 @@ def test_a_location_is_read_case_blind_so_routing_and_pricing_agree(router, key_
     assert route.called
 
 
-def test_a_gemini_api_only_setting_fails_at_startup(key_file):
-    """The typed config accepts it; the SDK then refuses to send it to Vertex on every call."""
-    with pytest.raises(GoogleConfigError) as raised:
-        build(key_file, enable_enhanced_civic_answers=True)
-    assert raised.value.reason == "invalid_model_params"
-
-
-def test_a_nested_setting_vertex_will_not_take_fails_at_startup(key_file):
-    """Asked of the SDK's own Vertex serializer, so a field no hand-kept list names is caught too."""
-    with pytest.raises(GoogleConfigError) as raised:
-        build(key_file, tool_config={"include_server_side_tool_invocations": True})
-    assert raised.value.reason == "invalid_model_params"
-
-
 def test_the_sdk_refusing_a_request_is_a_provider_error_not_a_raw_valueerror():
+    """A setting the SDK will not send to Vertex is refused by the SDK on the call (issue #1094).
+
+    The SDK has no public way to ask at startup, so the refusal is met here, as a config fault that
+    propagates. No field is named: which ones Vertex takes is the vendor's to change.
+    """
+
     class Refusing:
         class models:
             @staticmethod

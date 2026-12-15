@@ -547,7 +547,9 @@ class GoogleProvider:
             ``model_params.json`` — ``temperature``, ``top_p``, ``top_k``, ``max_output_tokens``,
             ``thinking_config``, ``safety_settings``, ``seed``, ``stop_sequences``, ``labels``,
             ``service_tier``, and the rest of the typed set. Validated here, so a key the SDK does
-            not name fails at startup rather than mid-wake.
+            not name fails at startup rather than mid-wake. A field the SDK names but will not send
+            to Vertex is refused by the SDK on the first call, before any request reaches Vertex,
+            and propagates as a `ProviderError`: the SDK offers no public way to ask sooner.
     """
 
     #: Gemini on Vertex caches a repeated prefix **implicitly** (Gemini 2.5 and later) and reports
@@ -676,7 +678,6 @@ class GoogleProvider:
             # would compose with it and re-send a timed-out request into the same wall.
             http_options=self._types.HttpOptions(**options),
         )
-        _serializable_for_vertex(self._client, self._config)
 
     # --- capabilities ---------------------------------------------------------
 
@@ -1221,33 +1222,6 @@ def _grounding_queries(grounding: Any) -> int | None:
 def _call_key(call: ToolCall) -> tuple[str, str, str]:
     """A function call's identity across a wake: its id, name and arguments together."""
     return (call.id, call.name, json.dumps(call.arguments, sort_keys=True, default=str))
-
-
-def _serializable_for_vertex(client: Any, config: Any) -> None:
-    """Run the SDK's own Vertex serializer over the operator's tuning once, at startup.
-
-    The typed config accepts fields the SDK then refuses to send to Vertex ("only supported in
-    Gemini Developer API mode" — ``enable_enhanced_civic_answers``, ``tool_config``'s
-    ``include_server_side_tool_invocations``, a replicated voice's consent fields, and whatever a
-    later SDK adds). Asking the serializer itself catches every one of them, where a hand-kept list
-    would go stale on the next SDK bump. It is a private SDK function, so its absence (a renamed
-    internal) skips the check, and the per-call mapping (`_mapped_errors`) still turns the same
-    refusal into a provider error rather than a raw ``ValueError``.
-    """
-    from google.genai import models as sdk_models
-
-    serialize = getattr(sdk_models, "_GenerateContentConfig_to_vertex", None)
-    api_client = getattr(client, "_api_client", None)
-    if serialize is None or api_client is None:
-        return
-    try:
-        serialize(api_client, config, {})
-    except ValueError as exc:
-        raise GoogleConfigError(
-            "invalid_model_params",
-            f"model_params.json holds a setting the google-genai SDK will not send to Vertex AI: "
-            f"{exc}",
-        ) from exc
 
 
 def _is_gemini(model: str) -> bool:
