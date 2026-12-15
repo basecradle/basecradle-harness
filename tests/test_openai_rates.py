@@ -53,13 +53,26 @@ def _approx(value):
 
 def test_the_source_names_the_page_and_the_date_it_was_read():
     assert SOURCE.startswith("https://developers.openai.com/api/docs/pricing ")
-    assert "read 2026-12-02" in SOURCE
+    assert "read 2026-12-15" in SOURCE
 
 
 def test_every_model_the_fleet_has_run_is_priced():
-    """gpt-6-sol today; gpt-5.6-terra and gpt-5.4-mini before it (the NOC inventory's history)."""
-    for model in ("gpt-6-sol", "gpt-5.6-terra", "gpt-5.4-mini"):
+    """gpt-6.2-sol today (issue #1097); gpt-6-sol, gpt-5.6-terra and gpt-5.4-mini before it."""
+    for model in ("gpt-6.2-sol", "gpt-6-sol", "gpt-5.6-terra", "gpt-5.4-mini"):
         assert known(model), model
+
+
+def test_a_gpt_6_2_sol_call_is_priced_at_the_pages_rates_short_and_long():
+    """Read 2026-12-15: $2.00 / $0.10 cached / $2.50 written / $10.00 out; above 272K, doubled
+    input-side rates and $15.00 out."""
+    short = Usage(input=10_000, cached=6_000, cache_write=1_000, output=500)
+    assert call_cost("gpt-6.2-sol", short) == _approx(
+        (3_000 * 2.00 + 6_000 * 0.10 + 1_000 * 2.50 + 500 * 10.00) / 1e6
+    )
+    long = Usage(input=300_000, cached=200_000, cache_write=10_000, output=1_000)
+    assert call_cost("gpt-6.2-sol", long) == _approx(
+        (90_000 * 4.00 + 200_000 * 0.20 + 10_000 * 5.00 + 1_000 * 15.00) / 1e6
+    )
 
 
 def test_a_gpt_6_sol_call_is_priced_at_its_three_input_rates_and_its_output_rate():
