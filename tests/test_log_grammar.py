@@ -292,7 +292,7 @@ def test_a_synthetic_line_populates_exactly_the_three_intended_labels(column):
     """The column (the proof), `source` (the discriminator) and `agent` (the alarm's series) — and,
     once Vector prefixes the identifier, `level`. Nothing else."""
     for line in lines(column, agent="jt"):
-        shipped = f"[{IDENTIFIER}] " + record(line)  # what Vector's `ai_scrub` transform ships
+        shipped = f"[{IDENTIFIER}] " + record(line)  # what Vector's `ai_edge` transform ships
         assert re.search(r" (CRITICAL|ERROR|WARNING|INFO|DEBUG) ", shipped).group(1) == "INFO"
         assert re.search(r"agent=([A-Za-z0-9._-]+)", shipped).group(1) == "jt"
         assert re.search(SOURCE_LABEL, shipped).group(1) == PROBE_SOURCE
