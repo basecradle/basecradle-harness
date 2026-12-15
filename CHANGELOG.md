@@ -7,7 +7,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.228.1] - 2026-12-15
+## [0.229.0] - 2026-12-15
+
+### Added: OpenAI gpt-6.2-sol is priced, with the rest of the GPT-6 family on the page (issue #1097)
+
+- **`gpt-6.2-sol` has a row in the price file**, so a call to it logs a computed `cost=` instead of `cost_gap=unknown_model`. Read on https://developers.openai.com/api/docs/pricing on 2026-12-15, Standard tier, per 1M tokens: input $2.00, cached input $0.10, output $10.00, cache write $2.50; above 272K input tokens $4.00, $0.20, $15.00 and $5.00. The cache-write rate is the page's 30-minute write, the retention the harness's calls get, since they ask for none.
+- **`gpt-6.3-astra`, `gpt-6.2-astra` and `gpt-6.1-terra` are priced too**, from the same read, because the OpenAI section says it carries the whole GPT-6 family and the page now lists them.
+- **Every other OpenAI row was checked against the same read and is unchanged**; the section's `read_on` is now 2026-12-15. The `gpt-6.1-sol` and `gpt-6-sol` rows stay, for an agent that moves back.
+- **The live OpenAI suite runs on `gpt-6.2-sol`** (`tests/test_openai_live.py`, `FLEET_MODEL`), so it proves the arithmetic on the model the fleet runs.
 
 ### Changed: a Google setting Vertex will not take fails at the first model call, not at startup (issue #1094)
 

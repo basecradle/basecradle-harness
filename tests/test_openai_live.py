@@ -147,7 +147,7 @@ def test_the_live_line_names_the_call_by_openais_own_id(surface, prefix, caplog)
 # count is proven non-zero on a prompt long enough to be written, so a misspelt field cannot price
 # every write as ordinary input and still pass.
 
-FLEET_MODEL = "gpt-6-sol"
+FLEET_MODEL = "gpt-6.2-sol"
 
 
 def _line(caplog, head):

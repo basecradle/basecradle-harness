@@ -70,7 +70,7 @@
       }
     },
     "openai": {
-      "source": {"url": "https://developers.openai.com/api/docs/pricing", "note": "Standard tier", "read_on": "2026-12-02"},
+      "source": {"url": "https://developers.openai.com/api/docs/pricing", "note": "Standard tier", "read_on": "2026-12-15"},
       "note": "Every OpenAI model the fleet runs or has run, with the rest of the GPT-6 and GPT-5.6 families beside them. The -pro models are left out: the page states them no cached-input rate. The token-billed transcription models carry the one input rate the page states for them (no separate audio-input row). gpt-image-1.5 is no longer on the page (read 2026-12-02); its row keeps the rates read on 2026-10-07, and whisper-1 is the page's \"Whisper\" row.",
       "priced_host": "api.openai.com",
       "model_key": {"last_path_segment": false, "strip_suffix": "-\\d{4}-\\d{2}-\\d{2}$"},
@@ -82,6 +82,22 @@
         "gpt-6-astra": {
           "short": {"input": 10.0, "cached": 1.0, "output": 50.0, "cache_write": 12.5},
           "long": {"input": 20.0, "cached": 2.0, "output": 75.0, "cache_write": 25.0}
+        },
+        "gpt-6.3-astra": {
+          "short": {"input": 8.0, "cached": 0.4, "output": 40.0, "cache_write": 10.0},
+          "long": {"input": 16.0, "cached": 0.8, "output": 60.0, "cache_write": 20.0}
+        },
+        "gpt-6.2-astra": {
+          "short": {"input": 8.0, "cached": 0.4, "output": 40.0, "cache_write": 10.0},
+          "long": {"input": 16.0, "cached": 0.8, "output": 60.0, "cache_write": 20.0}
+        },
+        "gpt-6.2-sol": {
+          "short": {"input": 2.0, "cached": 0.1, "output": 10.0, "cache_write": 2.5},
+          "long": {"input": 4.0, "cached": 0.2, "output": 15.0, "cache_write": 5.0}
+        },
+        "gpt-6.1-terra": {
+          "short": {"input": 1.0, "cached": 0.05, "output": 5.0, "cache_write": 1.25},
+          "long": {"input": 2.0, "cached": 0.1, "output": 7.5, "cache_write": 2.5}
         },
         "gpt-6.1-sol": {
           "short": {"input": 2.0, "cached": 0.1, "output": 10.0, "cache_write": 2.5},
