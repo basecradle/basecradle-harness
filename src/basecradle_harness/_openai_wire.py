@@ -331,7 +331,7 @@ def message_from_responses(data: Mapping[str, Any]) -> Message:
     A server-side tool item (`_is_server_tool_item`) is, however, **recorded**: one `ServerToolUse`
     per item — the tool's name and what it ran on (a search's query, a page's URL, the code) — so a
     later wake can see that it ran (issue #727). The items themselves are not kept by the harness:
-    inside one wake, OpenAI's own stored response carries them to the next step
+    inside one turn, OpenAI's own stored response carries them to the next step
     (`_openai.OpenAIProvider`, issue #1099), and every other endpoint gets the record alone.
 
     When the turn ran code, the executed source + output-file handles are surfaced on the

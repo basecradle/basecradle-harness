@@ -24,30 +24,36 @@ the same ``openai`` client at ``api.x.ai`` (issue #163) — see `basecradle_harn
 it absent, constructing this adapter raises a clear "no LLM, by design" error rather than a
 bare ``ModuleNotFoundError`` deep in a wake.
 
-The harness owns history, and inside one wake OpenAI itself continues its own stored response
--------------------------------------------------------------------------------------------
+The harness owns history, and inside one turn OpenAI itself continues its own stored response
+--------------------------------------------------------------------------------------------
 The transcript, the server-tool record and everything persisted are the harness's, and every
 endpoint but one is sent the whole conversation on every call. The one is **OpenAI itself** (the
-``openai`` vendor, on the Responses surface, at OpenAI's own host), and only inside one wake (issue
-#1099). A Responses call that ran a web search or code keeps what it found (the page text the
-model read, the code's output) and the model's reasoning only in OpenAI's **stored response**: the
-items in a reply name a search's query and sources and never its text. Sent back rendered as text
-and calls, as every later step used to be, the next step could not see what the last one found and
-searched again (measured: 12 of 12 steps, and 10 of 12 with every output item replayed); it also
-called the agent's own tool again in some runs, a duplicate action for a tool that posts.
+``openai`` vendor, on the Responses surface, at OpenAI's own host), and only between the steps of
+one turn's tool loop (issue #1099). A Responses call that ran a web search or code keeps what it
+found (the page text the model read, the code's output) and the model's reasoning only in OpenAI's
+**stored response**: the items in a reply name a search's query and sources and never its text.
+Sent back rendered as text and calls, as every later step used to be, the next step could not see
+what the last one found and searched again (measured: 12 of 12 steps, and 10 of 12 with every
+output item replayed); it also called the agent's own tool again in some runs, a duplicate action
+for a tool that posts.
 
 So the adapter remembers its last reply (`_Chain`: the `Message`, its response id, a digest of the
 rendered input it answered, and the reply as rendered), and a call whose input opens with exactly
 that input followed by that same reply sends ``previous_response_id`` and only the items after it.
 Anything else (compaction, an elision, an edited turn, another session on this adapter, a
-summarizer's call) is sent whole, as before, and starts a new chain from its answer. The id is never
-written down, so a later wake, or one resumed after a crash, starts with a full send. A refused id
-(OpenAI names ``previous_response_id`` as the fault: a response not found, not stored, or not
-continuable) sends the same step once in full, says so on one line, and ends chaining for the rest
-of this adapter's life. ``store: false`` in the operator's tuning means no chain. Timeouts, the
-context attribution and the compaction trigger are judged on the whole conversation as before, and
-``tokens_in`` already counts the whole chain. Nothing new is stored at OpenAI: the adapter sends no
-``store``, so OpenAI keeps each response for its default 30 days, as it did before.
+summarizer's call, a new turn, whose brief is spliced in afresh) is sent whole, as before, and
+starts a new chain from its answer. The id is never written down, so a later wake, or one resumed
+after a crash, starts with a full send. A chained step OpenAI refuses for its
+``previous_response_id`` (a response not found, not stored, or not continuable) or for its length
+(the stored chain carries what the transcript does not, so it can outgrow the window first) is sent
+once in full, says so on one line, and ends chaining for the rest of this adapter's life.
+``store: false`` in the operator's tuning means no chain. Timeouts are fitted on the whole
+conversation, chained or not. ``tokens_in`` is OpenAI's count of what the call read, and on a
+chained step that includes what it stored (the search text, earlier reasoning), so it reads higher
+than a whole send of the same transcript would (measured: about 8,700 against 4,700 after one
+search), almost all of it cached; the compaction trigger reads that count, as it reads every
+call's. Nothing new is stored at OpenAI: the adapter sends no ``store``, so OpenAI keeps each
+response for its default 30 days, as it did before.
 
 Cost — stated where the endpoint states it, computed where OpenAI states none
 -----------------------------------------------------------------------------
@@ -667,7 +673,7 @@ class OpenAIProvider:
         #: (only where a user turn follows it, every other one a labelled user turn). Declared by
         #: the operator with ``AI_SYSTEM_TURNS``, never inferred from the vendor or the model name.
         self.system_turns = system_turns
-        #: Whether this client continues OpenAI's stored responses inside a wake (issue #1099): only
+        #: Whether this client continues OpenAI's stored responses inside a turn (issue #1099): only
         #: the ``openai`` vendor, on Responses, at OpenAI's own host, and never under ``store: false``
         #: or a ``conversation`` of the caller's. An equality on the known vendor, so Refuseless, the
         #: xAI profile, OpenRouter and every generic vendor are sent what they were always sent.
@@ -831,11 +837,15 @@ class OpenAIProvider:
             with self._mapped_errors():
                 response = self._client.responses.create(**payload)
         except ProviderAPIError as exc:
-            if tail is None or not _refuses_previous(exc):
+            if tail is None or not (
+                _refuses_previous(exc) or isinstance(exc, ProviderContextLengthError)
+            ):
                 raise
-            # The stored response cannot be continued: send this step whole, as every step was sent
-            # before chaining, and stop chaining for this adapter's life so a refusal that holds
-            # (an organization that stores nothing) costs one request, not one per step.
+            # The stored response cannot be continued, or the chain (which carries the search text
+            # and reasoning the transcript does not) outgrew the window: send this step whole, as
+            # every step was sent before chaining, and stop chaining for this adapter's life so a
+            # refusal that holds (an organization that stores nothing) costs one request, not one
+            # per step. A whole send that overflows too is the engine's to handle, as always.
             _log.warning(
                 "OpenAI would not continue stored response %s (%s); sent this step whole, and "
                 "every later step of this wake is sent whole",

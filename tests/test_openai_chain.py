@@ -221,18 +221,26 @@ def test_a_reply_with_nothing_after_it_is_sent_whole(router):
 
 
 def test_the_timeout_is_fitted_on_the_whole_conversation(router):
+    """The tail is a few hundred characters; the budget is the whole conversation's, chained or not.
+
+    The opening turn is long enough that the whole conversation's fit is minutes above the tail's,
+    so a fit on the tail alone would read a different budget.
+    """
     bodies(router, searched_then_called(), answered(), searched_then_called(THIRD), answered())
-    chained, whole = provider(), provider()
-    messages = conversation()
+    long = [Message.system("You are Nova."), Message.user("Read this. " + "x" * 400_000)]
+    chained, whole, tail_only = provider(), provider(), provider()
+    messages = list(long)
     reply = chained.chat(messages)
     continue_after(messages, reply)
     chained.chat(messages)
-    whole.chat(conversation())
+    whole.chat(list(long))
     whole.chat(messages)
 
     assert chained.last_timeout == whole.last_timeout
-    chained.close()
-    whole.close()
+    tail_only._timeout_args(messages[2:], None)
+    assert tail_only.last_timeout < whole.last_timeout
+    for adapter in (chained, whole, tail_only):
+        adapter.close()
 
 
 # --- a refused id ---------------------------------------------------------------------------------
@@ -274,7 +282,8 @@ def test_a_refused_id_sends_the_step_once_in_full_and_stops_chaining(router, cap
     assert sent(route, 1)["previous_response_id"] == FIRST
     assert "previous_response_id" not in sent(route, 2)
     # The same step, whole: the opening turns, the reply, its result and the step note.
-    assert sent(route, 2)["input"][:2] == sent(route, 0)["input"]
+    first = sent(route, 0)["input"]
+    assert sent(route, 2)["input"][: len(first)] == first
     assert sent(route, 2)["input"][3:] == sent(route, 1)["input"]
     assert len(sent(route, 2)["input"]) == 5
     assert "previous_response_id" not in sent(route, 3)
@@ -321,6 +330,62 @@ def test_a_wake_goes_on_through_a_refused_id(router):
     assert final.content == "Recorded 3.65.0."
     assert tool.calls == 1
     assert len(route.calls) == 3
+    assert sent(route, 1)["previous_response_id"] == FIRST
+    assert "previous_response_id" not in sent(route, 2)
+    first = sent(route, 0)["input"]
+    assert sent(route, 2)["input"][: len(first)] == first
+
+
+def test_a_chained_step_past_the_window_is_sent_once_in_full(router, caplog):
+    """The chain carries the search text and reasoning the transcript does not, so it can outgrow
+    the window before the transcript does; the step is then sent whole, never failed."""
+    route = router.post(URL).mock(
+        side_effect=[
+            httpx.Response(200, json=searched_then_called()),
+            httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "Your input exceeds the context window of this model.",
+                        "type": "invalid_request_error",
+                        "param": "input",
+                        "code": "context_length_exceeded",
+                    }
+                },
+            ),
+            httpx.Response(200, json=answered()),
+        ]
+    )
+    adapter = provider()
+    messages = conversation()
+    reply = adapter.chat(messages)
+    caplog.set_level(logging.WARNING, logger="basecradle_harness")
+
+    assert adapter.chat(continue_after(messages, reply)).content == "Recorded 3.65.0."
+
+    assert sent(route, 1)["previous_response_id"] == FIRST
+    assert "previous_response_id" not in sent(route, 2)
+    assert len(sent(route, 2)["input"]) == 5
+    assert [r for r in caplog.records if "stored response" in r.getMessage()]
+    adapter.close()
+
+
+def test_a_whole_send_past_the_window_is_raised_as_it_always_was(router):
+    from basecradle_harness._exceptions import ProviderContextLengthError
+
+    router.post(URL).mock(
+        return_value=httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Your input exceeds the context window of this model.",
+                    "code": "context_length_exceeded",
+                }
+            },
+        )
+    )
+    with pytest.raises(ProviderContextLengthError):
+        provider().chat(conversation())
 
 
 # --- what the engine appends lands after the reply --------------------------------------------
@@ -397,3 +462,71 @@ def test_a_caller_that_stores_nothing_or_names_a_conversation_never_chains(route
 
 def test_the_config_layer_owns_the_chain_fields():
     assert {"previous_response_id", "conversation"} <= _OWNED_OPENAI
+
+
+# --- through the config layer ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def openai_env(monkeypatch, tmp_path):
+    """An OpenAI agent as a wake builds it, with a config home of its own for model_params.json."""
+    monkeypatch.setenv("AI_PROVIDER", "openai")
+    monkeypatch.setenv("AI_SDK", "openai")
+    monkeypatch.setenv("AI_MODEL", MODEL)
+    monkeypatch.setenv("AI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("BASECRADLE_CONFIG_HOME", str(tmp_path))
+    for var in ("AI_SDK_SURFACE", "AI_BASE_URL", "AI_SYSTEM_TURNS"):
+        monkeypatch.delenv(var, raising=False)
+    return tmp_path
+
+
+def _built(home, params):
+    from basecradle_harness._basecradle import _config_from_env, _provider_from_config
+
+    if params is not None:
+        (home / "model_params.json").write_text(json.dumps(params))
+    return _provider_from_config(*_config_from_env(), default_output_tokens=32768)
+
+
+@pytest.mark.parametrize(
+    ("params", "chains"),
+    [
+        (None, True),
+        ({"store": False}, False),
+        ({"extra_body": {"store": False}}, False),
+        ({"previous_response_id": "resp_0193a8e2f00d7e11a2b3c4d5e6f70819"}, True),
+    ],
+    ids=["no_tuning", "store_false", "store_false_in_extra_body", "a_fixed_id_is_dropped"],
+)
+def test_a_wakes_openai_brain_chains_unless_its_tuning_stores_nothing(
+    router, openai_env, params, chains
+):
+    route = bodies(router, searched_then_called(), answered())
+    adapter = _built(openai_env, params)
+    messages = conversation()
+    reply = adapter.chat(messages)
+
+    adapter.chat(continue_after(messages, reply))
+
+    # A fixed id in the tuning is never sent: the first call carries none.
+    assert "previous_response_id" not in sent(route, 0)
+    assert ("previous_response_id" in sent(route, 1)) is chains
+    if chains:
+        assert sent(route, 1)["previous_response_id"] == FIRST
+    adapter.close()
+
+
+def test_a_chain_holds_when_the_model_takes_system_turns_only_before_a_user_turn(router):
+    """``AI_SYSTEM_TURNS=before_user`` relabels the step note, the same way on every call."""
+    route = bodies(router, searched_then_called(), answered())
+    adapter = provider(system_turns="before_user")
+    messages = conversation()
+    messages.append(Message.system("Step 1 of 24."))
+    reply = adapter.chat(messages)
+
+    adapter.chat(continue_after(messages, reply))
+
+    assert sent(route, 0)["input"][-1]["role"] == "user"
+    assert sent(route, 1)["previous_response_id"] == FIRST
+    assert [item.get("role") for item in sent(route, 1)["input"]] == [None, "user"]
+    adapter.close()

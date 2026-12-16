@@ -1071,10 +1071,11 @@ _OWNED_OPENAI = frozenset(
         # looks like it is asking for. The warning is the point.
         "prompt_cache_key",
         # Which stored response a call continues (issue #1099): the adapter's own chain, inside one
-        # wake, at OpenAI only. A static id here would graft every session of every wake onto one
+        # turn, at OpenAI only. A static id here would graft every session of every wake onto one
         # old response, and OpenAI's `conversation` (which a call cannot carry beside an id) would
-        # append every session on the box to one server-side conversation. Owned, so either is a
-        # warning and never a request.
+        # append every session on the box to one server-side conversation. Owned, so either at the
+        # top level is a warning and never a request. Inside `extra_body` it is sent as written, as
+        # everything there is, and the adapter then never chains.
         "previous_response_id",
         "conversation",
         # What the adapter's `tuning` names (issue #564) — set by this layer, which alone can still
