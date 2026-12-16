@@ -302,3 +302,60 @@ def test_a_cache_write_is_reported_and_priced_at_the_write_rate():
     assert call.cost - as_plain_input == pytest.approx(
         usage.cache_write * (tier.cache_write - tier.input) / 1e6
     )
+
+
+# --- a wake continues OpenAI's stored response (issue #1099) --------------------------------------
+
+
+@pytest.mark.skipif(not KEY, reason="set AI_API_KEY to run the live OpenAI probe")
+def test_a_step_after_a_search_runs_no_search_again(caplog):
+    """A search, then the agent's own tool, then the answer: only the first step searches.
+
+    Before the chain every later step was sent the search as text and calls, which never carries
+    the page text the model read, so it searched again (12 of 12 in the issue's measurement). By
+    value: every ``web_search`` line names the first call's ``generation_id``, and there are later
+    calls for one to have named.
+    """
+    from basecradle_harness import Engine, Tool, ToolRegistry
+
+    class Record(Tool):
+        name = "record"
+        description = "Records a version string."
+        parameters = {
+            "type": "object",
+            "properties": {"version": {"type": "string"}},
+            "required": ["version"],
+        }
+        calls = 0
+
+        def run(self, version):
+            Record.calls += 1
+            return "recorded"
+
+    registry = ToolRegistry()
+    registry.register(Record())
+    provider = OpenAIProvider(
+        model=FLEET_MODEL,
+        api_key=KEY,
+        surface="responses",
+        max_retries=0,
+        builtin_tools=["web_search"],
+    )
+    prompt = (
+        "Web search the newest version of the openai package on PyPI. Then call record with that "
+        "version. After record answers, reply with one line stating the version again."
+    )
+    try:
+        with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+            Engine(provider, registry).run([Message.user(prompt)])
+    finally:
+        provider.close()
+
+    lines = [r.getMessage() for r in caplog.records]
+    calls = [fields_of(m)["generation_id"] for m in lines if m.startswith("llm provider=")]
+    searches = [
+        fields_of(m)["generation_id"] for m in lines if m.startswith("tool name=web_search ")
+    ]
+    assert len(calls) >= 2 and Record.calls == 1, lines
+    assert searches and set(searches) == {calls[0]}, lines
+    assert not [m for m in lines if "would not continue stored response" in m]

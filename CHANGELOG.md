@@ -7,6 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.230.0] - 2026-12-15
+
+### Changed: an OpenAI agent's later steps continue its stored response, so it stops searching again (issue #1099)
+
+- **Inside one wake, each step after the first continues OpenAI's own stored response.** On OpenAI itself (the `openai` vendor, the Responses surface, at `api.openai.com`), a step whose conversation opens with exactly the input the last reply answered, followed by that reply, sends `previous_response_id` and only what came after it: the tool results, the step note, the server-tool record. Every other call is sent whole, as before.
+- **Why:** a search's page text, a code run's output and the model's reasoning live only in OpenAI's stored response. Sent back as text and calls, the next step could not see what the last one found. Through the harness, on `gpt-6.2-sol`, a search followed by the agent's own tool searched again on the next step in 4 of 6 runs sent whole, and in one of them called the tool four times; continued, 0 of 6, and the tool ran once each time.
+- **The harness still owns history.** The transcript, the server-tool record and memory are unchanged. The response id is held for the wake and never written down, so a later wake, or one resumed after a crash, starts with a full send. Compaction, an elision, an edited turn, a renamed call id or another session's conversation sends the step whole and starts a new chain.
+- **A refused id never fails a wake.** When OpenAI refuses the call for its `previous_response_id` (not found, not stored), the same step is sent once in full, one WARNING says so, and every later step of that wake is sent whole.
+- **Only OpenAI.** Refuseless, the xAI profile, OpenRouter and every generic vendor are sent exactly what they were sent before, and so is an OpenAI-vendor client aimed at any other host. `"store": false` (in `model_params.json` or its `extra_body`) means no chain.
+- **Timeouts, the context attribution line and the compaction trigger are judged on the whole conversation**, as before. `tokens_in` already counted the whole chain, and cost is unchanged: OpenAI bills the earlier tokens as input either way.
+- **`previous_response_id` and `conversation` in `model_params.json` are dropped with a warning**, as other harness-owned keys are: a fixed id would graft every session onto one old response.
+
 ## [0.229.0] - 2026-12-15
 
 ### Added: OpenAI gpt-6.2-sol is priced, with the rest of the GPT-6 family on the page (issue #1097)

@@ -24,8 +24,30 @@ the same ``openai`` client at ``api.x.ai`` (issue #163) — see `basecradle_harn
 it absent, constructing this adapter raises a clear "no LLM, by design" error rather than a
 bare ``ModuleNotFoundError`` deep in a wake.
 
-Stateless per turn, like the wire it speaks: the full conversation is sent every call and the
-harness owns history, so Responses' server-side state (``previous_response_id``) is unused.
+The harness owns history, and inside one wake OpenAI itself continues its own stored response
+-------------------------------------------------------------------------------------------
+The transcript, the server-tool record and everything persisted are the harness's, and every
+endpoint but one is sent the whole conversation on every call. The one is **OpenAI itself** (the
+``openai`` vendor, on the Responses surface, at OpenAI's own host), and only inside one wake (issue
+#1099). A Responses call that ran a web search or code keeps what it found (the page text the
+model read, the code's output) and the model's reasoning only in OpenAI's **stored response**: the
+items in a reply name a search's query and sources and never its text. Sent back rendered as text
+and calls, as every later step used to be, the next step could not see what the last one found and
+searched again (measured: 12 of 12 steps, and 10 of 12 with every output item replayed); it also
+called the agent's own tool again in some runs, a duplicate action for a tool that posts.
+
+So the adapter remembers its last reply (`_Chain`: the `Message`, its response id, a digest of the
+rendered input it answered, and the reply as rendered), and a call whose input opens with exactly
+that input followed by that same reply sends ``previous_response_id`` and only the items after it.
+Anything else (compaction, an elision, an edited turn, another session on this adapter, a
+summarizer's call) is sent whole, as before, and starts a new chain from its answer. The id is never
+written down, so a later wake, or one resumed after a crash, starts with a full send. A refused id
+(OpenAI names ``previous_response_id`` as the fault: a response not found, not stored, or not
+continuable) sends the same step once in full, says so on one line, and ends chaining for the rest
+of this adapter's life. ``store: false`` in the operator's tuning means no chain. Timeouts, the
+context attribution and the compaction trigger are judged on the whole conversation as before, and
+``tokens_in`` already counts the whole chain. Nothing new is stored at OpenAI: the adapter sends no
+``store``, so OpenAI keeps each response for its default 30 days, as it did before.
 
 Cost — stated where the endpoint states it, computed where OpenAI states none
 -----------------------------------------------------------------------------
@@ -221,6 +243,46 @@ _AFFINITY: dict[tuple[str, str], _Affinity | None] = {
     ("refuseless", "chat"): None,
     ("refuseless", "responses"): None,
 }
+
+
+#: The request field naming the stored response a call continues, and what OpenAI names as the
+#: fault when it will not continue one (``error.param``, measured 2026-12-15 on three refusals: an
+#: id not found, an id of the wrong shape, a response that was never stored).
+PREVIOUS_RESPONSE = "previous_response_id"
+
+
+@dataclass(frozen=True)
+class _Chain:
+    """The last reply this adapter returned, and what continuing it requires (issue #1099).
+
+    `reply` is the `Message` itself, found again by identity; `response_id` the stored response
+    that answered; `prefix` a digest of the rendered input that response was produced on; and
+    `answer` a digest of the reply as `message_to_input` rendered it when it was returned. A later
+    input continues it only when its items up to the reply hash to `prefix` and the reply still
+    hashes to `answer` (a call id the engine renamed changes it): then everything OpenAI stored for that response is exactly what the
+    harness would have sent, and more (the search text, the code output, the reasoning).
+    """
+
+    reply: Message
+    response_id: str
+    prefix: str
+    answer: str
+
+
+def _digest(items: Sequence[Mapping[str, Any]]) -> str:
+    """A digest of rendered input items, in the characters they are sent in."""
+    text = json.dumps(list(items), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _refuses_previous(exc: ProviderAPIError) -> bool:
+    """Whether OpenAI refused the call for its ``previous_response_id`` and nothing else."""
+    try:
+        data = json.loads(exc.body or "")
+    except ValueError:
+        return False
+    error = data.get("error") if isinstance(data, dict) else None
+    return isinstance(error, dict) and error.get("param") == PREVIOUS_RESPONSE
 
 
 #: How long after a failed read of a vendor's models list the next ask may read it again, doubling
@@ -605,6 +667,24 @@ class OpenAIProvider:
         #: (only where a user turn follows it, every other one a labelled user turn). Declared by
         #: the operator with ``AI_SYSTEM_TURNS``, never inferred from the vendor or the model name.
         self.system_turns = system_turns
+        #: Whether this client continues OpenAI's stored responses inside a wake (issue #1099): only
+        #: the ``openai`` vendor, on Responses, at OpenAI's own host, and never under ``store: false``
+        #: or a ``conversation`` of the caller's. An equality on the known vendor, so Refuseless, the
+        #: xAI profile, OpenRouter and every generic vendor are sent what they were always sent.
+        self._chains = (
+            provider == "openai"
+            and surface == "responses"
+            and priced_host(self.base_url)
+            and not any(
+                params.get("store", True) is False
+                or PREVIOUS_RESPONSE in params
+                or "conversation" in params
+                for params in (default_params, extra_body or {})
+            )
+        )
+        #: The last reply and what continuing it requires (`_Chain`), or ``None``. Held for this
+        #: adapter's life (one wake) and never written down.
+        self._chain: _Chain | None = None
         #: The cost gaps already stated this wake (an unknown model, an unpriced host, a container),
         #: so each WARNING is written once per adapter — one wake — rather than once per call.
         self._gaps_stated: set[str] = set()
@@ -725,7 +805,9 @@ class OpenAIProvider:
     ) -> Message:
         payload: dict[str, Any] = dict(self._default_params)
         payload["model"] = self.model
-        payload["input"] = [item for m in messages for item in message_to_input(m)]
+        per_message = [message_to_input(m) for m in messages]
+        items = [item for rendered in per_message for item in rendered]
+        payload["input"] = items
         wire_tools = [self._with_code_container(spec) for spec in self._builtin_tools]
         if tools:
             wire_tools.extend(function_tool_to_responses(t) for t in tools)
@@ -737,10 +819,35 @@ class OpenAIProvider:
         # over anything a library caller passed at construction (the operator's `model_params.json`
         # never gets this far — `_basecradle._OWNED_OPENAI` strips it with a warning first).
         payload.update(self._affinity_args())
+        # Fitted on the whole conversation, chained or not: the stored response is read again at
+        # OpenAI, so the work the call asks for is the same however few items it carries.
         payload.update(self._timeout_args(messages, tools))
+        tail = self._continued(messages, per_message)
+        if tail is not None:
+            payload["input"] = tail
+            payload[PREVIOUS_RESPONSE] = self._chain.response_id  # type: ignore[union-attr]
         started = time.monotonic()
-        with self._mapped_errors():
-            response = self._client.responses.create(**payload)
+        try:
+            with self._mapped_errors():
+                response = self._client.responses.create(**payload)
+        except ProviderAPIError as exc:
+            if tail is None or not _refuses_previous(exc):
+                raise
+            # The stored response cannot be continued: send this step whole, as every step was sent
+            # before chaining, and stop chaining for this adapter's life so a refusal that holds
+            # (an organization that stores nothing) costs one request, not one per step.
+            _log.warning(
+                "OpenAI would not continue stored response %s (%s); sent this step whole, and "
+                "every later step of this wake is sent whole",
+                payload[PREVIOUS_RESPONSE],
+                exc,
+            )
+            self._chains, self._chain = False, None
+            payload["input"] = items
+            del payload[PREVIOUS_RESPONSE]
+            started = time.monotonic()
+            with self._mapped_errors():
+                response = self._client.responses.create(**payload)
         seconds = time.monotonic() - started
         data = response.model_dump()
         # Read before the line is written, so the one billed line says whether it could be (#782).
@@ -754,7 +861,45 @@ class OpenAIProvider:
         self._log_server_tools(data)
         if unreadable is not None:
             raise unreadable
+        self._remember(reply, data, items)  # type: ignore[arg-type]
         return reply  # type: ignore[return-value]
+
+    def _continued(
+        self, messages: Sequence[Message], per_message: Sequence[Sequence[Mapping[str, Any]]]
+    ) -> list[dict[str, Any]] | None:
+        """The items after the last reply, when this input continues it; else ``None`` (#1099).
+
+        The reply is found by identity, and everything before it must hash to the input it was
+        produced on and the reply itself to what it was. Any change there (compaction, an elision,
+        an edited turn, a renamed call id, another session's conversation) is a full send. ``None``
+        too when nothing follows the reply, which is not a continuation.
+        """
+        chain = self._chain
+        if not self._chains or chain is None:
+            return None
+        index = next((i for i, m in enumerate(messages) if m is chain.reply), None)
+        if index is None:
+            return None
+        before = [item for rendered in per_message[:index] for item in rendered]
+        if _digest(before) != chain.prefix or _digest(per_message[index]) != chain.answer:
+            return None
+        tail = [dict(item) for rendered in per_message[index + 1 :] for item in rendered]
+        return tail or None
+
+    def _remember(
+        self, reply: Message, data: Mapping[str, Any], items: list[dict[str, Any]]
+    ) -> None:
+        """Keep `reply` as the chain's end, when this client chains and OpenAI named its response."""
+        response_id = data.get("id")
+        if not self._chains or not isinstance(response_id, str) or not response_id:
+            self._chain = None
+            return
+        self._chain = _Chain(
+            reply=reply,
+            response_id=response_id,
+            prefix=_digest(items),
+            answer=_digest(message_to_input(reply)),
+        )
 
     def _with_code_container(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Inject the live ``container`` into the ``code_interpreter`` built-in, per turn.

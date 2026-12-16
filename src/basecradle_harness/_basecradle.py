@@ -1070,6 +1070,13 @@ _OWNED_OPENAI = frozenset(
         # the same thing, herding unrelated prefixes onto one server and defeating the affinity it
         # looks like it is asking for. The warning is the point.
         "prompt_cache_key",
+        # Which stored response a call continues (issue #1099): the adapter's own chain, inside one
+        # wake, at OpenAI only. A static id here would graft every session of every wake onto one
+        # old response, and OpenAI's `conversation` (which a call cannot carry beside an id) would
+        # append every session on the box to one server-side conversation. Owned, so either is a
+        # warning and never a request.
+        "previous_response_id",
+        "conversation",
         # What the adapter's `tuning` names (issue #564) — set by this layer, which alone can still
         # tell the operator's keys from the harness's inside the merged `extra_body`/`extra_headers`.
         # A real constructor arg, so owning it is what makes a stray key a warning, not a TypeError.
