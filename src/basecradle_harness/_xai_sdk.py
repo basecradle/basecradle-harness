@@ -72,12 +72,34 @@ id**; unbound, nothing is sent — never a fabricated value, which would read as
 to xAI on every call. The reasoning, and why OpenRouter's rejected session pin (issue #372) is the
 opposite situation rather than a precedent against this, lives in `_caching`.
 
-Stateless per turn: the full conversation is sent every call and the harness owns history.
+The full conversation is sent every call and the harness owns history; inside one turn, each reply
+goes back as xAI returned it
+-------------------------------------------------------------------------------------------------
+xAI runs its server-side tools (web search, code execution) inside one call and returns only their
+invocations, never what they found. A reply sent back as its text and client calls, as every later
+step used to be, left the next step unable to see what the last one found, so it often ran the
+code again, sometimes searched again, and once called the agent's own tool a second time
+(measured on ``grok-4.7``, 2026-12-15, issue #1099: one harness step 1, then step 2 sent two ways
+from it, 8 times; the harness's rendering re-ran code in 5, re-searched in 1, re-called the tool in
+1; the raw response sent back, none in any).
+
+xAI documents two ways to continue a conversation that mixed server-side and client-side tools:
+``store_messages=True`` with ``previous_response_id``, which stores the conversation at xAI, and
+``use_encrypted_content=True`` with the whole response appended, which stores nothing. This adapter
+takes the second. Every call asks for ``use_encrypted_content``, and each reply's raw ``Response`` is
+kept for the adapter's life (one wake), never written down. A later call sends a kept reply back
+with the SDK's own ``chat.append(response)`` (carrying its encrypted reasoning and tool output) when
+everything before it renders exactly as the input that reply was produced on, and the reply itself
+renders as it did; otherwise it is rendered as text and calls, as before, and so is every kept reply
+after it. So compaction, an edited turn, a renamed call id, a new turn (whose brief is spliced in
+afresh) or a later wake all fall back to the rendering. An operator's own ``store_messages``,
+``previous_response_id`` or ``use_encrypted_content: false`` in ``model_params.json`` turns it off.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -332,6 +354,17 @@ class XaiSdkProvider:
         #: than once per turn.
         self._refused_tools: dict[str, str] = {}
         self._default_params = default_params
+        #: Whether replies go back as xAI returned them (issue #1099): unless the operator chose
+        #: another continuation (``store_messages``, ``previous_response_id``) or turned encrypted
+        #: content off, in which case a raw reply would carry no tool output to send.
+        self._replays = (
+            not any(key in default_params for key in ("store_messages", "previous_response_id"))
+            and default_params.get("use_encrypted_content", True) is not False
+        )
+        #: Each reply this adapter returned, by identity: the `Message`, the raw ``Response``, a
+        #: digest of the rendered input it was produced on, and a digest of the reply as rendered.
+        #: Pruned to the replies the conversation still holds on every call, never written down.
+        self._replies: dict[int, tuple[Message, Any, str, str]] = {}
         self._xai = require_xai_sdk()
         if client is not None:
             self._client = client
@@ -355,7 +388,10 @@ class XaiSdkProvider:
         chat_mod = self._xai.chat
         payload: dict[str, Any] = dict(self._default_params)
         payload["model"] = self.model
-        payload["messages"] = [self._to_wire(m, chat_mod) for m in messages]
+        rendered = [self._to_wire(m, chat_mod) for m in messages]
+        payload["messages"] = self._replayed(messages, rendered)
+        if self._replays:
+            payload.setdefault("use_encrypted_content", True)
         if self._conversation:
             # Telemetry only, and named here so nobody re-derives 0.110.0's mistake from the code:
             # `xai-sdk` 1.19.0 takes `conversation_id` as its own keyword, keeps it beside the
@@ -444,7 +480,44 @@ class XaiSdkProvider:
         )
         if unreadable is not None:
             raise unreadable
+        if self._replays:
+            self._replies[id(reply)] = (
+                reply,  # type: ignore[assignment]
+                response,
+                _digest(rendered),
+                _digest([self._to_wire(reply, chat_mod)]),  # type: ignore[arg-type]
+            )
         return reply  # type: ignore[return-value]
+
+    def _replayed(self, messages: Sequence[Message], rendered: list[Any]) -> list[Any]:
+        """`rendered`, with each kept reply whose input is unchanged swapped for its raw response.
+
+        A kept reply goes back raw only while everything before it renders exactly as the input it
+        was produced on and it renders as it did. A change anywhere before a reply is inside the
+        prefix of every reply after it, so once one is rendered, every later one is too, and a raw
+        reply is never sent after a prefix that changed. Replies the conversation no longer holds
+        are forgotten here; the dict holds each kept `Message`, so its `id` names only it.
+        """
+        if not self._replays:
+            return rendered
+        sent: list[Any] = []
+        present: set[int] = set()
+        running = hashlib.sha256()
+        for message, wire in zip(messages, rendered, strict=True):
+            kept = self._replies.get(id(message))
+            if kept is not None:
+                present.add(id(message))
+            if (
+                kept is not None
+                and running.copy().hexdigest() == kept[2]
+                and _digest([wire]) == kept[3]
+            ):
+                sent.append(kept[1])
+            else:
+                sent.append(wire)
+            running.update(_wire_bytes(wire))
+        self._replies = {key: kept for key, kept in self._replies.items() if key in present}
+        return sent
 
     def _server_tallies(self, response: Any) -> dict[str, ServerToolTally]:
         """Each server-side tool's uses on this call, and the first one xAI reports did not finish.
@@ -517,9 +590,17 @@ class XaiSdkProvider:
                 # The `pop` also settles the documented precedence — ``tools`` is harness-owned, so a
                 # value that reached `default_params` never wins, in this branch as in the other.
                 payload.pop("tools", None)
+            # The leading run of rendered messages goes in at creation, exactly as it always did;
+            # a reply kept raw, and everything after it, is added through the SDK's own `append`,
+            # which is how xAI documents sending a response back (issue #1099).
+            items = payload.get("messages") or []
+            proto = chat_mod.chat_pb2.Message
+            cut = next((i for i, m in enumerate(items) if not isinstance(m, proto)), len(items))
             try:
                 with self._mapped_errors():
-                    conversation = client.chat.create(**payload)
+                    conversation = client.chat.create(**{**payload, "messages": items[:cut]})
+                    for item in items[cut:]:
+                        conversation.append(item)
                     return conversation.sample()
             except ProviderToolSchemaError as exc:
                 name = exc.tool_name
@@ -1037,3 +1118,16 @@ def _enum_name(enum: Any, value: Any, prefix: str) -> str:
     except (ValueError, TypeError):
         return f"{prefix.lower()}{value}"
     return name.removeprefix(prefix).lower()
+
+
+def _wire_bytes(message: Any) -> bytes:
+    """A rendered message's bytes, the same for the same message on every call."""
+    return message.SerializeToString(deterministic=True)
+
+
+def _digest(messages: Sequence[Any]) -> str:
+    """A digest of rendered messages, in order."""
+    digest = hashlib.sha256()
+    for message in messages:
+        digest.update(_wire_bytes(message))
+    return digest.hexdigest()
