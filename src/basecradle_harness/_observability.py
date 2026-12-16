@@ -53,12 +53,15 @@ from __future__ import annotations
 
 import contextlib
 import getpass
+import itertools
 import logging
 import math
 import numbers
 import os
 import re
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -112,7 +115,7 @@ NO_COLOR_ENV = "NO_COLOR"
 #:
 #: This is the second half of the color contract and the reason it lives in `kv` rather than at a
 #: call site: `outcome` is a *closed* vocabulary written by several emitters (`_wake`'s bookend,
-#: the `tool` line, the `llm` line), so coloring it by value in one place means every `outcome=` token in
+#: the `tool end` line, the `llm end` line), so coloring it by value in one place means every `outcome=` token in
 #: the stream reads the same, and a third emitter gets it right by construction. A value outside the
 #: vocabulary is left **plain** — the same honest-absence rule `cost` and `endpoint` keep: an
 #: unrecognized verdict is not guessed at a color.
@@ -122,7 +125,7 @@ NO_COLOR_ENV = "NO_COLOR"
 #: out and pastes into a query — and coloring them would put escape bytes inside the very tokens the
 #: line exists to hand over.
 _VERDICT_VALUES: dict[str, dict[str, str]] = {
-    # The `llm` line's verdicts (issue #782) join the vocabulary: a final failure reads as an error
+    # The `llm end` line's verdicts (issue #782) join the vocabulary: a final failure reads as an error
     # does, and the three degradations (retried, refused, unusable) as the warning they are.
     "outcome": {
         "ok": GREEN,
@@ -468,7 +471,7 @@ DELIVERY_ID_ENV = "BASECRADLE_DELIVERY_ID"
 #: under a details block on the HTTP wires and flat on the xAI proto). First hit wins, so one
 #: reader serves every adapter and a provider that reports nothing logs nothing.
 #:
-#: **Every field means one thing on every vendor** (`docs/telemetry.md` → ``llm``, issue #759): a
+#: **Every field means one thing on every vendor** (`docs/telemetry.md` → ``llm end``, issue #759): a
 #: vendor whose own numbers mean something else — Anthropic's prompt in three disjoint parts,
 #: Google's tool-use prompt reported apart, xAI's reasoning reported apart from its completion —
 #: is translated into this vocabulary once, at its own adapter's boundary, and never branched on
@@ -501,7 +504,7 @@ _TOKEN_FIELDS: dict[str, tuple[tuple[str, ...], ...]] = {
     ),
 }
 
-#: The fields `token_counts` renders, in the `llm` line's order: ``tokens_total`` sits between
+#: The fields `token_counts` renders, in the `llm end` line's order: ``tokens_total`` sits between
 #: the two it sums, where the line has always carried it.
 _TOKEN_ORDER = (
     "tokens_in",
@@ -570,7 +573,7 @@ def cost_basis(cost: Any) -> str | None:
 _BYOK_FIELDS: tuple[tuple[str, ...], ...] = (("is_byok",),)
 _UPSTREAM_COST_FIELDS: tuple[tuple[str, ...], ...] = (("cost_details", "upstream_inference_cost"),)
 
-#: The ``billing=`` value a BYOK call carries on its `llm` line: the dollar figure in ``cost=`` is
+#: The ``billing=`` value a BYOK call carries on its `llm end` line: the dollar figure in ``cost=`` is
 #: on the provider's own invoice, not on OpenRouter's credits (issue #653). **A stable literal** —
 #: the NOC's extraction keys on it — and the only value the field takes: a call billed the ordinary
 #: way carries no ``billing=``, so its line is byte-identical to what it was before the field
@@ -667,10 +670,11 @@ def head(text: str, color: str) -> Rendered:
 
     Which lines get a head, and it is a rule rather than a list: **a head is colored when it states
     a verdict about a unit of work** — did it start, end, fail, get skipped, get blocked, recover —
-    and left plain when it names a *fact*: ``llm``, ``tool``, ``unspoken``, ``posted``,
-    ``step``, ``memory``, ``context …``. Color everything and the signal is gone; and those
-    fact-heads are also the anchors the fleet dashboard extracts on (`` llm provider=``,
-    `` tool name=``, `` unspoken timeline=``), which a head span would sit inside.
+    and left plain when it names a *fact*: ``llm start``, ``llm end``, ``tool start``,
+    ``tool end``, ``unspoken``, ``posted``, ``step``, ``memory``, ``context …``. Color everything
+    and the signal is gone; and those fact-heads are also the anchors the fleet dashboard extracts
+    on (``llm (?:end )?provider=``, ``tool (?:end )?name=``, `` unspoken timeline=``), which a head
+    span would sit inside.
     """
     return Rendered(f"{color}{text}{RESET}" if color_enabled() else text)
 
@@ -818,12 +822,12 @@ MAIN = "main"
 MEMORY = "memory"
 HELPER = "helper"
 
-#: The verdict on one model-call attempt: the ``outcome=`` **every** `llm` line carries (issue
+#: The verdict on one model-call attempt: the ``outcome=`` **every** `llm end` line carries (issue
 #: #782). Before it, one unit of work (a model call) was described on four heads at four outcomes
 #: (`llm`, ``llm retry``, ``llm refused``, and nothing at all for a brain call that raised), so a
 #: producer with no wake had nowhere to put a failure. Now the head says *what* (a model call) and
 #: this field says *how it ended*, with the fields each outcome requires (`docs/telemetry.md` →
-#: ``llm`` → Outcomes):
+#: ``llm end`` → Outcomes):
 #:
 #: - ``ok``: the vendor answered and the answer was used.
 #: - ``refused``: the vendor refused the content. That is its final word, and the call was billed.
@@ -887,7 +891,7 @@ class WorkContext:
     step: str | None = None
 
 
-#: The ambient `WorkContext`, for `capture_llm_call`'s reason: the `llm` line is written inside the
+#: The ambient `WorkContext`, for `capture_llm_call`'s reason: the `llm end` line is written inside the
 #: provider adapter, layers below the wake and the engine that know where the call sits, so
 #: threading two parameters through every adapter would be the alternative.
 #: The default is one shared, frozen instance: nothing can mutate it in place.
@@ -921,6 +925,138 @@ def _work_fields() -> dict[str, str | None]:
     return {"timeline": work.timeline, "delivery": work.delivery, "step": work.step}
 
 
+#: Where every ``call=`` comes from (issue #1102): one counter for the process, and so for the wake,
+#: which is one process. A model-call attempt and a tool use draw from the same counter, so a value
+#: names one unit of work whichever head carries it.
+_CALL_IDS = itertools.count(1)
+_CALL_IDS_LOCK = threading.Lock()
+
+
+def new_call() -> str:
+    """A fresh ``call=`` value: short, and unique within the process that writes it.
+
+    The one place one is minted. A start line takes one, and its end carries the same value; an end
+    that stands alone, with nothing seen to start (a vendor's server-side tool, a call refused before
+    it ran), takes a fresh one, so every end can be told from every other.
+    """
+    with _CALL_IDS_LOCK:
+        return str(next(_CALL_IDS))
+
+
+#: The ``reason`` of an end written because the wake was stopped (SIGTERM, the router's
+#: ``stop-wake``) while the attempt or the tool was running: the work was cut off, not judged.
+STOPPED = "stopped"
+
+
+@dataclass
+class _Attempt:
+    """One model-call attempt that has written its `llm start` and may not yet have its `llm end`."""
+
+    call: str
+    provider: str
+    model: str
+    purpose: str
+    kind: str | None
+    began: float
+    ended: bool = False
+
+
+#: The attempt whose request is in flight in this context, inside `llm_attempt`; ``None`` outside
+#: one. An `llm end` written inside the block is that attempt's end (`log_llm_call`), which is what
+#: lets an adapter write its line exactly as it did before the pair existed.
+_ATTEMPT: ContextVar[_Attempt | None] = ContextVar("llm_attempt", default=None)
+
+
+@contextmanager
+def llm_attempt(
+    *, provider: str, model: str, purpose: str | None = None, kind: str | None = None
+) -> Iterator[str]:
+    """Write one attempt's `llm start`, and make every `llm end` written inside the block its end.
+
+    The one helper every model request is made inside (issue #1102): an adapter wraps the request
+    that goes to its vendor and the line it writes about the answer, and nothing else. Yields the
+    attempt's ``call=``.
+
+    **Every start has exactly one end, and this is what holds it.** Four ways out of the block:
+
+    - **The adapter wrote its line inside it**: that line is the end (``ok``, ``refused``,
+      ``fallback``). Nothing more is written.
+    - **A capturing caller will write it** (`capture_llm_call`): the adapter's line was held back,
+      and the caller's one line names this ``call`` (`LlmCall.call`).
+    - **An exception left it**: the attempt brought back no usable answer, and the caller decides
+      what happens next (retry, or give up), so the caller's decision line is the end. The
+      exception carries the ``call`` out (`stamp_call`), and `_retry.diagnostics` puts it on that
+      line, as it puts the ``generation_id`` there. An attempt the vendor answered and the adapter
+      could not read already ended on its billed ``fallback`` line, and the decision about it
+      names the same ``call``.
+    - **The wake was stopped inside it** (a `BaseException` that is not an `Exception`: SIGTERM's
+      `_stop.WakeStopped`, a ``KeyboardInterrupt``): no caller is left to decide anything, so the
+      end is written here, ``outcome=failed reason=stopped``, and the stop goes on unwinding.
+
+    `purpose` and `kind` default to what a `capture_llm_call` around the call says, else to the
+    brain's (``main``, no kind), the same reading `log_llm_call` makes of a line with no purpose.
+    """
+    captured = _CAPTURE.get()
+    if purpose is None:
+        purpose, kind = (captured.purpose, captured.kind) if captured is not None else (MAIN, kind)
+    elif captured is not None:
+        # A caller naming its own purpose writes its own line and is never captured (`log_llm_call`).
+        captured = None
+    attempt = _Attempt(new_call(), provider, model, purpose, kind, time.monotonic())
+    if captured is not None:
+        captured.call = attempt.call
+    work = _WORK.get()
+    _log.info(
+        "llm start %s",
+        kv(
+            provider=provider,
+            purpose=purpose,
+            kind=kind,
+            model=model,
+            timeline=work.timeline,
+            delivery=work.delivery,
+            step=work.step,
+            call=attempt.call,
+        ),
+    )
+    token = _ATTEMPT.set(attempt)
+    try:
+        yield attempt.call
+    except Exception as exc:
+        stamp_call(exc, attempt.call)
+        raise
+    except BaseException:
+        if not attempt.ended:
+            log_llm_call(
+                provider=provider,
+                model=model,
+                seconds=time.monotonic() - attempt.began,
+                purpose=purpose,
+                kind=kind,
+                outcome=FAILED,
+                reason=STOPPED,
+                call=attempt.call,
+                level=logging.WARNING,
+            )
+        raise
+    finally:
+        _ATTEMPT.reset(token)
+
+
+def stamp_call(error: BaseException, call: str) -> BaseException:
+    """`error` carrying `call` as its ``llm_call``, unless an inner attempt already stamped one.
+
+    How an attempt that raised hands its ``call=`` to the decision line its caller writes
+    (`_retry.diagnostics`), the way `stamp_generation_id` hands over the vendor's id.
+    """
+    if getattr(error, "llm_call", None) is None:
+        try:
+            error.llm_call = call  # type: ignore[attr-defined]
+        except AttributeError:  # a slotted third-party exception: observability never breaks a turn
+            pass
+    return error
+
+
 @dataclass
 class LlmCall:
     """What an adapter recorded about a call whose line its **caller** will write.
@@ -935,7 +1071,7 @@ class LlmCall:
     judges the *answer* with: a describer whose clip description stopped at ``length`` did not
     describe the clip, and the line it writes says so as ``reason=truncated outcome=fallback``,
     which is the fact worth grepping. Rendering the raw vendor word as well would add a field to a
-    byte-frozen grammar to say the same thing in three vendors' spellings.
+    contract-held grammar to say the same thing in three vendors' spellings.
     """
 
     provider: str | None = None
@@ -957,6 +1093,12 @@ class LlmCall:
     #: What the caller is using the model for: the ``purpose=`` of its line. Set by
     #: `capture_llm_call`.
     purpose: str = HELPER
+    #: The job within that purpose (``image.describe``), for the attempt's `llm start`. Set by
+    #: `capture_llm_call`.
+    kind: str | None = None
+    #: The ``call=`` of the attempt the adapter made inside the block (`llm_attempt`), which the
+    #: caller's one line carries as its end. ``None`` when no request went out.
+    call: str | None = None
 
 
 #: The capture handle for the model call currently in flight, or ``None`` — which is the ordinary
@@ -969,8 +1111,8 @@ _CAPTURE: ContextVar[LlmCall | None] = ContextVar("llm_capture", default=None)
 
 
 @contextmanager
-def capture_llm_call(purpose: str = HELPER) -> Iterator[LlmCall]:
-    """Hold back the `llm` line an adapter would emit, so its caller writes the one line instead.
+def capture_llm_call(purpose: str = HELPER, kind: str | None = None) -> Iterator[LlmCall]:
+    """Hold back the `llm end` line an adapter would emit, so its caller writes the one line instead.
 
     The seam a **non-brain** model call wraps its provider call in (issue #485). Inside this block
     `log_llm_call` **records instead of emitting**, and the caller emits once — with a
@@ -979,13 +1121,14 @@ def capture_llm_call(purpose: str = HELPER) -> Iterator[LlmCall]:
     That split is the whole reason this exists. An adapter's line is written the instant the vendor
     answers, and only the caller can tell an answer that is *usable* from one that is empty or
     malformed. Letting the adapter emit and then adding a second line for the bad answer would put
-    **two** `llm` lines on one attempt — double-counting the call, double-counting its dollar, and
+    **two** `llm end` lines on one attempt — double-counting the call, double-counting its dollar, and
     (worse) leaving the good path with no ``outcome=`` at all, since an adapter has no notion of
     one. One attempt, one line, one outcome.
 
-    Yields the `LlmCall` the adapter fills; if the call raises, it comes back empty. `purpose` is
-    the caller's (``helper`` for the describer, the only capturing caller), carried on the record so
-    a line the adapter itself writes for the call — a refusal — names the same purpose.
+    Yields the `LlmCall` the adapter fills; if the call raises, it comes back empty but for the
+    attempt's ``call``. `purpose` and `kind` are the caller's (``helper`` for the describer, the only
+    capturing caller), carried on the record so the attempt's `llm start` and a line the adapter
+    itself writes for the call (a refusal) name the same purpose.
 
     **Wrap exactly one model call, on this thread, and nothing else.** Three properties of an
     ambient capture fail invisibly otherwise, and they are stated rather than left to be
@@ -996,7 +1139,7 @@ def capture_llm_call(purpose: str = HELPER) -> Iterator[LlmCall]:
     second. No shipped adapter does any of the three — that is the assumption to re-check before
     adding one.
     """
-    call = LlmCall(purpose=purpose)
+    call = LlmCall(purpose=purpose, kind=kind)
     token = _CAPTURE.set(call)
     try:
         yield call
@@ -1012,7 +1155,7 @@ _TALLY: ContextVar[list[dict[str, Any]] | None] = ContextVar("llm_tally", defaul
 
 @contextmanager
 def tally_llm_calls() -> Iterator[list[dict[str, Any]]]:
-    """Collect, as data, what every `llm` line written inside the block says.
+    """Collect, as data, what every `llm end` line written inside the block says.
 
     For a caller that reports the model calls it drove rather than journaling them, the brain check
     (issue #947). Nothing about the line changes: it is written exactly as it would be, and the
@@ -1077,9 +1220,10 @@ def log_llm_call(
     detail: str | None = None,
     extra: Mapping[str, Any] | None = None,
     generation_id: str | None = None,
+    call: str | None = None,
     level: int = logging.INFO,
 ) -> None:
-    """**One `llm` line per model-call attempt, whatever the outcome** — the whole grammar.
+    """**One `llm end` line per model-call attempt, whatever the outcome** — the whole grammar.
 
     Every provider adapter calls this around its own SDK call, so the LLM leg of a wake is
     visible on every provider rather than only where someone remembered to instrument it. Since
@@ -1088,7 +1232,7 @@ def log_llm_call(
     ``purpose=`` naming what the model was doing for the agent.
 
     Before that they were three families built three ways — the brain on this head, the reranker on
-    a private ``mempalace rerank`` head, and the describer on a plain ``llm`` line **indistinguishable
+    a private ``mempalace rerank`` head, and the describer on a plain ``llm end`` line **indistinguishable
     from the brain's**, so a second model's spend read as the first's. One grammar is what lets a
     dashboard split them; the fields are spelled identically across all three so one grep syntax
     reads them all.
@@ -1096,18 +1240,27 @@ def log_llm_call(
     **And one line whatever the outcome** (issue #782): ``outcome`` is on every line, ``ok`` when
     nobody judged the call. A retried attempt (`log_llm_retry`), a refusal (``outcome=refused`` with
     the vendor's ``category``), a caller's ``fallback`` and a final ``failed`` all ride this head,
-    each with the fields its outcome requires (`docs/telemetry.md` → ``llm`` → Outcomes), so a
+    each with the fields its outcome requires (`docs/telemetry.md` → ``llm end`` → Outcomes), so a
     producer with no wake has somewhere to put a failure. The wake context (`WorkContext`) rides
     every line made inside a wake.
 
-    **The head is byte-frozen at** ``llm provider=``. It is the fleet dashboard's anchor for the
-    whole family (and the denominator of its extraction alarm), so a purpose is added *inside* the
-    line and never spelled as a new head.
+    **The head is** ``llm end``, **and** ``provider=`` **is always its first field** (issue #1102).
+    The NOC's columns and alarms and Better Stack's queries match ``llm (?:end )?provider=``, the
+    fleet's anchor for every model call, so a purpose is added *inside* the line and never spelled as
+    a new head, and no field is ever put before ``provider``. The attempt's start is its own line,
+    `llm_attempt`'s ``llm start``, which no reader counts.
+
+    **``call`` joins the end to its start.** A line written inside an `llm_attempt` block is that
+    attempt's end and takes its ``call``; a decision line about an attempt that raised takes the
+    ``call`` the exception carried out of the block (in `extra`, from `_retry.diagnostics`); an end
+    nothing was seen to start (a call refused before any request, such as a reranker with no key)
+    stands alone with a fresh one (`new_call`). It is rendered after the caller's extras and the
+    wake context, before ``generation_id``.
 
     **Field order is the contract** and matches what the NOC's column regexes were written against:
     ``provider purpose kind endpoint residency model duration tokens_in tokens_out tokens_total
     cached_tokens cache_write_tokens tokens_reasoning cost cost_basis cost_gap outcome reason detail`` then any purpose-specific `extra` (the reranker's ``surface``/``pool``/
-    ``picked``), and last of all ``generation_id`` — the vendor's own id for the call (issue #634),
+    ``picked``), the wake context, ``call``, and last of all ``generation_id`` — the vendor's own id for the call (issue #634),
     rendered last so that no column written before it moves — and then, after even that,
     ``billing=byok`` on a call the provider billed directly (issue #653, `BYOK_BILLING`), for the
     same reason. `kv` drops whatever is ``None``, so a call with nothing to report is byte-identical
@@ -1148,6 +1301,12 @@ def log_llm_call(
     config-class reranker fault is ERROR and a runtime one WARNING, while a call that worked is
     INFO.
     """
+    # `attempt` is this line's own field (``1/3``); the attempt in flight is `in_flight`.
+    in_flight = _ATTEMPT.get()
+    if call is None:
+        call = (extra or {}).get("call")
+    if call is None and in_flight is not None and not in_flight.ended:
+        call = in_flight.call
     captured = _CAPTURE.get()
     if captured is not None and purpose is None:
         # Inside `capture_llm_call`: record what only this adapter knows and let the caller write
@@ -1160,6 +1319,10 @@ def log_llm_call(
         captured.finish_reason, captured.generation_id = finish_reason, generation_id
         captured.outcome, captured.category = outcome, slug(category)
         return
+    if call is None:
+        call = new_call()  # an end nothing was seen to start: it stands alone (`new_call`)
+    if in_flight is not None and in_flight.call == call:
+        in_flight.ended = True
     if purpose is None:
         purpose = MAIN
     if outcome is None:
@@ -1195,7 +1358,7 @@ def log_llm_call(
     )
     _log.log(
         level,
-        "llm %s",
+        "llm end %s",
         kv(
             provider=provider,
             purpose=purpose,
@@ -1213,18 +1376,20 @@ def log_llm_call(
             attempt=attempt,
             reason=reason,
             detail=detail,
-            **_trailing(extra, generation_id, usage),
+            **_trailing(extra, call, generation_id, usage),
         ),
     )
 
 
 def _trailing(
-    extra: Mapping[str, Any] | None, generation: str | None, usage: Any
+    extra: Mapping[str, Any] | None, call: str, generation: str | None, usage: Any
 ) -> dict[str, Any]:
-    """The `llm` line's tail: `extra`, the wake context, ``generation_id``, then ``billing``.
+    """The `llm end` line's tail: `extra`, the wake context, ``call``, ``generation_id``, ``billing``.
 
     The wake context (``timeline``, ``delivery``, ``step``: `WorkContext`, issue #782) follows the
-    caller's own extras, so every field the NOC already extracted stays ahead of it.
+    caller's own extras, so every field the NOC already extracted stays ahead of it. ``call``
+    (issue #1102) follows the context, and replaces one carried in `extra` (a decision line's
+    `diagnostics`), for `_generation_last`'s reason.
 
     ``billing`` names who bills the ``cost=`` on the line, and is stated only where the vendor said
     the call ran on the operator's own key (`byok`). It is rendered after everything, so on a BYOK
@@ -1234,7 +1399,10 @@ def _trailing(
     """
     # The context fills only what it knows, so a caller's own value for a key it leaves empty stands.
     known = {key: value for key, value in _work_fields().items() if value is not None}
-    fields = _generation_last({**(extra or {}), **known}, generation)
+    fields = {**(extra or {}), **known}
+    fields.pop("call", None)
+    fields["call"] = call
+    fields = _generation_last(fields, generation)
     fields.pop("billing", None)
     fields["billing"] = BYOK_BILLING if byok(usage) else None
     return fields
@@ -1265,10 +1433,10 @@ def log_llm_retry(
     diagnostics: Mapping[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> None:
-    """One WARNING `llm` line, ``outcome=retrying``, per failed attempt about to be retried.
+    """One WARNING `llm end` line, ``outcome=retrying``, per failed attempt about to be retried.
 
     Since issue #782 a retry is an **outcome of the call, not a head of its own**: it was ``llm
-    retry``, which kept a refused attempt out of every column keyed on `` llm provider=`` by having
+    retry``, which kept a refused attempt out of every column keyed on `` llm provider=`` (the head's spelling then) by having
     a word in between. The NOC now counts a call as a line on that head whose ``outcome`` is not
     ``retrying`` or ``failed`` (basecradle-noc#1212), which is the same split stated as a verdict
     instead of as a spelling, and which a builder or any other producer can write too.
@@ -1305,7 +1473,7 @@ def log_llm_retry(
     )
 
 
-#: Who ran a tool, as the ``executor=`` field of its `tool` line says (`docs/telemetry.md` → Tools).
+#: Who ran a tool, as the ``executor=`` field of its `tool end` line says (`docs/telemetry.md` → Tools).
 #: The harness's own tool classes, a tool an MCP server serves through the harness's proxy, and a
 #: tool the **vendor** ran server-side inside a model call — three executors, one head.
 HARNESS_EXECUTOR = "harness"
@@ -1313,7 +1481,7 @@ MCP_EXECUTOR = "mcp"
 SERVER_EXECUTOR = "server"
 
 #: The ``kind=`` a server-side tool's line carries, by the harness name of the capability — only for
-#: the shapes the contract names (`docs/telemetry.md` → ``tool`` → ``kind``). A tool absent here
+#: the shapes the contract names (`docs/telemetry.md` → ``tool end`` → ``kind``). A tool absent here
 #: (a fetch, a code run, an X search) carries no ``kind``, never an invented one.
 SERVER_TOOL_KINDS: Mapping[str, str] = {"web_search": "search.web"}
 
@@ -1351,27 +1519,28 @@ def log_tool(
     status: int | str | None = None,
     target: tuple[str, str] | None = None,
     cut_at: int | None = None,
+    call: str | None = None,
 ) -> None:
-    """**The** `tool` line — one per tool use, whoever executed it (issue #758).
+    """**The** `tool end` line — one per tool use, whoever executed it (issue #758).
 
     The engine writes it for a harness tool and an MCP tool (``executor=harness|mcp``, with the run's
     ``duration``); an adapter writes it for a tool its vendor ran inside a model call
-    (``executor=server``, no ``duration`` — the `llm` line already timed that call — the uses in
-    ``count``, and the ``generation_id`` of the call, so the tool joins to its `llm` line). A harness
+    (``executor=server``, no ``duration`` — the `llm end` line already timed that call — the uses in
+    ``count``, and the ``generation_id`` of the call, so the tool joins to its `llm end` line). A harness
     tool that bought vendor work (an image, a transcription, a grounded search) carries that work's
     ``provider``, ``kind``, ``model`` and fee, recorded on its `ToolMeter` while it ran.
 
-    Before this, a tool was two things: the engine's ``tool`` line (calls and errors) and a separate
+    Before this, a tool was two things: the engine's ``tool end`` line (calls and errors) and a separate
     ``media`` line (duration and cost), while a server-side tool wrote no tool line at all and its
-    counts sat on the `llm` line — so the fleet's *Tool Calls* and *Tool Cost* read two different
+    counts sat on the `llm end` line — so the fleet's *Tool Calls* and *Tool Cost* read two different
     definitions of "tool", and a vendor's server tool was visible only as a larger ``cost=``.
 
-    ``cost`` is the tool's **own fee** — never model tokens, which stay on the `llm` line — rendered
+    ``cost`` is the tool's **own fee** — never model tokens, which stay on the `llm end` line — rendered
     through the same `_money` formatter as every other dollar, with ``cost_basis=computed`` beside a
     `ComputedCost`. ``cost_gap`` stands where those two would on a fee the harness computes and could
     not, in the reason its once-per-wake ``cost unpriced`` line names, so every unpriced use is
     counted on its own line (issue #880) — never beside a ``cost``. A failed run (``outcome=error``) names why as a slug in ``reason``; when there is
-    foreign text to show, ``error`` writes it on a second, WARNING ``tool`` line carrying only
+    foreign text to show, ``error`` writes it on a second, WARNING ``tool end`` line carrying only
     ``name`` and ``error``, as before. A server-side failure has a vendor code and no text, so it has
     no companion and is itself written at WARNING, where a severity filter still sees it.
 
@@ -1383,11 +1552,19 @@ def log_tool(
     it is the half of a failure's explanation the error text does not carry. ``cut_at`` is the
     length, in characters, a result was cut at, recorded by `tool_cut`: the work was done and the
     agent got the head, so the line stays ``outcome=ok`` and the cut is still countable.
+
+    ``call`` is the use's, from the `tool start` its `tool_use` block wrote (issue #1102), and the
+    WARNING companion carries the same one, so a failure's text joins to its step. A use nothing was
+    seen to start stands alone with a fresh one (`new_call`): a tool the vendor ran inside a model
+    call, and a call the engine refused before it ran. ``timeline``, ``step`` and ``call`` follow the
+    fields the line always had, ahead of ``generation_id``, which stays last.
     """
+    call = call or new_call()
+    work = _WORK.get()
     failed_server = executor == SERVER_EXECUTOR and outcome == "error"
     _log.log(
         logging.WARNING if failed_server else logging.INFO,
-        "tool %s",
+        "tool end %s",
         kv(
             name=name,
             executor=executor,
@@ -1403,12 +1580,71 @@ def log_tool(
             cost=_money(cost),
             cost_basis=cost_basis(cost),
             cost_gap=cost_gap if _money(cost) is None else None,
+            timeline=work.timeline,
+            step=work.step,
+            call=call,
             generation_id=generation_id,
         ),
     )
     if error is not None:
         asked = None if target is None else f"{target[0]}:{target[1]}"
-        _log.warning("tool %s", kv(name=name, target=asked, error=error))
+        _log.warning("tool end %s", kv(name=name, target=asked, error=error, call=call))
+
+
+@dataclass
+class ToolUse:
+    """One tool use that has written its `tool start`: its ``call``, and whether it has ended."""
+
+    call: str
+    name: str
+    executor: str
+    began: float
+    ended: bool = False
+
+
+@contextmanager
+def tool_use(*, name: str, executor: str) -> Iterator[ToolUse]:
+    """Write a tool use's `tool start`, and its `tool end` if the block is left without one.
+
+    The engine runs every tool it does not refuse inside this block (issue #1102) and writes the
+    use's end through `log_tool` with ``call=use.call``, setting ``use.ended``. The start carries the
+    tool's name and who runs it, and never what it was asked to do: no argument, command, URL, query
+    or prompt reaches this line, because this function is never handed them.
+
+    Left without an end, the block writes one, so a start never outlives its use in silence: a wake
+    stopped while the tool ran (a `BaseException` that is not an `Exception`, SIGTERM's
+    `_stop.WakeStopped`) is ``outcome=error reason=stopped``, and anything else that escaped is
+    ``outcome=error reason=exception`` with its text on the WARNING companion.
+    """
+    use = ToolUse(new_call(), name, executor, time.monotonic())
+    work = _WORK.get()
+    _log.info(
+        "tool start %s",
+        kv(
+            name=name,
+            executor=executor,
+            timeline=work.timeline,
+            delivery=work.delivery,
+            step=work.step,
+            call=use.call,
+        ),
+    )
+    try:
+        yield use
+    except BaseException as exc:
+        if not use.ended:
+            stopped = not isinstance(exc, Exception)
+            use.ended = True
+            log_tool(
+                name=name,
+                executor=executor,
+                outcome="error",
+                seconds=time.monotonic() - use.began,
+                reason=STOPPED if stopped else "exception",
+                error=None if stopped else str(exc),
+                call=use.call,
+            )
+        raise
 
 
 def log_server_tool(
@@ -1422,7 +1658,7 @@ def log_server_tool(
     cost: float | None = None,
     cost_gap: str | None = None,
 ) -> None:
-    """One `tool` line for a tool the vendor ran server-side: one per model call per tool.
+    """One `tool end` line for a tool the vendor ran server-side: one per model call per tool.
 
     ``name`` is the harness's name for the capability (``web_search``, ``web_fetch``,
     ``code_execution``), never the vendor's block type; ``count`` is the uses the vendor reported on
@@ -1498,7 +1734,7 @@ def log_server_tools(
 #: Where a **router** counts the web searches it ran for a call: OpenRouter's
 #: ``usage.server_tool_use_details.web_search_requests``, on both its native SDK and the ``openai`` SDK
 #: aimed at it. OpenRouter folds the searches' fee into ``usage.cost`` and states it nowhere apart, so
-#: the count is the fact; the dollars stay on the `llm` line.
+#: the count is the fact; the dollars stay on the `llm end` line.
 _ROUTED_SEARCH_FIELDS: tuple[tuple[str, ...], ...] = (
     ("server_tool_use_details", "web_search_requests"),
 )
@@ -1572,11 +1808,11 @@ RATES_UNAVAILABLE = "rates_unavailable"
 
 
 class ToolMeter:
-    """What a harness tool's **billed vendor work** recorded while it ran, for its `tool` line.
+    """What a harness tool's **billed vendor work** recorded while it ran, for its `tool end` line.
 
     The engine opens one around every tool run (`tool_meter`); a tool that calls a vendor records
     each unit of work on it through `metered` (or `meter_tool`), and the engine writes what was
-    recorded onto the run's one `tool` line — the vendor, the shape of the work, the model, and the
+    recorded onto the run's one `tool end` line — the vendor, the shape of the work, the model, and the
     fee. A tool that buys nothing records nothing and its line is the platform tool's line it always
     was. Outside an engine (a library caller running a tool by hand) there is no meter, no tool line,
     and recording is a no-op.
@@ -1690,7 +1926,7 @@ def meter_failure(exc: Exception, *, provider: str, kind: str, model: str) -> No
     """Record that the running tool's vendor work failed — what it was buying, and the fault.
 
     The tool usually turns the error into text for the model, so the engine would otherwise read the
-    run as a success; the meter is how its ``tool`` line still says ``outcome=error`` with the
+    run as a success; the meter is how its ``tool end`` line still says ``outcome=error`` with the
     fault's slug and the vendor it failed at. A no-op outside a tool run.
     """
     meter = _METER.get()
@@ -1704,11 +1940,11 @@ def tool_failed(text: str, *, reason: str, error: str | None = None) -> str:
 
     **A tool that answers the model with its failure has still failed.** Feeding the failure back
     is how a model recovers, and it also leaves the engine holding a plain string, so without this
-    the `tool` line reads ``outcome=ok`` for a call that did nothing — and *Tool Outcomes* shows
+    the `tool end` line reads ``outcome=ok`` for a call that did nothing — and *Tool Outcomes* shows
     green for a tool failing on every call (issue #822). Read the verdict structurally, never off
     the text: a shell command or a fetched page may well begin with the word "Error".
 
-    ``reason`` is a slug from the `tool` line's vocabulary (``docs/telemetry.md``). ``error`` is what
+    ``reason`` is a slug from the `tool end` line's vocabulary (``docs/telemetry.md``). ``error`` is what
     the WARNING companion carries, the text itself when not given. Vendor work that recorded its own
     failure on the meter outranks this, since it knows the fault's precise slug. A no-op outside a
     tool run, so a tool author can write ``return tool_failed("Error: …", reason="…")`` freely.
@@ -1787,7 +2023,7 @@ def metered(*, provider: str, kind: str, model: str) -> Iterator[MeteredCall]:
     """Record one unit of a harness tool's vendor work — the tool's half of the meter.
 
     Wraps the vendor call. On a clean exit the unit is recorded with whatever charge the block set;
-    on a raise the meter keeps the failure (so the run's `tool` line says ``outcome=error`` with the
+    on a raise the meter keeps the failure (so the run's `tool end` line says ``outcome=error`` with the
     fault's slug and the vendor and model it was buying from, even when the tool turns the error into
     text for the model) and the error goes through untouched.
     """
@@ -2109,7 +2345,7 @@ def read_answer(
     """Read the vendor's answer **before** the call's line is written: ``(reply, None)`` or
     ``(None, the error)`` (issue #782).
 
-    An adapter used to write its `llm` line the moment the body arrived and read the turn out of it
+    An adapter used to write its `llm end` line the moment the body arrived and read the turn out of it
     afterwards, so an answer that could not be read (tool-call arguments cut off at the output cap,
     a malformed body) was written ``outcome=ok`` and then retried, which is one billed attempt saying
     two contradictory things. Reading first lets the one billed line say what happened: `answered`
@@ -2200,7 +2436,7 @@ def answered(error: Exception | None) -> dict[str, Any]:
 
 
 def billed(error: Exception | None, *, usage: Any = None, cost: Any = None) -> bool:
-    """Whether an attempt earns its billed `llm` line, given what `read_answer` returned (#1029).
+    """Whether an attempt earns its billed `llm end` line, given what `read_answer` returned (#1029).
 
     A billed line (``ok``, ``refused``, ``fallback``) records what the vendor did with an attempt it
     **answered**, so it needs evidence of an answer, and the evidence differs by whether the answer
@@ -2239,7 +2475,7 @@ def billed(error: Exception | None, *, usage: Any = None, cost: Any = None) -> b
 
 
 def log_answered_call(error: Exception | None, **fields: Any) -> None:
-    """An adapter's billed `llm` line for an attempt `read_answer` returned, or no line (#1029).
+    """An adapter's billed `llm end` line for an attempt `read_answer` returned, or no line (#1029).
 
     `fields` are `log_llm_call`'s, less the verdict, which `answered` adds from `error`. The line's
     own ``usage`` and ``cost`` are the evidence `billed` reads, so what decides whether the line is
@@ -2253,7 +2489,7 @@ def log_answered_call(error: Exception | None, **fields: Any) -> None:
 def generation_of(response: Any) -> Iterator[None]:
     """Stamp the response's `generation_id` on a provider error raised while reading it.
 
-    The shape of basecradle-noc#963: a body arrives, the `llm` line is written with its id, and
+    The shape of basecradle-noc#963: a body arrives, the `llm end` line is written with its id, and
     reading the turn out of it then fails (tool-call arguments cut off at the output cap) — so the
     ``outcome=retrying reason=invalid_response`` line that follows names the same generation.
     """
@@ -2333,8 +2569,8 @@ def _money(cost: Any) -> str | None:
     tool line, and any future line for a provider-billed call, all through this one formatter — so
     it is always plain decimal USD, ``cost=([0-9.]+)``-matchable, whatever the kind. That uniformity
     is load-bearing: the dashboard splits **LLM cost** from **tool cost** on the line *head*
-    (`` llm provider=`` vs everything else), not on the cost field. So the invariant is exactly that
-    ``cost=`` keeps this shape on every kind, and the `` llm provider=`` head never appears on a
+    (`` llm end provider=`` vs everything else), not on the cost field. So the invariant is exactly that
+    ``cost=`` keeps this shape on every kind, and the `` llm end provider=`` head never appears on a
     non-LLM line (a tool line begins ``tool ``). A call carries ``cost=`` **when the provider
     states the figure** (OpenRouter's ``usage.cost``, xAI's ticks) — and on the three vendors that
     state none — Google's Vertex AI, OpenAI and Anthropic — when the call's model and tier are in the

@@ -2052,7 +2052,7 @@ class WakeAgent:
         without the transcript. The end line rides a ``finally``: a wake that *crashes* is the
         one whose outcome matters most, and it still reports what it had done by then.
 
-        **Every model call made inside it names this wake** (issue #782): its `llm` line carries
+        **Every model call made inside it names this wake** (issue #782): its `llm end` line carries
         ``timeline`` and ``delivery`` (`in_wake`), whoever makes the call — the brain, a rerank, a
         describe — so a call that ended the wake can be joined to it on the board.
         """
@@ -6359,7 +6359,7 @@ def resolved_config() -> dict[str, object]:
       holds (OpenAI aimed at another host, xAI through the ``openai`` SDK), which is a brain the
       spend dashboard cannot see. A **generic** vendor (issue #670) is ``null`` too, for a different
       reason: whether it states a price is a fact about its responses that no configuration can
-      know, so the basis is not claimed — its ``llm`` line carries the vendor's ``usage.cost`` when
+      know, so the basis is not claimed — its ``llm end`` line carries the vendor's ``usage.cost`` when
       the endpoint states one (Wiro does). The last two fields are ``null`` unless the basis is
       computed. **refuseless** (issue #844) is ``"computed"`` from a price read *live*, not
       transcribed: ``cost_rates_source`` names the list it is read from at the agent's own host

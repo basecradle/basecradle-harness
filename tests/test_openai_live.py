@@ -127,7 +127,7 @@ def test_the_live_line_names_the_call_by_openais_own_id(surface, prefix, caplog)
         with caplog.at_level(logging.INFO, logger="basecradle_harness"):
             provider.chat([Message.user("Reply with exactly: pong")])
         line = next(
-            r.getMessage() for r in caplog.records if r.getMessage().startswith("llm provider=")
+            r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end provider=")
         )
         generation = fields_of(line).get("generation_id", "")
         assert generation.startswith(prefix), line
@@ -174,7 +174,7 @@ def test_a_fleet_model_turn_logs_the_tables_arithmetic_as_its_cost(caplog):
     assert expected is not None and _money(call.cost) == _money(expected)
     # The contract's shape of a priced direct call (`tests/_line_expectations.py`, issue #904).
     assert_direct_call(
-        _line(caplog, "llm provider="), provider="openai", model=FLEET_MODEL, cost="computed"
+        _line(caplog, "llm end provider="), provider="openai", model=FLEET_MODEL, cost="computed"
     )
 
 
@@ -195,14 +195,14 @@ def test_a_web_search_logs_one_priced_line_per_search_call(caplog):
     finally:
         provider.close()
 
-    line = _line(caplog, "tool name=web_search ")
+    line = _line(caplog, "tool end name=web_search ")
     fields = assert_server_tool_line(
         line,
         name="web_search",
         provider="openai",
         model=FLEET_MODEL,
         kind="search.web",
-        joins=fields_of(_line(caplog, "llm "))["generation_id"],
+        joins=fields_of(_line(caplog, "llm end "))["generation_id"],
         cost="computed",
     )
     # $10 per 1,000 *search* actions; a page read (``open_page``) is a use and not a billed search.
@@ -352,9 +352,9 @@ def test_a_step_after_a_search_runs_no_search_again(caplog):
         provider.close()
 
     lines = [r.getMessage() for r in caplog.records]
-    calls = [fields_of(m)["generation_id"] for m in lines if m.startswith("llm provider=")]
+    calls = [fields_of(m)["generation_id"] for m in lines if m.startswith("llm end provider=")]
     searches = [
-        fields_of(m)["generation_id"] for m in lines if m.startswith("tool name=web_search ")
+        fields_of(m)["generation_id"] for m in lines if m.startswith("tool end name=web_search ")
     ]
     assert len(calls) >= 2 and Record.calls == 1, lines
     assert searches and set(searches) == {calls[0]}, lines

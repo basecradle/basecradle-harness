@@ -1684,7 +1684,8 @@ def test_an_image_described_on_arrival_is_not_described_again_by_view(platform, 
     describes = [
         r.getMessage()
         for r in caplog.records
-        if r.getMessage().startswith("llm provider=") and "kind=image.describe" in r.getMessage()
+        if r.getMessage().startswith("llm end provider=")
+        and "kind=image.describe" in r.getMessage()
     ]
     assert len(describes) == 1, describes
     description = "A hand-drawn architecture diagram labelled 'wake path'."
@@ -5231,7 +5232,7 @@ def test_every_model_call_in_a_wake_names_the_wake_and_its_step(
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         agent.wake()
 
-    calls = [m for m in _lines(caplog) if m.startswith("llm provider=")]
+    calls = [m for m in _lines(caplog) if m.startswith("llm end provider=")]
     assert [m.split(" step=", 1)[1].split(" ", 1)[0] for m in calls] == ["1/24", "2/24"]
     for line in calls:
         assert f" timeline={TIMELINE_UUID} " in line and " delivery=dlv-019a4e2c7b1d " in line

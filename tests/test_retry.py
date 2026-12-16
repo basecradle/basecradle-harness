@@ -12,7 +12,7 @@ test anywhere else would fail.
 bounded; a per-retry limit with an unbounded count is the shape this replaced.
 
 **The retry line must not be read as a call.** The fleet keys its whole model-call family on the
-literal `` llm provider=``, so the NOC's own expressions are run here against real lines from the
+literal `` llm end provider=``, so the NOC's own expressions are run here against real lines from the
 real emitters. A head that *looks* safe is not the same as one checked against the regex that reads
 it — this repo has already paid for that distinction twice (issues #414, #504).
 """
@@ -66,8 +66,10 @@ from tests.conftest import is_retry
 #: it. Every column in the family is anchored on it — ``llm_calls`` (and therefore the *Log
 #: Extraction Broken* alert's denominator), ``llm_purpose``, ``llm_kind``, ``model``, ``endpoint``,
 #: ``llm_duration_s``, and the ``memory_*`` / ``helper_*`` / ``main_*`` families that AND it with a
-#: ``purpose=``. ClickHouse's ``match()`` is a partial match, which is what `re.search` is.
-LLM_CALL_GATE = r" llm provider="
+#: ``purpose=``. ClickHouse's ``match()`` is a partial match, which is what `re.search` is. Since
+#: basecradle-noc#2028 the gate reads both spellings of the head and never a start line (issue #1102);
+#: the part before the head (the severity, a color escape) is the line's own start.
+LLM_CALL_GATE = r" llm (?:end )?provider="
 PURPOSE_MEMORY = r"purpose=memory"
 PURPOSE_HELPER = r"purpose=helper"
 
@@ -78,7 +80,7 @@ MEMORY_DURATION = r"duration=([0-9.]+)s"
 RERANK_ON = r" rerank=on"
 STAGE_LABEL = r"stage=([a-z_]+)"
 SOURCE_LABEL = r"source=([A-Za-z0-9_-]+)"
-WAKE_OUTCOME_GATE = r"stage=|event=wake_end|wake end| tool name="
+WAKE_OUTCOME_GATE = r"stage=|event=wake_end|wake end| tool end name="
 
 
 def record(level: int, message: str) -> str:
@@ -390,6 +392,7 @@ def test_an_adapter_with_nothing_to_say_carries_nothing(caplog):
         "provider_code": None,
         "routing_attempt": None,
         "attempts": None,
+        "call": None,
         "generation_id": None,
     }
     with caplog.at_level(logging.DEBUG, logger="basecradle_harness"):
@@ -490,7 +493,7 @@ def test_the_retry_line_is_a_warning_and_names_its_provider(both_lines):
     """WARNING because a retry is a degradation that recovered — not an error, not routine."""
     retried, _final = both_lines
 
-    assert retried.startswith("WARNING llm provider=openrouter ")
+    assert retried.startswith("WARNING llm end provider=openrouter ")
     assert "outcome=retrying" in retried
 
 
@@ -561,7 +564,7 @@ def test_a_tool_schema_refusal_the_adapter_could_not_recover_from_is_named():
 NOC_LLM_HEAD = (
     r"^(?:.[^] ]*[]] )?(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:,.]+ )?"
     r"(?:CRITICAL|ERROR|WARNING|INFO|DEBUG) (?:basecradle_router(?:[.][a-z_]+)* )?(?:PROBE )?"
-    r"(?:[^ -~].[0-9;]*m)?llm provider="
+    r"(?:[^ -~].[0-9;]*m)?llm end provider="
 )
 NOC_NOT_A_CALL = r'^([^"]*"[^"]*")*[^"]*outcome=(retrying|failed)'
 NOC_HAS_TOKENS = r'^([^"]*"[^"]*")*[^"]*tokens_in=[0-9]+'
@@ -628,12 +631,12 @@ def test_the_noc_expressions_still_count_a_billed_unreadable_answer():
     a ``fallback``."""
     billed = record(
         logging.WARNING,
-        "llm provider=openrouter purpose=main model=z-ai/glm-5.3 duration=3.10s tokens_in=90 "
+        "llm end provider=openrouter purpose=main model=z-ai/glm-5.3 duration=3.10s tokens_in=90 "
         "tokens_out=10 tokens_total=100 outcome=fallback reason=invalid_response",
     )
     tokenless = record(
         logging.WARNING,
-        "llm provider=refuseless purpose=main model=kimi-k3.1-pro-abliterated duration=12.94s "
+        "llm end provider=refuseless purpose=main model=kimi-k3.1-pro-abliterated duration=12.94s "
         "outcome=fallback reason=invalid_response",
     )
     assert _noc_columns([billed]) == (1, 0)

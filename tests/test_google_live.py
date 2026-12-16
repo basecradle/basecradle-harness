@@ -75,7 +75,9 @@ def _provider(**tuning) -> GoogleProvider:
 
 
 def _llm_line(caplog) -> str:
-    lines = [m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm provider=")]
+    lines = [
+        m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm end provider=")
+    ]
     assert lines, "no llm line was written"
     return lines[-1]
 

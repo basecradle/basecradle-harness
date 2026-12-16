@@ -54,7 +54,7 @@ from basecradle_harness._basecradle import _provider_from_config, resolved_model
 from basecradle_harness._caching import EXPLICIT, anchor_cacheable_prefix
 from basecradle_harness._observability import TRUNCATED_FINISH_REASONS
 from tests._line_expectations import REPORTED, assert_direct_call, assert_server_tool_line
-from tests.conftest import plain, tool_lines
+from tests.conftest import plain, tool_lines, without_call
 
 MODEL = "claude-haiku-5-5"
 FAKE_KEY = "sk-ant-api03-FAKEfakeFAKEfakeFAKEfakeFAKEfakeFAKEfake-0000AA"
@@ -136,7 +136,9 @@ def body(route, index: int = -1) -> dict:
 
 def llm_lines(caplog) -> list[str]:
     return [
-        plain(m) for m in (r.getMessage() for r in caplog.records) if m.startswith("llm provider=")
+        plain(m)
+        for m in (r.getMessage() for r in caplog.records)
+        if m.startswith("llm end provider=")
     ]
 
 
@@ -742,8 +744,8 @@ def test_the_llm_line_grammar(router, provider, caplog):
     # 1,000 × $0.10 + 3,000 × $0.125 + 40,000 × $0.01 + 200 × $0.50, per million.
     cost = (1_000 * 0.10 + 3_000 * 0.125 + 40_000 * 0.01 + 200 * 0.50) / 1_000_000
     head, _, duration_and_rest = line.partition(" duration=")
-    assert head == f"llm provider=anthropic purpose=main model={MODEL}"
-    rest = duration_and_rest.split(" ", 1)[1]
+    assert head == f"llm end provider=anthropic purpose=main model={MODEL}"
+    rest = without_call(duration_and_rest.split(" ", 1)[1])
     assert rest == (
         "tokens_in=44000 tokens_out=200 tokens_total=44200 cached_tokens=40000 "
         f"cache_write_tokens=3000 cost={cost:.6f} cost_basis=computed outcome=ok "
@@ -753,14 +755,14 @@ def test_the_llm_line_grammar(router, provider, caplog):
     assert_direct_call(line, provider="anthropic", model=MODEL, cost="computed")
     assert provider.last_tokens_in == 44_000
     # Each server tool the call ran is its own `tool` line, joined to the call by its id (#758).
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=web_search executor=server provider=anthropic kind=search.web "
+            "tool end name=web_search executor=server provider=anthropic kind=search.web "
             "model=claude-haiku-5-5 count=2 outcome=ok cost=0.02 cost_basis=computed "
             "generation_id=msg_01GrammarGrammar"
         ),
         (
-            "tool name=web_fetch executor=server provider=anthropic model=claude-haiku-5-5 "
+            "tool end name=web_fetch executor=server provider=anthropic model=claude-haiku-5-5 "
             "count=1 outcome=ok generation_id=msg_01GrammarGrammar"
         ),
     ]
@@ -889,9 +891,9 @@ def test_a_proxys_web_searches_are_a_counted_gap_never_anthropics_price(router, 
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         adapter.chat([Message.user("a")])
         adapter.chat([Message.user("b")])
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=web_search executor=server provider=anthropic kind=search.web "
+            "tool end name=web_search executor=server provider=anthropic kind=search.web "
             f"model=claude-haiku-5-5 count=2 outcome=ok cost_gap=unpriced_host generation_id={id_}"
         )
         for id_ in ("msg_01ProxySearchOne", "msg_01ProxySearchTwo")
@@ -1100,11 +1102,11 @@ def test_a_server_tool_error_inside_a_200_is_its_tool_line_and_the_turn_goes_on(
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         answer = provider.chat([Message.user("search")])
     assert answer.content == "I could not search."
-    (record,) = [r for r in caplog.records if r.getMessage().startswith("tool ")]
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("tool end ")]
     assert record.levelno == logging.WARNING
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=web_search executor=server provider=anthropic kind=search.web "
+            "tool end name=web_search executor=server provider=anthropic kind=search.web "
             "model=claude-haiku-5-5 count=1 outcome=error reason=max_uses_exceeded "
             "generation_id=msg_01FakeFakeFakeFake"
         )
@@ -1141,10 +1143,10 @@ def test_a_refusal_is_final_and_logged_with_its_category(router, provider, caplo
     assert answer.content is None and not answer.tool_calls
     assert len(router.calls) == 1
     # One refused attempt, one line: the call's own, with the verdict and the category (#782).
-    (refused,) = [r for r in caplog.records if r.getMessage().startswith("llm provider=")]
+    (refused,) = [r for r in caplog.records if r.getMessage().startswith("llm end provider=")]
     assert re.fullmatch(
-        r"llm provider=anthropic purpose=main model=claude-haiku-5-5 duration=\d+\.\d\ds "
-        r"(?:\S+ )*outcome=refused category=cyber generation_id=msg_01FakeFakeFakeFake",
+        r"llm end provider=anthropic purpose=main model=claude-haiku-5-5 duration=\d+\.\d\ds "
+        r"(?:\S+ )*outcome=refused category=cyber call=\d+ generation_id=msg_01FakeFakeFakeFake",
         plain(refused.getMessage()),
     ), refused.getMessage()
     assert not [r for r in caplog.records if r.getMessage().startswith("llm refused")]
@@ -1190,9 +1192,9 @@ def test_code_execution_without_web_tools_states_the_container_gap_once(router, 
         )
     ]
     # The run itself is a code_execution line on each call, counted off its result block.
-    assert tool_lines(caplog) == 2 * [
+    assert without_call(tool_lines(caplog)) == 2 * [
         (
-            "tool name=code_execution executor=server provider=anthropic model=claude-haiku-5-5 "
+            "tool end name=code_execution executor=server provider=anthropic model=claude-haiku-5-5 "
             "count=1 outcome=ok generation_id=msg_01FakeFakeFakeFake"
         )
     ]

@@ -184,7 +184,7 @@ def _priced(router, models, *, calls: int = 1, reply: dict | None = None) -> lis
     finally:
         logger.removeHandler(handler)
     costs = [
-        re.search(r" cost=([0-9.]+)", line) for line in handler.lines if line.startswith("llm ")
+        re.search(r" cost=([0-9.]+)", line) for line in handler.lines if line.startswith("llm end ")
     ]
     return [float(found.group(1)) if found else None for found in costs]
 
@@ -382,7 +382,7 @@ def test_a_call_is_priced_from_the_list_and_the_line_says_computed(caplog):
         adapter.close()
     assert models.call_count == 1
     assert models.calls[0].request.headers["authorization"] == f"Bearer {FAKE_KEY}"
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert len(lines) == 2
     for line in lines:
         assert "provider=refuseless" in line
@@ -573,7 +573,7 @@ def test_a_wake_sends_the_call_and_one_list_read_with_the_agents_key_and_nothing
         assert body["max_tokens"] == 32768
         for field in (CACHE_KEY_FIELD, "search_parameters", "provider", "tools"):
             assert field not in body
-    llm = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    llm = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert all("cost=0.00022" in line and "cost_basis=computed" in line for line in llm)
     # The contract's shape of each line, which the live gate reads the vendor's own with (#904).
     for line in llm:
@@ -617,7 +617,7 @@ def test_a_responses_wake_sends_the_responses_call_and_nothing_vendor_specific(
             "max_tokens",
         ):
             assert field not in body
-    llm = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    llm = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert len(llm) == 2
     assert all("cost=0.00000968" in line and "cost_basis=computed" in line for line in llm)
     for line in llm:
@@ -727,7 +727,7 @@ def _priced_responses(usage: dict, pricing: dict = PLAIN) -> tuple[list[str], li
             logger.setLevel(level)
             logger.removeHandler(handler)
         assert call.call_count == 1
-    llm = [line for line in handler.lines if line.startswith("llm ")]
+    llm = [line for line in handler.lines if line.startswith("llm end ")]
     gaps = [line for line in handler.lines if line.startswith("cost unpriced")]
     return llm, gaps
 
@@ -858,7 +858,7 @@ def _wake(router, clock: _Clock, *, at: list[float], key: str = FAKE_KEY) -> lis
     finally:
         logger.removeHandler(handler)
         logger.setLevel(level)
-    return [plain(line) for line in handler.lines if line.startswith("llm ")]
+    return [plain(line) for line in handler.lines if line.startswith("llm end ")]
 
 
 def _cost_of(line: str) -> float | None:
@@ -1143,7 +1143,7 @@ def test_the_wake_across_the_outage_reads_as_what_it_was(gaps, caplog):
             adapter.chat([Message.user("hi")])
         adapter.close()
         assert models.call_count == 2
-    llm = [plain(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm ")]
+    llm = [plain(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm end ")]
     lines = llm
     assert not any("outcome=fallback" in line for line in lines)
     assert [_cost_of(line) for line in lines] == [None, None, 0.00022]
@@ -1385,7 +1385,7 @@ def test_a_gap_is_never_rendered_where_nothing_is_missing(caplog, cost, usage):
         cost=cost,
         cost_gap="rates_unavailable",
     )
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert "cost_gap" not in line
 
 
@@ -1449,7 +1449,9 @@ def test_the_describers_line_carries_the_gap(caplog):
         image = ImageContent(url="data:image/png;base64,iVBORw0KGgo=", alt="cat.png")
         assert Describer(adapter, MODEL).describe_images([image])
         adapter.close()
-    (line,) = [plain(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm ")]
+    (line,) = [
+        plain(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm end ")
+    ]
     assert "purpose=helper" in line
     assert "cost_gap=rates_unavailable" in line
     assert " cost=" not in line
@@ -1467,5 +1469,5 @@ def test_a_decision_line_never_carries_a_gap(caplog, outcome):
         reason="server_error",
         cost_gap="rates_unavailable",
     )
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert "cost_gap" not in line

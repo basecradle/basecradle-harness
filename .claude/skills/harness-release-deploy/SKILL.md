@@ -204,7 +204,7 @@ Constitution baselines: **basecradle#362** (one deployer for the fleet's machine
    1. Create a **temporary timeline** with @jt on it.
    2. Post the message (or activate the task, or post the asset) that makes @jt do the thing the
       release changed. The router wakes @jt on that event, exactly as it would for a peer.
-   3. Read that wake's own log lines on the box: the `wake` bookend, the `llm` line(s), and every
+   3. Read that wake's own log lines on the box: the `wake` bookend, the `llm end` line(s), and every
       line the release added or changed. The outcome is judged from what the log and the timeline
       show, never from the absence of an error.
    4. **Delete the timeline, once no wake on it is running**: every `wake start` naming it has

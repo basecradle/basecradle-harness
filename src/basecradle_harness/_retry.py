@@ -87,10 +87,10 @@ A retry is an outcome of the call, never a call
 -----------------------------------------------
 A failed attempt returned no answer and no usage to price, so it is not a call, carries no cost, and
 must join no series that counts calls (a vendor may still bill one that failed after it began
-generating, which no ``llm`` line can show: `docs/telemetry.md` → Outcomes). Since issue #782 it is
-written on the one ``llm`` head with ``outcome=retrying``, and the final give-up with
+generating, which no ``llm end`` line can show: `docs/telemetry.md` → Outcomes). Since issue #782 it is
+written on the one ``llm end`` head with ``outcome=retrying``, and the final give-up with
 ``outcome=failed``. The fleet counts a
-call as a line on `` llm provider=`` whose ``outcome`` is neither of those (basecradle-noc#1212), so
+call as a line on `` llm end provider=`` whose ``outcome`` is neither of those (basecradle-noc#1212), so
 the split is a verdict the line states, not a spelling that happens to dodge a regex.
 `tests/test_retry.py` runs the NOC's expressions against these lines to prove it.
 
@@ -287,7 +287,9 @@ def diagnostics(exc: object) -> dict[str, Any]:
 
     The fifth, ``generation_id``, is the vendor's own id for the failed attempt (issue #634), which
     the adapter that saw the response stamped on the error (`ProviderError.generation_id`). Both
-    emitters render it last on the line, wherever it sits in this dict.
+    emitters render it last on the line, wherever it sits in this dict. The sixth, ``call``, is the
+    harness's own id for the attempt (issue #1102), stamped as the exception left the attempt
+    (`_observability.stamp_call`), which makes this line the end of that attempt's `llm start`.
     """
     hinted = _retry_after(exc)
     return {
@@ -299,6 +301,10 @@ def diagnostics(exc: object) -> dict[str, Any]:
         # counters under one key is a dashboard nobody can read.
         "routing_attempt": getattr(exc, "routing_attempt", None),
         "attempts": getattr(exc, "routing_attempts", None),
+        # The attempt this line decides about (issue #1102): the `call=` its `llm start` wrote,
+        # carried out of `_observability.llm_attempt` on the exception. Rendered after the wake
+        # context, before `generation_id`, wherever it sits in this dict.
+        "call": getattr(exc, "llm_call", None),
         "generation_id": getattr(exc, "generation_id", None),
     }
 
@@ -316,7 +322,7 @@ class Retry:
     Args:
         provider: The endpoint vendor, for the line's ``provider=``.
         model: The model id the call was made against.
-        purpose: ``main`` / ``memory`` / ``helper`` — the same category its ``llm`` line carries.
+        purpose: ``main`` / ``memory`` / ``helper`` — the same category its ``llm end`` line carries.
         kind: The job within that category (``rerank``, ``image.describe``), where there is one.
         attempts: Total attempts including the first. The engine passes its own
             ``HARNESS_RESPONSE_RETRIES``-derived count; nothing else takes an override, because a
@@ -327,7 +333,7 @@ class Retry:
             is untouched by this change; everything else takes `RETRY_BACKOFF`.
         sleep: Injectable, so a test proves the schedule without waiting it.
         extra: The call site's own trailing fields (``surface=`` for a rerank, ``subject=`` for a
-            describe), so a retry line is greppable beside the ``llm`` line it belongs to.
+            describe), so a retry line is greppable beside the ``llm end`` line it belongs to.
     """
 
     def __init__(
@@ -488,7 +494,7 @@ def _retry_after(exc: object) -> float | None:
 
 
 def fault_slug(exc: BaseException) -> str:
-    """A provider fault → the ``reason=`` its `llm` line carries, its class by the ``config:`` prefix.
+    """A provider fault → the ``reason=`` its `llm end` line carries, its class by the ``config:`` prefix.
 
     The describer's and, since issue #782, the brain's: a brain call that ends ``outcome=failed``
     names its fault in the same words a describe does. The same taxonomy `_rerank._fault_of` draws
@@ -550,7 +556,7 @@ def log_brain_failure(
     level: int = logging.WARNING,
     extra: Mapping[str, Any] | None = None,
 ) -> None:
-    """The `llm` line, ``outcome=failed``, for a brain call that ended with no answer (issue #782).
+    """The `llm end` line, ``outcome=failed``, for a brain call that ended with no answer (issue #782).
 
     A brain call that raised used to write no line at all: the wake's failure lines, or a prose
     ERROR, were its only record, so "where did this wake die, and of what" was read off prose, and

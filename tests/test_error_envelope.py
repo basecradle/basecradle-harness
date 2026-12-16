@@ -28,6 +28,7 @@ import respx
 from basecradle_harness import Message, OpenAIProvider
 from basecradle_harness._exceptions import ProviderResponseError, ProviderTruncatedError
 from basecradle_harness._observability import billed, log_answered_call
+from tests.conftest import before_call, without_call
 
 from .conftest import plain
 from .test_openrouter import CHAT_URL as OPENROUTER_CHAT
@@ -67,7 +68,7 @@ def _refuseless(surface: str) -> OpenAIProvider:
 
 
 def _llm_lines(caplog) -> list[str]:
-    return [plain(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm ")]
+    return [plain(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm end ")]
 
 
 @ENVELOPES
@@ -190,7 +191,7 @@ def test_log_answered_call_reads_the_lines_own_usage_and_cost(caplog):
     log_answered_call(unread, provider="xai", model="grok-4.3", seconds=0.4)
     log_answered_call(None, provider="xai", model="grok-4.3", seconds=0.4)
     charged, read = _llm_lines(caplog)
-    assert " cost=0.0021 " in charged and charged.endswith(
+    assert " cost=0.0021 " in charged and before_call(charged).endswith(
         " outcome=fallback reason=invalid_response"
     )
     assert " outcome=ok" in read
@@ -246,7 +247,7 @@ def test_an_answer_cut_off_at_the_cap_keeps_its_line_with_no_usage(caplog):
             provider.chat([Message.user("hi")])
         provider.close()
     (line,) = _llm_lines(caplog)
-    assert line.endswith(
+    assert without_call(line).endswith(
         " outcome=fallback reason=truncated generation_id=chatcmpl-0123456789abcdef"
     )
 

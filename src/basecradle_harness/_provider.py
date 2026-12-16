@@ -26,7 +26,7 @@ One belongs to the delivery guarantee (issue #490):
 
 - **`last_finish_reason: str | None`** — why the endpoint stopped generating on the adapter's most
   recent call, in the vendor's own words. Recorded beside `last_tokens_in`, off the one reader every
-  adapter already feeds its `llm` line (`_observability.finish_reason`), so no adapter grows a vendor
+  adapter already feeds its `llm end` line (`_observability.finish_reason`), so no adapter grows a vendor
   branch for it. The engine reads it at exactly one moment — the reply that would **end** the turn —
   and asks one question of it (`_observability.truncated`): *did the output budget run out?* A final
   text cut off at ``length`` is a **fragment**, and the Delivery Guarantee reads a turn's terminal

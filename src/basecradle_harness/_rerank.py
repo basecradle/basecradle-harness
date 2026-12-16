@@ -96,6 +96,7 @@ from basecradle_harness._observability import (
     billed,
     call_outcome,
     generation_id,
+    llm_attempt,
     log_llm_call,
     reported_cost,
     serving_endpoint,
@@ -249,7 +250,7 @@ _SYSTEM_PROMPT = (
 
 @dataclass(frozen=True)
 class RerankReport:
-    """What one `MemPalaceReranker.rerank` said on its one ``llm`` line, kept for a caller that measures.
+    """What one `MemPalaceReranker.rerank` said on its one ``llm end`` line, kept for a caller that measures.
 
     The palace check's end-to-end mode (issue #627) runs the production reranker hundreds of times
     and has to report each call's outcome and spend, and enforce a token ceiling on that spend. Its
@@ -547,7 +548,7 @@ class MemPalaceReranker:
     def _pick(self, query: str, hits: Sequence[dict], k: int, *, surface: str) -> list[int]:
         """The model's validated 1-based picks, or ``[]`` meaning *fall back to hybrid*.
 
-        Every exit from this method is logged exactly once, on the one ``llm`` line —
+        Every exit from this method is logged exactly once, on the one ``llm end`` line —
         including the failures, and including a failure that still cost money (a call that answered
         with unusable JSON is billed, so its tokens and cost ride the line the same as a success).
         **A retried attempt does not change that count** (issue #506): a refused call returned
@@ -568,7 +569,7 @@ class MemPalaceReranker:
 
         # One bounded retry for the whole rerank (issue #506): a transient 429 cost four live
         # reranks their whole point, and every one of them cleared in about a second. `started` sits
-        # **outside** the loop on purpose — `duration=` on the one `llm` line below is what the
+        # **outside** the loop on purpose — `duration=` on the one `llm end` line below is what the
         # agent actually waited, sleeps and dead attempts included.
         retry = Retry(
             provider=PROVIDER,
@@ -591,62 +592,80 @@ class MemPalaceReranker:
                 fixed=self._timeout,
             )
             applied = budget.generation if apply_timeout(client, budget) else None
-            try:
-                # The brain adapter's mapper, reused rather than re-derived. One branch of it is
-                # worded for that caller — an unexpected-keyword `TypeError` is reframed as "a key
-                # in model_params.json", which this call site does not read. It is left as is: the
-                # six kwargs below are a fixed, typed set pinned by a wire test in the default
-                # suite, so an SDK that dropped one turns the Dependabot bump red long before a box
-                # sees it, and the outcome even then is a WARNING and plain hybrid retrieval.
-                with _ErrorMapper(self._openrouter):
-                    response = client.chat.send(
-                        http_headers=ROUTING_METADATA_HEADER,
-                        model=self.model,
-                        messages=messages,
-                        temperature=TEMPERATURE,
-                        reasoning={"effort": REASONING_EFFORT},
-                        response_format={"type": "json_object"},
-                        provider=self.routing,
+            # One attempt, start to end: its `llm start` here, and its end the line it writes
+            # below, whichever it is (issue #1102).
+            with llm_attempt(provider=PROVIDER, model=self.model, purpose=MEMORY, kind=RERANK_KIND):
+                try:
+                    # The brain adapter's mapper, reused rather than re-derived. One branch of it is
+                    # worded for that caller — an unexpected-keyword `TypeError` is reframed as "a key
+                    # in model_params.json", which this call site does not read. It is left as is: the
+                    # six kwargs below are a fixed, typed set pinned by a wire test in the default
+                    # suite, so an SDK that dropped one turns the Dependabot bump red long before a box
+                    # sees it, and the outcome even then is a WARNING and plain hybrid retrieval.
+                    with _ErrorMapper(self._openrouter):
+                        response = client.chat.send(
+                            http_headers=ROUTING_METADATA_HEADER,
+                            model=self.model,
+                            messages=messages,
+                            temperature=TEMPERATURE,
+                            reasoning={"effort": REASONING_EFFORT},
+                            response_format={"type": "json_object"},
+                            provider=self.routing,
+                        )
+                    _require_an_answer(response.model_dump())
+                except ProviderError as exc:
+                    reason, is_config = _fault_of(exc)
+                    if retry.again(
+                        exc, reason=reason, is_config=is_config, timed_out_after=applied
+                    ):
+                        # A request that reached the vendor and never answered may still be billed.
+                        uncertain += reason in ("timeout", "transport")
+                        continue
+                    self._report(
+                        surface,
+                        reason=reason,
+                        is_config=is_config,
+                        seconds=time.monotonic() - started,
+                        pool=len(hits),
+                        detail=str(exc),
+                        # The same four fields the retry lines carried, from the same function — so the
+                        # final `outcome=failed` line names the upstream that refused rather than
+                        # repeating the adapter's fixed sentence, which names nobody.
+                        diagnostics=diagnostics(exc),
+                        attempt=retry.label,
+                        uncertain_attempts=uncertain,
                     )
-                _require_an_answer(response.model_dump())
-            except ProviderError as exc:
-                reason, is_config = _fault_of(exc)
-                if retry.again(exc, reason=reason, is_config=is_config, timed_out_after=applied):
-                    # A request that reached the vendor and never answered may still be billed.
-                    uncertain += reason in ("timeout", "transport")
-                    continue
+                    return []
+                except Exception as exc:
+                    # Outside the taxonomy (a defect, by definition): it propagates as it always
+                    # did, and the attempt still ends on its own line first (issue #1102).
+                    retry.again(exc, reason="provider_error")  # counts it; never retried
+                    self._report(
+                        surface,
+                        reason="provider_error",
+                        is_config=False,
+                        seconds=time.monotonic() - started,
+                        pool=len(hits),
+                        detail=f"{type(exc).__name__}: {exc}",
+                        attempt=retry.label,
+                        uncertain_attempts=uncertain,
+                    )
+                    raise
+                data = response.model_dump()
+                picks = validated_picks(_reply_text(data), len(hits), k)
                 self._report(
                     surface,
-                    reason=reason,
-                    is_config=is_config,
+                    reason=None if picks else "parse",
+                    is_config=False,
                     seconds=time.monotonic() - started,
                     pool=len(hits),
-                    detail=str(exc),
-                    # The same four fields the retry lines carried, from the same function — so the
-                    # final `outcome=failed` line names the upstream that refused rather than
-                    # repeating the adapter's fixed sentence, which names nobody.
-                    diagnostics=diagnostics(exc),
-                    attempt=retry.label,
+                    picked=len(picks),
+                    usage=data.get("usage"),
+                    endpoint=serving_endpoint(data),
+                    generation=generation_id(data),
                     uncertain_attempts=uncertain,
                 )
-                return []
-            break
-
-        data = response.model_dump()
-        picks = validated_picks(_reply_text(data), len(hits), k)
-        self._report(
-            surface,
-            reason=None if picks else "parse",
-            is_config=False,
-            seconds=time.monotonic() - started,
-            pool=len(hits),
-            picked=len(picks),
-            usage=data.get("usage"),
-            endpoint=serving_endpoint(data),
-            generation=generation_id(data),
-            uncertain_attempts=uncertain,
-        )
-        return picks
+                return picks
 
     def _ready_client(self) -> Any:
         """The SDK client, built on first use — the one place the ``openrouter`` package is needed.
@@ -703,11 +722,11 @@ class MemPalaceReranker:
         attempt: str | None = None,
         uncertain_attempts: int = 0,
     ) -> None:
-        """The reranker's ``llm`` line — one per rerank attempt, whatever the outcome.
+        """The reranker's ``llm end`` line — one per rerank attempt, whatever the outcome.
 
-        **It is the shared `llm` line now, on the shared head** (issue #485). It used to wear a
+        **It is the shared `llm end` line now, on the shared head** (issue #485). It used to wear a
         private ``mempalace rerank`` head, because the fleet dashboard split LLM spend from
-        everything else on the literal `` llm provider=`` and a reranker billed into that series
+        everything else on the literal `` llm provider=`` (the head's spelling then) and a reranker billed into that series
         would have inflated every agent's model-cost rollup with a second, unrelated spend. The
         dashboard now splits on ``purpose=`` instead, which is the better cut of the same problem:
         one grammar for every model call, and a category that names the *role* rather than a head

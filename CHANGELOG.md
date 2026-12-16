@@ -7,6 +7,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.231.0] - 2026-12-16
+
+### Changed: every model call and every tool use logs its start as well as its end (issue #1102)
+
+- **The heads changed.** A model-call attempt now writes `llm start` just before its request goes out and `llm end` when it ends; a tool use writes `tool start` just before it runs and `tool end` when it ends. `llm end` is the line that was spelled `llm provider=…`, and `tool end` the line that was spelled `tool name=…`: every field after the head is unchanged and in the same order, and `provider=` and `name=` stay the first field. The old spellings are no longer written. Every reader in `basecradle-noc` and on Better Stack already matches `llm (?:end )?provider=` and `tool (?:end )?name=` and counts nothing on a start line (basecradle-noc#2028).
+- **One new field, `call`, joins a start to its end.** A short decimal id, unique within the wake, minted in one place (`_observability.new_call`) and shared by both heads. On `llm end` it sits after the wake context and before `generation_id`; on `tool end` after the fields the line always had and before `generation_id`. The WARNING companion of a failed tool run (`tool end name=… error=…`) carries its use's `call`. `tool end` also gains `timeline` and `step`, so a tool use says which wake and which step it ran in.
+- **Every start has its end.** An attempt runs inside `_observability.llm_attempt`, around the vendor request and the line written about its answer, and a tool use inside `_observability.tool_use`, around the run; each writes the end on every way out. A stopped wake (SIGTERM) ends what it was doing with `reason=stopped`, a new slug on both heads, so a start left open now means a wake killed during it or work still running. An exception leaving an attempt carries its `call` to the caller's `retrying` or `failed` line (`_retry.diagnostics`), which is that attempt's end.
+- **One pair per attempt.** A retried call is `llm start`, `llm end … outcome=retrying`, then a new `llm start` with a new `call`. The one attempt with two ends is unchanged from before: an answer the vendor billed and the harness could not read writes its billed `fallback` line and then the decision about it, both now with the same `call`.
+- **An end stands alone** where nothing ran that the harness saw start: a tool the vendor ran inside a model call (`executor=server`), a call the engine refused before running it, and a second model refused before any request (no key, no SDK, no provider list).
+- **A start line never says what the work was asked to do**: `tool start` carries the tool's name and executor and the wake context, and no argument, command, URL, query or prompt. A test pins it.
+- **Every purpose** (`main`, `memory`, `helper`) starts and ends, and the compaction summary's give-up now writes its `failed` line for any fault, not only a provider error, so its attempt is always ended.
+- The contract (`docs/telemetry.md`) gains *Starts and Ends* and the four heads; `README.md`, `docs/harness-internals.md` and the skills use the new spelling.
+
 ## [0.230.0] - 2026-12-15
 
 ### Changed: an OpenAI agent's later steps continue its stored response, so it stops searching again (issue #1099)

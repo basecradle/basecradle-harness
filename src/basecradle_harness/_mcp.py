@@ -1321,7 +1321,7 @@ class McpTool(Tool):
         rendered = _render_tool_result(result, self._images, named)
         if result.get("isError"):
             # The server's own verdict, a real field on the result (issue #822): its text is
-            # what the model reads, and without this the `tool` line would say `outcome=ok`.
+            # what the model reads, and without this the `tool end` line would say `outcome=ok`.
             tool_failed(
                 rendered.text if isinstance(rendered, ToolResult) else rendered,
                 reason="tool_error",

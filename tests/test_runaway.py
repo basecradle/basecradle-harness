@@ -466,7 +466,7 @@ def test_the_runaway_is_retried_and_both_lines_say_truncated(caplog):
             reply = engine.run([Message.user("weather?")])
 
     assert reply.content == "done"
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     billed, retrying, ok = lines
     assert "outcome=fallback" in billed and "reason=truncated" in billed
     assert is_retry(retrying) and "reason=truncated" in retrying
@@ -488,7 +488,7 @@ def test_anthropic_never_dispatches_a_tool_call_the_cap_cut_off(caplog):
         ):
             adapter.chat([Message.user("post a poem")])
 
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert "outcome=fallback" in line and "reason=truncated" in line and "tokens_in=" in line
     adapter.close()
 
@@ -546,7 +546,7 @@ def test_an_answer_billed_at_its_cap_is_truncated_whatever_its_stop_reason_says(
             provider.chat([Message.user("post a poem")])
 
     assert isinstance(raised.value, ProviderTruncatedError) is (reason == "truncated")
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert f"reason={reason}" in line
 
 
@@ -607,7 +607,7 @@ def test_the_openai_adapter_writes_a_cut_off_tool_call_as_truncated(caplog, surf
         ):
             provider.chat([Message.user("post a poem")])
 
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert "outcome=fallback" in line and "reason=truncated" in line
 
 

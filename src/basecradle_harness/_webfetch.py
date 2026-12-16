@@ -23,7 +23,7 @@ Two disciplines make this safe and useful:
 
 **An answer is not a tool error** (issue #892). A fetch that got an HTTP response did its work,
 whatever the status says, and so did one whose host DNS answered does not exist: both are the far
-end's answer to the URL the model chose. So each is ``outcome=ok`` on the `tool` line, carrying the
+end's answer to the URL the model chose. So each is ``outcome=ok`` on the `tool end` line, carrying the
 answer as ``status`` (``404``, ``503``, ``nxdomain``), and writes no WARNING — a run of agents
 guessing URLs stays countable without reading as a broken tool. ``outcome=error`` is kept for a
 fetch that got no answer (a timeout, a refused connection, a TLS failure, a resolver that could not
@@ -186,7 +186,7 @@ class WebFetchTool(Tool):
     def _render(self, response: httpx.Response) -> str:
         """Turn the final response into model-readable text, capped and type-aware.
 
-        Every response here is an answer, so its status is recorded for the `tool` line and the
+        Every response here is an answer, so its status is recorded for the `tool end` line and the
         run is ``outcome=ok`` whatever the status is (issue #892).
         """
         return tool_answered(self._read(response), status=response.status_code)

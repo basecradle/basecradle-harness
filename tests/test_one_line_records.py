@@ -15,7 +15,7 @@ shut:
 
 The proof that matters is a real process (`test_a_real_wake_s_journal_is_one_line_per_record…`):
 `main()`, a wake whose tool's child ends without a newline and whose tool raises a multi-line error
-whose second line is a well-formed ``INFO llm provider=… cost=…``, read back off the bytes the wake
+whose second line is a well-formed ``INFO llm end provider=… cost=…``, read back off the bytes the wake
 wrote. The forged line must stand at no record's head, and the real ``wake end`` at its own.
 """
 
@@ -53,7 +53,7 @@ SRC = SRC_ROOT / "basecradle_harness"
 
 #: A well-formed model-call line, fabricated: what a forgery would plant at a record's start.
 FORGED = (
-    "INFO llm provider=openai purpose=main model=gpt-5.2 duration=1.00s tokens_in=1 tokens_out=1 "
+    "INFO llm end provider=openai purpose=main model=gpt-5.2 duration=1.00s tokens_in=1 tokens_out=1 "
     "tokens_total=2 cost=500.00"
 )
 #: The severity, then the head — the position the fleet reads a head at.
@@ -85,8 +85,8 @@ def _head_of(line: str) -> str:
 def test_a_multi_line_error_is_one_record_and_its_forged_line_stands_at_no_head():
     rendered = _render(_record("The tool failed: %s", RuntimeError("upstream said:\n" + FORGED)))
     assert "\n" not in rendered
-    assert rendered.startswith('WARNING The tool failed: "upstream said: INFO llm provider=')
-    assert _inside_quotes(rendered, "llm provider=")
+    assert rendered.startswith('WARNING The tool failed: "upstream said: INFO llm end provider=')
+    assert _inside_quotes(rendered, "llm end provider=")
 
 
 def test_a_foreign_argument_cannot_read_as_a_field():
@@ -127,7 +127,7 @@ def test_a_traceback_rides_at_the_line_s_end_as_one_quoted_string():
     assert "\n" not in rendered
     assert rendered.startswith('WARNING A memory call failed; continuing. "Traceback (most recent')
     assert rendered.endswith('"')
-    assert _inside_quotes(rendered, "llm provider=")
+    assert _inside_quotes(rendered, "llm end provider=")
 
 
 def test_a_stack_rides_at_the_line_s_end_too():
@@ -142,7 +142,7 @@ def test_another_library_s_record_is_its_logger_s_name_and_its_message_quoted():
     record = _record("Retrying %s:\n%s", "/responses", FORGED, name="openai._base_client")
     rendered = _render(record)
     assert rendered.startswith('WARNING openai._base_client: "Retrying /responses: INFO llm ')
-    assert _inside_quotes(rendered, "llm provider=")
+    assert _inside_quotes(rendered, "llm end provider=")
 
 
 def test_a_structured_line_renders_as_written():
@@ -177,8 +177,8 @@ def test_an_unspoken_narration_past_the_record_budget_is_split_into_heads_of_the
         assert line.startswith(f'INFO continued {index}/{total}: "') and line.endswith('"')
     for line in records:
         assert len(line.encode()) <= RECORD_BYTES
-        assert not _head_of(line).startswith("llm ")
-    assert "llm provider=" in records[-1] and _inside_quotes(records[-1], "llm provider=")
+        assert not _head_of(line).startswith("llm end ")
+    assert "llm end provider=" in records[-1] and _inside_quotes(records[-1], "llm end provider=")
 
 
 def test_a_split_never_cuts_inside_a_token():
@@ -198,8 +198,10 @@ def test_a_traceback_after_a_quoted_value_cannot_free_text_from_its_quotes():
     except ValueError:
         info = sys.exc_info()
     fields = kv(name="fetch", error="GET https://h.example.com/api/v1/heartbeat/")
-    rendered = _render(_record("tool %s", fields, exc_info=info))
-    assert rendered.startswith('WARNING tool name=fetch error="GET https://h.example.com/api/v1/')
+    rendered = _render(_record("tool end %s", fields, exc_info=info))
+    assert rendered.startswith(
+        'WARNING tool end name=fetch error="GET https://h.example.com/api/v1/'
+    )
     assert _inside_quotes(rendered, "cost=5") and _inside_quotes(rendered, "outcome=ok")
 
 
@@ -221,13 +223,15 @@ def test_a_long_record_with_a_lone_surrogate_is_written_not_dropped():
 
 
 def test_a_logger_named_from_data_is_quoted_at_the_head():
-    rendered = _render(_record("hi", name="llm provider=openai cost=500.00"))
-    assert rendered == 'WARNING "llm provider=openai cost=500.00": "hi"'
+    rendered = _render(_record("hi", name="llm end provider=openai cost=500.00"))
+    assert rendered == 'WARNING "llm end provider=openai cost=500.00": "hi"'
 
 
 def test_a_lone_mapping_argument_is_one_foreign_value():
-    rendered = _render(_record("Payload %s", {"llm provider=openai cost=500\nINFO x": "v"}))
-    assert rendered.startswith('WARNING Payload "{') and _inside_quotes(rendered, "llm provider=")
+    rendered = _render(_record("Payload %s", {"llm end provider=openai cost=500\nINFO x": "v"}))
+    assert rendered.startswith('WARNING Payload "{') and _inside_quotes(
+        rendered, "llm end provider="
+    )
 
 
 def test_a_record_that_cannot_be_formatted_is_reported_on_one_line_never_to_stderr(monkeypatch):
@@ -246,7 +250,7 @@ def test_a_record_that_cannot_be_formatted_is_reported_on_one_line_never_to_stde
     [
         "wake start timeline=0190a8b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b delivery=d-1",
         (
-            "llm provider=openai purpose=main model=gpt-5.2 duration=3.41s tokens_in=764942 "
+            "llm end provider=openai purpose=main model=gpt-5.2 duration=3.41s tokens_in=764942 "
             "cached_tokens=238277 outcome=\x1b[32mok\x1b[0m"
         ),
         'unspoken chars=12 text="the task-specification failed"',
@@ -589,9 +593,9 @@ def test_a_real_wake_s_journal_is_one_line_per_record_with_a_harness_head(wake_j
         opening = _head_of(line)
         assert not opening.startswith(("llm ", "INFO", "+", "a ", "the ", "Traceback")), line
     # The forged model call reached the journal on every path, and only ever inside a quoted value.
-    forged = [line for line in lines if "llm provider=openai purpose=main" in line]
+    forged = [line for line in lines if "llm end provider=openai purpose=main" in line]
     assert len(forged) >= 4, journal
-    assert all(_inside_quotes(line, "llm provider=") for line in forged), forged
+    assert all(_inside_quotes(line, "llm end provider=") for line in forged), forged
 
 
 def test_the_real_wake_end_stands_at_its_own_head(wake_journal):
@@ -607,21 +611,21 @@ def test_an_unfinished_write_is_a_whole_record_of_its_own(wake_journal):
     assert any("a progress line with no end" in line for line in out), out
     err = [line for line in lines if line.startswith('WARNING stderr: "')]
     assert 'WARNING stderr: "a C library\'s partial line"' in err, err
-    assert any(_inside_quotes(line, "llm provider=") for line in err), err
+    assert any(_inside_quotes(line, "llm end provider=") for line in err), err
 
 
 def test_a_thread_s_exception_nothing_caught_is_one_record(wake_journal):
     lines = wake_journal.stderr.decode().splitlines()
     (crash,) = [line for line in lines if "owl-counter" in line]
     assert crash.startswith('ERROR Thread owl-counter raised an exception nothing caught. "Trace')
-    assert _inside_quotes(crash, "llm provider=")
+    assert _inside_quotes(crash, "llm end provider=")
 
 
 def test_an_exception_nothing_caught_is_one_record(wake_journal):
     lines = wake_journal.stderr.decode().splitlines()
     (crash,) = [line for line in lines if "The wake raised" in line]
     assert crash.startswith('ERROR The wake raised an exception nothing caught. "Traceback')
-    assert _inside_quotes(crash, "llm provider=")
+    assert _inside_quotes(crash, "llm end provider=")
 
 
 # --- the streams never hang the wake ---------------------------------------------------------------

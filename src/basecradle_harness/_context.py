@@ -96,7 +96,7 @@ is too big, and deletes it with its timeline — the summary is part of the tran
 Memory is *inside* the agent: what it chose to write, or (on a mining provider) what was said. The two
 systems are never connected, so nothing here calls, reads, or holds a memory provider. The summary
 records the work first because the model's *next turn on this timeline* needs to know what it did; the
-durable trace of tool work lives outside the agent entirely (the per-call ``tool`` log line, and the
+durable trace of tool work lives outside the agent entirely (the per-call ``tool end`` log line, and the
 platform itself). A summary is **validated before it is committed** — it must be smaller than what it
 replaces, or the compaction declines — and the identifiers in the dropped region are **harvested by
 code** and appended to it (`_identifier_block`), so a uuid, a URL or a handle survives whether or not
@@ -114,7 +114,6 @@ from dataclasses import dataclass
 
 from basecradle_harness._elision import EXCERPT_OPENING
 from basecradle_harness._engine import DEFAULT_MAX_STEPS
-from basecradle_harness._exceptions import ProviderError
 from basecradle_harness._messages import Message, ToolSpec
 from basecradle_harness._observability import kv
 from basecradle_harness._provider import Provider
@@ -862,9 +861,10 @@ class Compactor:
                 tools=None,
             )
         except Exception as exc:  # noqa: BLE001 - a failed compaction degrades; it never breaks a wake
-            if isinstance(exc, ProviderError):
-                # A brain call that ended with no answer, stated on its own line (issue #782).
-                log_brain_failure(self.provider, exc, attempt="1/1", seconds=None)
+            # A brain call that ended with no answer, stated on its own line (issue #782), whatever
+            # it raised: the line is the end of the attempt the adapter started (issue #1102), and
+            # one outside the taxonomy is `provider_error`, as in the engine.
+            log_brain_failure(self.provider, exc, attempt="1/1", seconds=None)
             _log.warning("Context compaction failed: the summarization call errored: %s", exc)
             return None
         summary = (reply.content or "").strip()

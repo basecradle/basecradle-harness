@@ -92,10 +92,10 @@ SOURCE_LABEL = r"source=([A-Za-z0-9_-]+)"
 #: call two healthy columns deaf in an hour when no real `llm` line arrived at all.
 FORBIDDEN_ON_A_SYNTHETIC = (
     r"provider=([A-Za-z0-9._-]+)",  # parent of two witnesses
-    r" llm provider=",  # llm_calls / llm_missing_tokens / llm_cost / endpoint
+    r" llm end provider=",  # llm_calls / llm_missing_tokens / llm_cost / endpoint
     r"stage=([a-z_]+)",  # stage label, wake_duration_s, wake_failed
     r"outcome=([a-z]+)",  # outcome label, wake_failed, tool_errors
-    r" tool name=.*outcome=",  # tool_calls / tool_errors
+    r" tool end name=.*outcome=",  # tool_calls / tool_errors
     r" unspoken timeline=",  # the unspoken family
     r"cost=([0-9.]+)",  # llm_cost / tool_cost
     r"tokens_(?:in|out)=[0-9]+",  # the token metrics
@@ -108,7 +108,7 @@ FORBIDDEN_ON_A_SYNTHETIC = (
 #: ``key spend provider=`` and `key_spend_failures` on ``outcome=error``. Neither moves a neighbour:
 #: since basecradle-noc#1261 the guard confines every count to what its parent counts, the `provider`
 #: label's parent is the `basecradle-wake-*` identifiers (so a probe's `provider=` is in no witness
-#: parent's denominator), and the `outcome` label is gated on `stage=`, `wake end`, ` tool name=` and
+#: parent's denominator), and the `outcome` label is gated on `stage=`, `wake end`, ` tool end name=` and
 #: ` charge provider=`, none of which this line carries (`ai-box.json`, 2026-11-10).
 REQUIRED_BY_ITS_COLUMN = {
     KEY_SPEND: (r"provider=([A-Za-z0-9._-]+)", r"outcome=([a-z]+)"),
@@ -268,11 +268,13 @@ def test_the_exception_admits_only_fields_its_own_column_gates_on():
         assert set(required) <= set(FORBIDDEN_ON_A_SYNTHETIC)
         for line in lines(column, agent="jt"):
             assert re.search(KEY_SPEND_HEAD, line), line
-    # `outcome=` is admitted because `key_spend_failures` reads it; the ` llm provider=` gate the
+    # `outcome=` is admitted because `key_spend_failures` reads it; the ` llm end provider=` gate the
     # label's parent stands for is still never matched.
     for line in lines(KEY_SPEND, agent="jt"):
-        assert not re.search(r" llm provider=", line), line
-        assert not re.search(r"stage=|event=wake_end|wake end| tool name=| charge provider=", line)
+        assert not re.search(r" llm end provider=", line), line
+        assert not re.search(
+            r"stage=|event=wake_end|wake end| tool end name=| charge provider=", line
+        )
 
 
 @pytest.mark.parametrize("column", COLUMNS)

@@ -84,7 +84,7 @@ def run_through_engine(tool, **arguments):
 
 
 #: The `llm` head, at the start of a message or after its severity token (``WARNING llm …``).
-_LLM_HEAD = re.compile(r"(?:^|\s)llm provider=")
+_LLM_HEAD = re.compile(r"(?:^|\s)llm end provider=")
 #: The NOC's Phase A exclusion (basecradle-noc#1212): an `llm` line with one of these outcomes is
 #: not a call, so no series that counts, times or prices calls reads it.
 _NOT_A_CALL = re.compile(r"outcome=(retrying|failed)\b")
@@ -99,16 +99,37 @@ def is_retry(message: str) -> bool:
 def is_call(message: str) -> bool:
     """Is this an `llm` line the fleet counts as a **call** — neither retrying nor failed (#782)?
 
-    The NOC's own predicate (basecradle-noc#1212): a line on `` llm provider=`` whose ``outcome`` is
+    The NOC's own predicate (basecradle-noc#1212): a line on `` llm end provider=`` whose ``outcome`` is
     neither ``retrying`` nor ``failed``. A test that counts calls counts these.
     """
     text = plain(message)
     return bool(_LLM_HEAD.search(text)) and not _NOT_A_CALL.search(text)
 
 
+#: The wake context an `llm end` or `tool end` line carries where it has one, its `call=`, and
+#: whatever follows (`generation_id`, `billing`): the tail every such line ends on (issue #1102).
+_CALL_TAIL = re.compile(r"(?: timeline=\S+)?(?: delivery=\S+)?(?: step=\S+)? call=\d+(?: .*)?$")
+
+
+def before_call(line: str) -> str:
+    """`line` up to its wake context and `call=`: what an assertion about the line's own trailing
+    fields reads, since the id is minted per process and sits after them (`docs/telemetry.md`)."""
+    assert _CALL_TAIL.search(line), f"no call= field: {line}"
+    return _CALL_TAIL.sub("", line)
+
+
+def without_call(lines):
+    """A line, or a list of lines, with its ``call=`` field removed and every other field in
+    place: what an exact comparison reads, since the id is minted per process (issue #1102)."""
+    if isinstance(lines, str):
+        assert " call=" in lines, f"no call= field: {lines}"
+        return re.sub(r" call=\d+(?= |$)", "", lines)
+    return [without_call(line) for line in lines]
+
+
 def tool_lines(caplog) -> list[str]:
     """Every ``tool`` line a test's capture holds, plain, in order."""
-    return [plain(m) for m in (r.getMessage() for r in caplog.records) if m.startswith("tool ")]
+    return [plain(m) for m in (r.getMessage() for r in caplog.records) if m.startswith("tool end ")]
 
 
 class _HTTPCoreBothMocker(HTTPCoreMocker):

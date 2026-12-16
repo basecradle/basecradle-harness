@@ -154,7 +154,7 @@ def llm_lines(records, purpose="purpose=memory"):
     return [
         r
         for r in records
-        if r.getMessage().startswith("llm provider=")
+        if r.getMessage().startswith("llm end provider=")
         and purpose in r.getMessage()
         and not is_retry(r.getMessage())
     ]
@@ -547,7 +547,7 @@ def test_the_rerank_line_is_the_shared_llm_line_carrying_purpose_memory(router, 
 
     **This test is the inverse of the one it replaces**, and the flip is the deliverable. The
     reranker used to wear a private ``mempalace rerank`` head because the fleet dashboard split
-    LLM spend from everything else on the literal `` llm provider=``, and a reranker billed into
+    LLM spend from everything else on the literal `` llm end provider=``, and a reranker billed into
     that series would have inflated every agent's model-cost rollup with a second, unrelated
     spend. @origin's audit cut the same problem better: one grammar for every model call, split by
     a ``purpose=`` that names the **role**, never by a head that names the software. So the money
@@ -565,7 +565,7 @@ def test_the_rerank_line_is_the_shared_llm_line_carrying_purpose_memory(router, 
     line = next(
         r
         for r in caplog.records
-        if r.getMessage().startswith("llm ")
+        if r.getMessage().startswith("llm end ")
         and "purpose=memory" in r.getMessage()
         and not is_retry(r.getMessage())
     )
@@ -596,7 +596,7 @@ def test_the_rerank_line_is_the_shared_llm_line_carrying_purpose_memory(router, 
     # a test reading `record.getMessage()` would pass on a line the dashboard cannot see.
     from basecradle_harness._observability import LOG_FORMAT
 
-    assert " llm provider=" in logging.Formatter(LOG_FORMAT).format(line)
+    assert " llm end provider=" in logging.Formatter(LOG_FORMAT).format(line)
 
 
 def test_the_recall_line_reports_the_pool_and_what_was_injected(fake_mempalace, tmp_path, caplog):
@@ -920,7 +920,7 @@ def test_a_config_fault_is_reported_once_per_wake(router, caplog):
     levels = [
         r.levelno
         for r in caplog.records
-        if r.getMessage().startswith("llm ")
+        if r.getMessage().startswith("llm end ")
         and "purpose=memory" in r.getMessage()
         and not is_retry(r.getMessage())
     ]
@@ -973,7 +973,7 @@ def test_a_rerank_attempt_logs_exactly_one_llm_line_and_the_cost_only_once(route
     llm = [
         r
         for r in caplog.records
-        if r.getMessage().startswith("llm ") and not is_retry(r.getMessage())
+        if r.getMessage().startswith("llm end ") and not is_retry(r.getMessage())
     ]
     costed = [r for r in caplog.records if "cost=" in r.getMessage()]
     assert len(llm) == 1

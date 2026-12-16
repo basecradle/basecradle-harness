@@ -21,6 +21,7 @@ import basecradle_harness
 from basecradle_harness import Engine, Message, Tool, ToolCall, ToolRegistry
 from basecradle_harness._arguments import problem, refusal
 from basecradle_harness._tasks import TasksTool
+from tests.conftest import before_call
 
 
 class ScriptedProvider:
@@ -123,13 +124,15 @@ def test_a_misspelled_argument_is_refused_with_its_near_match_and_never_reaches_
     lines = [
         r.getMessage()
         for r in caplog.records
-        if r.levelname == "INFO" and r.getMessage().startswith("tool ")
+        if r.levelname == "INFO" and r.getMessage().startswith("tool end ")
     ]
-    assert "outcome=error" in lines[0] and lines[0].endswith(" reason=invalid_arguments")
+    assert "outcome=error" in lines[0] and before_call(lines[0]).endswith(
+        " reason=invalid_arguments"
+    )
     assert "outcome=ok" in lines[1]
     (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert warning == (
-        "tool name=schedule error=\"it has no parameter 'instructions_text' (did you mean "
+    assert before_call(warning) == (
+        "tool end name=schedule error=\"it has no parameter 'instructions_text' (did you mean "
         "'instructions'?). Its parameters are: action, uuid, instructions, activate_at, timeline.\""
     )
 
@@ -275,7 +278,10 @@ def test_a_required_name_the_schema_hides_is_the_tools_defect_and_raises_as_one(
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         (result,) = _results(_run(Broken(), {"q": "x"}))
     assert result.startswith("Error running 'broken': ")
-    assert any(r.getMessage().endswith("reason=exception") for r in caplog.records)
+    assert any(
+        m.startswith("tool end ") and before_call(m).endswith("reason=exception")
+        for m in (r.getMessage() for r in caplog.records)
+    )
     # Beside a fault the model can fix, only the names it was shown are named.
     assert problem(Broken(), {"z": 1}) == "it has no parameter 'z'. Its parameters are: q."
 

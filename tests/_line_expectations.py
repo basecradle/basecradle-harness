@@ -79,7 +79,7 @@ def _parsed(message: str, head: str) -> Line:
 #: The fields every `llm` line carries, whatever its outcome (`docs/telemetry.md` → Outcomes).
 LLM_ALWAYS = frozenset({"provider", "purpose", "model", "outcome"})
 
-#: The outcomes of an attempt the vendor answered and billed (`docs/telemetry.md` → `llm`).
+#: The outcomes of an attempt the vendor answered and billed (`docs/telemetry.md` → `llm end`).
 BILLED = frozenset({"ok", "refused", "fallback"})
 
 
@@ -101,7 +101,7 @@ def _llm(
     message: str, *, provider: str, model: str | None, purpose: str, kind: str | None, outcome: str
 ) -> dict[str, str]:
     """Every rule the page states for an `llm` line of this outcome, purpose and kind."""
-    fields = _parsed(message, "llm").fields
+    fields = _parsed(message, "llm end").fields
     required, never = outcomes()[outcome]
     assert LLM_ALWAYS | required <= set(fields), message
     assert not never & set(fields), message
@@ -258,7 +258,7 @@ def assert_server_tool_line(
     always a billed unit (a failed search, a page read), so ``cost`` binds the fee the line carries
     and never demands one: a caller that needs the figure reads ``cost`` itself.
     """
-    fields = _parsed(message, "tool").fields
+    fields = _parsed(message, "tool end").fields
     assert (fields.get("name"), fields.get("executor")) == (name, "server"), message
     assert (fields.get("provider"), fields.get("model")) == (provider, model), message
     assert fields.get("kind") == kind, message

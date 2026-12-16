@@ -692,7 +692,7 @@ def test_a_non_final_attempt_that_gives_up_is_deferred_and_writes_no_error(
     assert _errors(caplog) == []
     (end,) = _lines(caplog, "wake end ")
     assert "outcome=deferred" in plain(end.getMessage())
-    (failed,) = [r for r in _lines(caplog, "llm ") if "outcome=failed" in r.getMessage()]
+    (failed,) = [r for r in _lines(caplog, "llm end ") if "outcome=failed" in r.getMessage()]
     assert failed.levelno == logging.WARNING
     assert "reason=server_error" in plain(failed.getMessage())
     # Not a `wake failed` at any level, and never re-headed as the per-item `wake deferred`.
@@ -740,7 +740,7 @@ def test_the_last_attempt_and_a_wake_outside_the_router_still_fail(
     assert code == EX_TEMPFAIL
     (end,) = _lines(caplog, "wake end ")
     assert "outcome=error" in plain(end.getMessage())
-    (failed,) = [r for r in _lines(caplog, "llm ") if "outcome=failed" in r.getMessage()]
+    (failed,) = [r for r in _lines(caplog, "llm end ") if "outcome=failed" in r.getMessage()]
     assert failed.levelno == logging.ERROR
     (wake_failed,) = _lines(caplog, "wake failed")
     assert wake_failed.levelno == logging.ERROR
@@ -762,7 +762,7 @@ def test_a_give_up_the_engine_catches_itself_keeps_its_error_on_any_attempt(
             pytest.raises(ProviderServerError),
         ):
             engine._chat([Message.user("hello")], None, deferrable=deferrable)
-        (failed,) = [r for r in _lines(caplog, "llm ") if "outcome=failed" in r.getMessage()]
+        (failed,) = [r for r in _lines(caplog, "llm end ") if "outcome=failed" in r.getMessage()]
         assert failed.levelno == level
 
 
@@ -1069,7 +1069,7 @@ def test_a_resume_that_timed_out_on_the_turn_keeps_its_error_on_any_attempt(
         code = _wake_once(monkeypatch, _agent(tmp_path, _SpeaksThenFails(timed_out, speaks=False)))
 
     assert code == 0
-    (failed,) = [r for r in _lines(caplog, "llm ") if "outcome=failed" in r.getMessage()]
+    (failed,) = [r for r in _lines(caplog, "llm end ") if "outcome=failed" in r.getMessage()]
     assert failed.levelno == logging.ERROR
     (end,) = _lines(caplog, "wake end ")
     assert "outcome=ok" in plain(end.getMessage())

@@ -83,7 +83,7 @@ The transport half of that class is now **waited out before it is given up on** 
 same bounded retry the reranker takes — at most two more attempts, at most three seconds of sleep,
 the vendor's ``Retry-After`` preferred and clamped (`basecradle_harness._retry`). It is a different
 thing from the ``length`` re-budget above and the two must not be merged: a re-budget asks a
-**different** question and its extra call answered and was billed, so it earns its own ``llm`` line;
+**different** question and its extra call answered and was billed, so it earns its own ``llm end`` line;
 a retry re-issues the **identical** question after a refusal that returned no answer, so its line is
 an ``outcome=retrying`` WARNING with no tokens and no cost.
 
@@ -182,7 +182,7 @@ DESCRIBER_PROJECT_VAR = "HARNESS_DESCRIBER_PROJECT"
 #: and routing list.
 _VERTEX_PROVIDER = "google"
 
-#: The ``kind=`` a describe carries on its `llm` line — the *job* within the ``helper`` category
+#: The ``kind=`` a describe carries on its `llm end` line — the *job* within the ``helper`` category
 #: (issue #485). **Thing then verb**, matching the media tools' own vocabulary (``video.generate``,
 #: ``audio.transcribe``) rather than inventing a second word order for the same idea. Constants
 #: rather than literals at four call sites, because a job name is a dashboard column's gate.
@@ -434,11 +434,11 @@ class Describer:
         """Describe the media under `key` at most once per wake (issue #664) — or say it again.
 
         Before this, nothing memoized the *description*: a wake that saw a peer's image arrive and
-        had its brain `view` it paid the describer twice for the same pixels, one `llm` line per
+        had its brain `view` it paid the describer twice for the same pixels, one `llm end` line per
         perception. The memo lives on the describer because the describer is the one object every
         perception path shares (`Engine.describer`) and its life is exactly the wake.
 
-        **A repeat makes no call, so it writes no `llm` line** — that line is one billed call, and
+        **A repeat makes no call, so it writes no `llm end` line** — that line is one billed call, and
         a repeat is not one. It writes a DEBUG line instead, with no cost on it, so a journal read
         at DEBUG can still see that the second perception happened and what it was handed.
 
@@ -549,7 +549,7 @@ class Describer:
         One describe is **at most two answered attempts** (issue #488). A vendor that stopped at ``length``
         did not answer the question — it ran out of room — and that is the one failure a *larger
         budget* is the remedy for, so it is retried once at `RETRY_BUDGET_FACTOR` times the room and
-        then falls back like anything else. Each attempt writes its own `llm` line, because each
+        then falls back like anything else. Each attempt writes its own `llm end` line, because each
         attempt is a call that was made and billed; that is the #485 grammar, not a duplicate.
 
         The retry is conditioned on there being **more room to buy** (`_build`), never on the fault
@@ -597,13 +597,13 @@ class Describer:
         images: list[ImageContent] | None,
         videos: list[VideoContent] | None,
     ) -> tuple[str | None, str | None]:
-        """One describer call and the one `llm` line it earns: ``(text, reason)``.
+        """One describer call and the one `llm end` line it earns: ``(text, reason)``.
 
         ``reason`` is ``None`` exactly when the answer is **usable**; anything else is the word the
         line carries and the caller's cue to retry or fall back.
 
         "One call" means **one answer**, not one request: a transient refusal (a 429, a 5xx, a
-        transport blip) is re-issued here under the shared bounded policy, and the ``llm`` line this
+        transport blip) is re-issued here under the shared bounded policy, and the ``llm end`` line this
         writes describes the attempt that finally answered — with a ``duration=`` covering the whole
         wait. A refused attempt writes an ``outcome=retrying`` WARNING instead, because it returned
         no answer and no usage to price, so it is not a call to count (issues #506, #782).
@@ -660,14 +660,14 @@ class Describer:
         while True:
             # The budget this attempt gets: the fit, or twice it on a timeout's one retry (#589).
             bind_scale(provider, retry.timeout_scale)
-            # `capture_llm_call` holds back the adapter's own line, so the one `llm` line this
+            # `capture_llm_call` holds back the adapter's own line, so the one `llm end` line this
             # attempt writes is written below — where the outcome is known (issue #485). Before it,
-            # a describe emitted an untagged `llm` line the dashboard read as the *brain's*, plus a
+            # a describe emitted an untagged `llm end` line the dashboard read as the *brain's*, plus a
             # `media provider=describer` line, and that head was the dashboard's **tools** category,
             # which a model call is not. One attempt, one line, one category. It wraps **exactly
             # one** model call by its own contract, so a retry gets a fresh block rather than a
             # second call inside this one.
-            with capture_llm_call(HELPER) as call:
+            with capture_llm_call(HELPER, kind) as call:
                 try:
                     reply = provider.chat([turn], None)
                 except ProviderError as exc:
@@ -687,6 +687,9 @@ class Describer:
                         detail=f"{type(exc).__name__}: {exc}",
                         started=started,
                         retried=retry.retried,
+                        # Carries the attempt's `call` out of the adapter (issue #1102), as on
+                        # every decision line, so this one ends the attempt it decides about.
+                        diagnostics=diagnostics(exc),
                     )
                     return None, "provider_error"
                 else:
@@ -779,7 +782,7 @@ class Describer:
         attempt: str | None = None,
         answered: bool = False,
     ) -> None:
-        """The one `llm` line this describe attempt writes, whatever happened (issue #485).
+        """The one `llm end` line this describe attempt writes, whatever happened (issue #485).
 
         It carries what only the adapter knew (`LlmCall` — the endpoint, the usage, the cost) plus
         the one thing only this method knows: whether the answer was **usable**. That split is why
@@ -859,6 +862,9 @@ class Describer:
             # The vendor's id for the call the adapter recorded (issue #634); a refused attempt's
             # rides in `diagnostics` instead, and either way it is rendered last.
             generation_id=call.generation_id,
+            # The attempt the adapter started inside the capture (issue #1102); a decision line
+            # names it through `diagnostics`, and a describe that never reached a request has none.
+            call=call.call,
             level=level,
         )
 
@@ -882,7 +888,7 @@ class Describer:
         It fires on a *reported* all-zero block only — never on the absence of one — for the same
         reason `usage_reported` draws that line: an adapter that states no usage at all has told us
         nothing, and a note about a claim nobody made is noise. **INFO, always**: this is a fact,
-        not a fault; the attempt's own `llm` line carries whatever the outcome was.
+        not a fault; the attempt's own `llm end` line carries whatever the outcome was.
         """
         if call.usage is None or usage_reported(call.usage):
             return

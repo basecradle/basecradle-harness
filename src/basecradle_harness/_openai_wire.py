@@ -449,7 +449,7 @@ def _server_tool_use(kind: str, item: Mapping[str, Any]) -> ServerToolUse:
 
 
 #: The harness's name for a server tool whose Responses item names it otherwise — the name the
-#: agent knows the capability by, which its ``tool`` line carries (`server_tool_uses`).
+#: agent knows the capability by, which its ``tool end`` line carries (`server_tool_uses`).
 _HARNESS_NAMES = {"code_interpreter": "code_execution"}
 
 

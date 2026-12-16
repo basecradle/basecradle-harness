@@ -73,7 +73,7 @@ make the marks pay out, and each one fails silently when broken:
   slots, and a 400 when four explicit ones already exist); the adapter places the same tail
   itself, so all four breakpoints are on the request, where they are counted and a test reads them.
 - **The proof is the response**, never a declaration: ``usage.cache_read_input_tokens`` rides the
-  ``llm`` line as ``cached_tokens=``, and the write beside it as ``cache_write_tokens=`` (writes
+  ``llm end`` line as ``cached_tokens=``, and the write beside it as ``cache_write_tokens=`` (writes
   bill at 1.25x for five minutes and 2x for an hour, so the cost needs them). A prefix under the
   model's minimum (512 tokens on the 5.x models) silently does not cache.
 
@@ -110,7 +110,7 @@ The wire translation
   produced after it, on the stripped prefix, still matches and keeps its thinking. Text, calls and server-tool blocks still go back.
 - **``pause_turn``.** A server tool's long turn may pause; the adapter resends the paused assistant
   content unchanged and continues, up to `PAUSE_CONTINUATIONS` times, each continuation its own
-  billed call with its own ``llm`` line. A turn still paused after that is a transient response
+  billed call with its own ``llm end`` line. A turn still paused after that is a transient response
   fault, never a fragment committed as an answer.
 - **A server tool and a client tool in one parallel group** come back with ``stop_reason:
   "tool_use"`` and the server tool not yet run; the raw blocks go back with the client results, and
@@ -143,14 +143,14 @@ Faults, by nature
 of a read timeout; 401/403 are the credential; a ``billing_error`` or a credit-balance refusal is
 the billing class; an over-length prompt is the context class; every other 400 propagates. A
 ``stop_reason: "refusal"`` is Anthropic's final word on the content (the 5.x models have no
-server-side fallback on Haiku 5.5): the call's own ``llm`` line says ``outcome=refused`` with its
+server-side fallback on Haiku 5.5): the call's own ``llm end`` line says ``outcome=refused`` with its
 ``stop_details`` category (issue #782), and it is never retried.
 
 Cost — computed, never vendor-stated
 ------------------------------------
 Anthropic states no price, so ``cost=`` is computed from its published rates
 (`basecradle_harness._anthropic_rates`) and tagged ``cost_basis=computed``. Each server tool a call
-ran writes one ``tool`` line beside the call's ``llm`` line (``executor=server``, the uses in
+ran writes one ``tool end`` line beside the call's ``llm end`` line (``executor=server``, the uses in
 ``count=``, the call's ``generation_id=``; issue #758): ``web_search`` carries its fee ($10 per 1,000
 billed searches, ``kind=search.web``), and ``web_fetch`` and ``code_execution``, which cost nothing
 extra, are the journal's evidence that the tool ran. A tool Anthropic reports failed inside the 200
@@ -230,6 +230,7 @@ from basecradle_harness._observability import (
     ServerToolTally,
     bounded,
     generation_id,
+    llm_attempt,
     log_cost_unpriced,
     log_llm_call,
     log_server_tools,
@@ -561,32 +562,17 @@ class AnthropicProvider:
                 # Resume a paused turn: the paused content goes back unchanged as the assistant's
                 # turn, and the response continues it (Anthropic's documented continuation).
                 request["messages"] = [*request["messages"][:base], _assistant(blocks)]
+            # The last continuation `_call` allows raises there if it paused yet again.
             response = self._call(request, last=continuation == PAUSE_CONTINUATIONS)
             blocks.extend(_raw(block) for block in response.content or ())
             if response.stop_reason != "pause_turn":
                 break
-        else:
-            raise ProviderResponseError(
-                f"Anthropic paused the turn {PAUSE_CONTINUATIONS + 1} times without finishing it; "
-                "retrying."
-            )
         if response.stop_reason == "refusal":
             explanation = getattr(getattr(response, "stop_details", None), "explanation", None)
             if explanation:
                 # Anthropic's own words, for a human reading the journal; the fact is the call's own
-                # `llm` line, which `_call` wrote as `outcome=refused` (issue #782).
+                # `llm end` line, which `_call` wrote as `outcome=refused` (issue #782).
                 _log.warning("Anthropic's explanation of the refusal: %s", explanation)
-        if _cut_off(response):
-            # The cap fired inside a tool call: Anthropic hands back its ``tool_use`` with the input
-            # it could not finish as ``{}`` (measured live, 2026-11-03), which is the API's stand-in
-            # and not the call the model was making. It cannot run, so the turn is the runaway
-            # class of issue #788 — retried, never dispatched — and its line already says so.
-            raise stamp_generation_id(
-                ProviderTruncatedError(
-                    "Anthropic stopped at max_tokens inside a tool call, so its input is incomplete."
-                ),
-                generation_id({"id": getattr(response, "id", None)}),
-            )
         reply = _reply(blocks)
         self._mark_late_failures(blocks)
         self._replies[id(reply)] = (reply, blocks, digest)
@@ -616,7 +602,18 @@ class AnthropicProvider:
                     break
 
     def _call(self, request: dict[str, Any], *, last: bool = False) -> Any:
-        """One billed ``messages.create``, its ``llm`` line, and a ``tool`` line per server tool."""
+        """One billed ``messages.create``, its ``llm`` pair, and a ``tool end`` per server tool.
+
+        An answer the turn cannot use raises here, inside the attempt (`llm_attempt`), so the
+        decision that follows names this attempt's ``call``: the last continuation paused yet again,
+        or a tool call cut off at ``max_tokens``.
+        """
+        with llm_attempt(provider=self.provider, model=self.model):
+            return self._attempt(request, last=last)
+
+    def _attempt(self, request: dict[str, Any], *, last: bool) -> Any:
+        """The body of `_call`, run inside its `llm_attempt`: the request, the call's ``llm end``
+        line and its server tools' lines, and the raise for an answer the turn cannot use."""
         started = time.monotonic()
         with _mapped_errors(self._anthropic):
             response = self._client.value.messages.create(**request)
@@ -669,6 +666,22 @@ class AnthropicProvider:
             fees=fees,
             gaps=gaps,
         )
+        if unfinished:
+            raise ProviderResponseError(
+                f"Anthropic paused the turn {PAUSE_CONTINUATIONS + 1} times without finishing it; "
+                "retrying."
+            )
+        if cut:
+            # The cap fired inside a tool call: Anthropic hands back its ``tool_use`` with the input
+            # it could not finish as ``{}`` (measured live, 2026-11-03), which is the API's stand-in
+            # and not the call the model was making. It cannot run, so the turn is the runaway
+            # class of issue #788 — retried, never dispatched — and its line already says so.
+            raise stamp_generation_id(
+                ProviderTruncatedError(
+                    "Anthropic stopped at max_tokens inside a tool call, so its input is incomplete."
+                ),
+                generation,
+            )
         return response
 
     def _residency(self, usage: Any) -> str | None:
@@ -1266,7 +1279,7 @@ def _reply(blocks: Sequence[Mapping[str, Any]]) -> Message:
     on the reply as a `ServerToolUse` (its name and what it was run on), the record a later wake
     reads instead of the blocks it will never see (issue #727). A server tool's failure — which
     Anthropic reports inside the 200 as an error object where a success is a list — is marked on
-    that record; the journal's record of it is the call's ``tool`` line (`_server_tallies`).
+    that record; the journal's record of it is the call's ``tool end`` line (`_server_tallies`).
     """
     texts: list[str] = []
     calls: list[ToolCall] = []
@@ -1299,7 +1312,7 @@ def _reply(blocks: Sequence[Mapping[str, Any]]) -> Message:
                 failed = by_id.get(block.get("tool_use_id") or "")
                 if failed is not None:
                     # The record says so: a fetch that never read the page is not evidence it did.
-                    # The journal says so on the call's `tool` line (`_server_tallies`).
+                    # The journal says so on the call's `tool end` line (`_server_tallies`).
                     failed.failed = str(content.get("error_code") or "failed")
     text = "".join(texts)
     if text and citations:

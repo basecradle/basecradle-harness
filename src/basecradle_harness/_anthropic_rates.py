@@ -1,6 +1,6 @@
 """What a Claude call cost, priced from Anthropic's published rates (issue #725).
 
-Anthropic's Messages API returns token usage and **no price**, so a Claude brain's ``llm`` line
+Anthropic's Messages API returns token usage and **no price**, so a Claude brain's ``llm end`` line
 would carry no ``cost=`` and the agent would be invisible on the fleet's spend dashboard. The ruling
 the capital made for Google (#655) and OpenAI (#657) applies unchanged: price the call from a
 maintained table, tag it ``cost_basis=computed``, and never sum it with a stated figure.
@@ -30,7 +30,7 @@ What is priced, and what is not
 - **Model calls** (`call_cost`): standard tier, standard speed. ``inference_geo="us"`` applies the
   page's 1.1x multiplier to every token category; global routing (the default) is the list price.
 - **Web search** (`web_search_cost`): $10 per 1,000 searches, counted from
-  ``usage.server_tool_use.web_search_requests``, on the call's ``web_search`` ``tool`` line
+  ``usage.server_tool_use.web_search_requests``, on the call's ``web_search`` ``tool end`` line
   (``kind=search.web``, the head the fleet's tool spend is read from). The search results it feeds back are already in the
   call's input tokens. "If an error occurs during web search, the web search will not be billed",
   and the count Anthropic reports is the billed one. Anthropic's own host only, as every rate here:

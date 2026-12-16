@@ -99,7 +99,7 @@ def test_a_chat_reply_and_its_line(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         answer = adapter.chat([Message.user("Reply with exactly the word: lighthouse")])
     assert "lighthouse" in (answer.content or "").lower()
-    (line,) = _lines(caplog, "llm provider=")
+    (line,) = _lines(caplog, "llm end provider=")
     # The contract's shape (`tests/_line_expectations.py`, issue #904). Anthropic names where it
     # ran a call nobody placed (`residency=global`, measured 2026-11-15), so the value is its own.
     fields = assert_direct_call(
@@ -127,7 +127,7 @@ def test_the_second_call_on_the_same_prefix_reads_the_cache(caplog):
                 Message.user(f"Topic {n}?"),
             ]
             adapter.chat(anchor_cacheable_prefix(convo, stable=1, mode=EXPLICIT))
-    first, second, third = _lines(caplog, "llm provider=")
+    first, second, third = _lines(caplog, "llm end provider=")
     assert sum(_cache(first)) > 0, first
     anchor = _cache(second)[0]
     assert 0 < anchor < sum(_cache(first)), second
@@ -163,7 +163,7 @@ def test_with_nothing_anchored_the_tool_list_is_read_back(caplog):
             brief = Message.system(f"[{nonce}] brief {n}")
             convo = [brief, Message.user("Reply with exactly the word: ok")]
             adapter.chat(anchor_cacheable_prefix(convo, stable=0, mode=EXPLICIT), tools=tools)
-    first, second, third = _lines(caplog, "llm provider=")
+    first, second, third = _lines(caplog, "llm end provider=")
     assert sum(_cache(first)) > 0, first
     entry = _cache(second)[0]
     assert 0 < entry < sum(_cache(first)), second
@@ -193,7 +193,7 @@ def test_a_long_previous_wake_is_found_through_the_lookback_chain(caplog):
         frozen = turns[:55]
         convo = [*frozen, Message.system("brief"), Message.user("Reply with the word: ok")]
         adapter.chat(anchor_cacheable_prefix(convo, stable=len(frozen), mode=EXPLICIT))
-    first, second = _lines(caplog, "llm provider=")
+    first, second = _lines(caplog, "llm end provider=")
     read, written = _cache(first)
     assert written > 0, first
     assert _cache(second)[0] == read + written, second
@@ -218,7 +218,7 @@ def test_the_next_step_of_a_wake_reads_the_brief_through_the_tail(caplog):
         assert step.tool_calls, "the model did not call the tool"
         convo += [step, *(Message.tool(call.id, "42") for call in step.tool_calls)]
         adapter.chat(anchor_cacheable_prefix(convo, stable=0, mode=EXPLICIT), [NUMBER_TOOL])
-    first, second = _lines(caplog, "llm provider=")
+    first, second = _lines(caplog, "llm end provider=")
     read, written = _cache(first)
     assert written > 0, first
     assert _cache(second)[0] == read + written, second
@@ -232,7 +232,7 @@ def test_the_cost_is_the_tables_arithmetic_over_the_reported_usage(caplog):
     convo = [Message.system(CHARTER), Message.user("Topic 5?")]
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         adapter.chat(anchor_cacheable_prefix(convo, stable=1, mode=EXPLICIT))
-    (line,) = _lines(caplog, "llm provider=")
+    (line,) = _lines(caplog, "llm end provider=")
     fields = assert_direct_call(
         line, provider="anthropic", model=MODEL, residency=REPORTED, cost="computed"
     )
@@ -281,7 +281,7 @@ def _server_tool_lines(caplog, builtin: str) -> list[dict[str, str]]:
     A failed use is ``outcome=error`` on its own line (since 0.167.0, #758); the prose ``server tool
     failed`` warning these tests once searched for no longer exists, so its absence proved nothing.
     """
-    calls = {fields_of(line)["generation_id"] for line in _lines(caplog, "llm provider=")}
+    calls = {fields_of(line)["generation_id"] for line in _lines(caplog, "llm end provider=")}
     return [
         assert_server_tool_line(
             line,
@@ -292,7 +292,7 @@ def _server_tool_lines(caplog, builtin: str) -> list[dict[str, str]]:
             joins=calls,
             cost="computed" if builtin == "web_search" else None,
         )
-        for line in _lines(caplog, f"tool name={builtin} ")
+        for line in _lines(caplog, f"tool end name={builtin} ")
     ]
 
 

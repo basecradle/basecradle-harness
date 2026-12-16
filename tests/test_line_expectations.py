@@ -75,33 +75,33 @@ def test_every_shape_is_run_offline_and_read_live():
 # weakened away. These are the other half: one fabricated line per fact, which must be refused.
 
 DIRECT = (
-    "llm provider=google purpose=main residency=us model=gemini-3.8-flash duration=1.20s "
+    "llm end provider=google purpose=main residency=us model=gemini-3.8-flash duration=1.20s "
     "tokens_in=1200 tokens_out=100 tokens_total=1300 cached_tokens=1000 cost=0.00066 "
     "cost_basis=computed outcome=ok generation_id=resp-0123456789abcdef"
 )
 ROUTED = (
-    "llm provider=openrouter purpose=main endpoint=StreamLake model=z-ai/glm-5.2 duration=2.50s "
+    "llm end provider=openrouter purpose=main endpoint=StreamLake model=z-ai/glm-5.2 duration=2.50s "
     "tokens_in=1000 tokens_out=200 tokens_total=1200 cost=0.0042 outcome=ok "
     "generation_id=gen-1791030923-8abbrsSEsIk06gI224Fi"
 )
 #: A capped call on which the upstream reported more reasoning than output, as Together does for
 #: ``z-ai/glm-5.2`` at ``max_tokens=16``: the vendor's numbers, carried unclamped (issue #1046).
 CAPPED = (
-    "llm provider=openrouter purpose=main endpoint=Together model=z-ai/glm-5.2 duration=1.40s "
+    "llm end provider=openrouter purpose=main endpoint=Together model=z-ai/glm-5.2 duration=1.40s "
     "tokens_in=15 tokens_out=16 tokens_total=31 tokens_reasoning=19 cost=0.0000914 outcome=ok "
     "generation_id=gen-1796244786-cappedCall00000001"
 )
 RERANK = (
-    "llm provider=openrouter purpose=memory kind=rerank endpoint=DeepInfra model=z-ai/glm-5.3-flash "
+    "llm end provider=openrouter purpose=memory kind=rerank endpoint=DeepInfra model=z-ai/glm-5.3-flash "
     "duration=1.10s tokens_in=4812 tokens_out=611 tokens_total=5423 tokens_reasoning=540 "
     "cost=0.000846 outcome=ok surface=turn0 pool=20 picked=8 generation_id=gen-rerank0001"
 )
 FAILED = (
-    "llm provider=openrouter purpose=memory kind=rerank model=z-ai/glm-5.3-flash outcome=failed "
+    "llm end provider=openrouter purpose=memory kind=rerank model=z-ai/glm-5.3-flash outcome=failed "
     "reason=config:model_not_found attempt=1/1 surface=tool pool=20"
 )
 SEARCH = (
-    "tool name=web_search executor=server provider=openai kind=search.web model=gpt-6-sol count=2 "
+    "tool end name=web_search executor=server provider=openai kind=search.web model=gpt-6-sol count=2 "
     "outcome=ok cost=0.02 cost_basis=computed generation_id=resp-fake0001"
 )
 

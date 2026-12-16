@@ -26,7 +26,7 @@ The model config is **three independent axes** (issue #158) — one name per con
 identical in the env, the code, and the docs:
 
 - ``AI_PROVIDER``             — **the vendor that bills the account** (whose key it is), and the
-  label every ``llm provider=`` line carries — the fleet's spend chart groups on it (issue #670).
+  label every ``llm end provider=`` line carries — the fleet's spend chart groups on it (issue #670).
   Six vendors are *known* and get conventions: ``openai`` (default) | ``xai`` | ``openrouter`` |
   ``google`` | ``anthropic`` | ``refuseless``. ``openai``, ``xai`` and ``refuseless`` are wired
   through the one ``openai`` SDK adapter (xAI's endpoint speaks the same wire —
@@ -1869,7 +1869,7 @@ def _generic_openai_provider(
       than silently dropped, which would leave the agent believing it can search.
     - **nothing priced from a table.** The adapter computes a cost only for ``openai``
       (`OpenAIProvider._computes_cost`), so a generic vendor states no cost-gap WARNING and its
-      ``llm`` line carries the vendor's own ``usage.cost`` when the endpoint states one.
+      ``llm end`` line carries the vendor's own ``usage.cost`` when the endpoint states one.
 
     The output budget takes the chat wire's ``max_tokens`` (or ``max_output_tokens`` on Responses),
     the field every OpenAI-compatible gateway documents (`_openai_budget_key`).

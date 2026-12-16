@@ -638,7 +638,7 @@ def _helper_lines(caplog):
     return [
         r
         for r in caplog.records
-        if r.getMessage().startswith("llm provider=") and not is_retry(r.getMessage())
+        if r.getMessage().startswith("llm end provider=") and not is_retry(r.getMessage())
     ]
 
 
@@ -958,7 +958,7 @@ def test_the_unreported_bill_is_noted_once_per_wake_for_that_model_and_kind(capl
     # it is not one — three describes are three `llm` lines however many notes they earned, so the
     # spend partition over that head counts exactly the calls that were made.
     assert "tokens_" not in message and "cost=" not in message and "outcome=" not in message
-    assert not message.startswith("llm ") and len(_helper_lines(caplog)) == 3
+    assert not message.startswith("llm end ") and len(_helper_lines(caplog)) == 3
 
 
 def test_a_vendor_that_states_no_usage_at_all_is_not_noted(caplog):
@@ -1523,7 +1523,7 @@ def test_an_answer_the_adapter_could_not_read_is_billed_once_then_decided(caplog
     with caplog.at_level(logging.DEBUG, logger="basecradle_harness"):
         assert describer.describe_images([ImageContent(url="x", alt="a.png")]) is None
 
-    lines = [plain(r.getMessage()) for r in caplog.records if "llm provider=" in r.getMessage()]
+    lines = [plain(r.getMessage()) for r in caplog.records if "llm end provider=" in r.getMessage()]
     billed = [m for m in lines if "outcome=fallback reason=invalid_response" in m]
     decided = [m for m in lines if "outcome=retrying" in m or "outcome=failed" in m]
     assert len(billed) == 3 and all("tokens_in=812" in m and "cost=0.0021" in m for m in billed)

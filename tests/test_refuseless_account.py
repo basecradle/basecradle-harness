@@ -29,6 +29,7 @@ import respx
 from basecradle_harness import Engine, Policy, RefuselessAccountBalanceTool, ToolRegistry
 from basecradle_harness._basecradle import _PROVIDER_BASE_URLS
 from basecradle_harness._refuseless_account import _dollars
+from tests.conftest import before_call
 
 KEY = "sk-rl-0123456789abcdef0123456789abcdef"
 HOST = "https://api.refuseless.com/v1"
@@ -323,7 +324,7 @@ def test_a_configuration_fault_is_named_as_one_not_a_network_failure(
     line = _line(
         RefuselessAccountBalanceTool(api_key=key, base_url=base_url, cache_ttl=0), caplog, None
     )
-    assert line.endswith(f"outcome=error reason={slug}")
+    assert before_call(line).endswith(f"outcome=error reason={slug}")
 
 
 def test_no_key_is_a_config_fault_and_sends_nothing():
@@ -447,7 +448,7 @@ def _line(tool, caplog, response) -> str:
     (line,) = [
         r.getMessage()
         for r in caplog.records
-        if r.getMessage().startswith("tool ") and "outcome=" in r.getMessage()
+        if r.getMessage().startswith("tool end ") and "outcome=" in r.getMessage()
     ]
     return re.sub(r"\x1b\[[0-9;]*m", "", line)  # the verdict token is colored
 
@@ -489,7 +490,7 @@ def _line(tool, caplog, response) -> str:
 )
 def test_one_tool_line_per_call_with_its_verdict(caplog, response, outcome):
     line = _line(RefuselessAccountBalanceTool(api_key=KEY, cache_ttl=0), caplog, response)
-    assert line.startswith("tool name=refuseless_account_balance executor=harness ")
+    assert line.startswith("tool end name=refuseless_account_balance executor=harness ")
     assert outcome in line
     if outcome == "outcome=ok":
         assert "reason=" not in line
@@ -497,7 +498,7 @@ def test_one_tool_line_per_call_with_its_verdict(caplog, response, outcome):
 
 def test_a_missing_key_is_a_config_fault_on_the_line(caplog):
     line = _line(RefuselessAccountBalanceTool(cache_ttl=0), caplog, None)
-    assert line.endswith("outcome=error reason=config:missing_api_key")
+    assert before_call(line).endswith("outcome=error reason=config:missing_api_key")
 
 
 # --- caching ------------------------------------------------------------------------------------

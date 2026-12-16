@@ -794,7 +794,7 @@ def test_a_tool_run_logs_one_info_line_naming_it_and_its_outcome(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         engine.run([Message.user("go")])
 
-    line = next(m for m in _messages(caplog) if m.startswith("tool "))
+    line = next(m for m in _messages(caplog) if m.startswith("tool end "))
     assert "name=echo" in line
     assert "outcome=ok" in line
     assert re.search(r"duration=\d+\.\d\ds", line)
@@ -1020,7 +1020,7 @@ def test_the_give_up_leaves_a_diagnosable_log_trail(caplog):
     assert "attempt=2/3 reason=invalid_response" in warnings[1].getMessage()
     assert len(errors) == 1  # the final give-up, and nothing else at ERROR
     final = plain(errors[0].getMessage())
-    assert final.startswith("llm provider=") and " purpose=main " in final
+    assert final.startswith("llm end provider=") and " purpose=main " in final
     assert " outcome=failed attempt=3/3 reason=invalid_response " in final
     assert " step=1/" in final  # where the wake died
     assert "tokens_in=" not in final and "cost=" not in final  # no usage to price
@@ -1377,7 +1377,7 @@ def test_a_fault_that_is_never_retried_ends_on_its_own_warning_line(caplog):
         engine.run([Message.user("hi")])
 
     assert provider.calls == 1  # never retried
-    (line,) = [r for r in caplog.records if plain(r.getMessage()).startswith("llm provider=")]
+    (line,) = [r for r in caplog.records if plain(r.getMessage()).startswith("llm end provider=")]
     text = plain(line.getMessage())
     assert line.levelno == logging.WARNING
     assert " purpose=main " in text and " outcome=failed attempt=1/3 reason=config:auth " in text
@@ -1410,5 +1410,7 @@ def test_an_adapter_raising_outside_the_taxonomy_still_ends_on_a_failed_line(cap
     with caplog.at_level(logging.DEBUG, logger="basecradle_harness"), pytest.raises(RuntimeError):
         engine.run([Message.user("hi")])
 
-    (line,) = [plain(r.getMessage()) for r in caplog.records if "llm provider=" in r.getMessage()]
+    (line,) = [
+        plain(r.getMessage()) for r in caplog.records if "llm end provider=" in r.getMessage()
+    ]
     assert " outcome=failed attempt=1/3 reason=provider_error " in line

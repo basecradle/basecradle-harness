@@ -18,7 +18,7 @@ from basecradle import BaseCradle
 
 from basecradle_harness import AssetsTool, PlatformContext, PlatformError, Transcriber
 from tests._line_expectations import assert_priced_fee
-from tests.conftest import run_through_engine, tool_lines
+from tests.conftest import before_call, run_through_engine, tool_lines
 
 BC_URL = "https://basecradle.com"
 AUDIO_BASE = "https://api.openai.test/v1"
@@ -344,7 +344,7 @@ def test_a_transcription_on_openai_is_priced_per_minute_of_audio(client, caplog)
             run_through_engine(tool, action="listen", uuid=A_AUDIO)
 
     line = tool_lines(caplog)[0]
-    assert line.endswith(" cost=0.00675 cost_basis=computed"), line
+    assert before_call(line).endswith(" cost=0.00675 cost_basis=computed"), line
     assert "cost_gap" not in line  # a priced call names no gap (issue #880)
 
 
@@ -384,7 +384,9 @@ def test_the_default_listen_states_a_gap_once_per_wake(client, caplog, monkeypat
             for _ in range(3):
                 run_through_engine(tool, action="listen", uuid=A_AUDIO)
     lines = tool_lines(caplog)
-    assert len(lines) == 3 and all(line.endswith(" cost_gap=not_reported") for line in lines)
+    assert len(lines) == 3 and all(
+        before_call(line).endswith(" cost_gap=not_reported") for line in lines
+    )
     gaps = [r.getMessage() for r in caplog.records if r.getMessage().startswith("cost unpriced ")]
     assert gaps == [
         "cost unpriced provider=openai model=gpt-transcribe charge=audio reason=not_reported"
@@ -437,6 +439,6 @@ def test_an_unpriceable_transcription_counts_its_gap_on_its_own_line(
     lines, gaps = _listen(client, caplog, transcriber, body, runs=2)
     assert len(lines) == 2
     for line in lines:
-        assert " cost=" not in line and line.endswith(f" cost_gap={reason}"), line
+        assert " cost=" not in line and before_call(line).endswith(f" cost_gap={reason}"), line
     assert gaps == [f"cost unpriced provider=openai model={model} charge=audio reason={reason}"]
     assert not any("not priced" in r.getMessage() for r in caplog.records)

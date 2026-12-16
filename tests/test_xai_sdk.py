@@ -40,7 +40,7 @@ from basecradle_harness import (
 from basecradle_harness._engine import _TRANSIENT
 from basecradle_harness._retry import connection_reason, fault_slug
 from basecradle_harness._xai_sdk import CONVERSATION_METADATA_KEY
-from tests.conftest import mail_tool, tool_lines
+from tests.conftest import mail_tool, tool_lines, without_call
 
 _TYPE = chat_pb2.ToolCallType
 
@@ -620,7 +620,7 @@ def test_the_edge_525_replayed_through_the_engine_is_retried_in_place_with_no_er
     assert reply.content == "answered"
     assert client.calls == 2
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     retrying = [line for line in lines if "outcome=retrying" in line]
     assert len(retrying) == 1, lines
     assert "reason=server_error" in retrying[0] and "attempt=1/3" in retrying[0]
@@ -707,7 +707,7 @@ def test_a_native_call_logs_the_line_reading_usage_off_the_proto(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         _provider(response).chat([Message.user("hello")])
 
-    line = next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm "))
+    line = next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm end "))
     assert "provider=xai" in line and "model=grok-4.3" in line
     assert "tokens_in=42 tokens_out=6 tokens_total=48" in line
 
@@ -716,7 +716,7 @@ def test_a_native_call_logs_the_line_reading_usage_off_the_proto(caplog):
 
 
 def _llm_line(caplog) -> str:
-    return next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm "))
+    return next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm end "))
 
 
 def test_the_cached_count_is_read_off_the_real_usage_proto(caplog):
@@ -1524,13 +1524,13 @@ def test_each_server_side_tool_grok_used_is_one_tool_line(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         _provider(response).chat([Message.user("news?")])
 
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=web_search executor=server provider=xai kind=search.web model=grok-4.3 "
+            "tool end name=web_search executor=server provider=xai kind=search.web model=grok-4.3 "
             "count=2 outcome=ok generation_id=0199a2b4-7c3e-7f00-8a1b-2c3d4e5f6a7d"
         ),
         (
-            "tool name=x_search executor=server provider=xai model=grok-4.3 count=1 outcome=ok "
+            "tool end name=x_search executor=server provider=xai model=grok-4.3 count=1 outcome=ok "
             "generation_id=0199a2b4-7c3e-7f00-8a1b-2c3d4e5f6a7d"
         ),
     ]
@@ -1557,11 +1557,11 @@ def test_a_server_side_call_that_did_not_finish_is_an_error_line_and_still_count
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         _provider(response).chat([Message.user("x?")])
 
-    (record,) = [r for r in caplog.records if r.getMessage().startswith("tool ")]
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("tool end ")]
     assert record.levelno == logging.WARNING
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=x_search executor=server provider=xai model=grok-4.3 count=2 outcome=error "
+            "tool end name=x_search executor=server provider=xai model=grok-4.3 count=2 outcome=error "
             "reason=failed generation_id=0199a2b4-7c3e-7f00-8a1b-2c3d4e5f6a7d"
         )
     ]
@@ -1594,4 +1594,4 @@ def test_a_finished_server_side_call_and_a_client_call_write_no_error_line(caplo
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         _provider(response).chat([Message.user("weather?")], tools=[WEATHER_TOOL])
 
-    assert tool_lines(caplog) == []
+    assert without_call(tool_lines(caplog)) == []

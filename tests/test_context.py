@@ -1338,6 +1338,6 @@ def test_a_failed_summarization_call_is_its_own_failed_llm_line(caplog):
         assert compactor(provider).maybe_compact(history) is False
 
     (line,) = [r.getMessage() for r in caplog.records if " outcome=failed" in plain(r.getMessage())]
-    assert plain(line).startswith("llm provider=")
+    assert plain(line).startswith("llm end provider=")
     assert " purpose=main " in plain(line) and " reason=server_error " in plain(line)
     assert "summarization call errored" in caplog.text

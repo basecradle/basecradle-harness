@@ -31,6 +31,7 @@ from basecradle_harness._reads import MessagesTool
 from basecradle_harness._shell import ShellTool
 from basecradle_harness._system_prompt import SystemPromptEditTool
 from basecradle_harness._webfetch import WebFetchTool
+from tests.conftest import before_call
 
 TIMELINE = "0191f3a4-7c11-7b5e-9a42-1d2e3f4a5b6c"
 
@@ -55,7 +56,7 @@ class _Scripted(Tool):
 
 def _lines(caplog) -> tuple[str, list[str]]:
     """The run's one INFO `tool` line, and any WARNING companions."""
-    messages = [r for r in caplog.records if r.getMessage().startswith("tool ")]
+    messages = [r for r in caplog.records if r.getMessage().startswith("tool end ")]
     (line,) = [r.getMessage() for r in messages if r.levelname == "INFO"]
     return line, [r.getMessage() for r in messages if r.levelname == "WARNING"]
 
@@ -74,8 +75,10 @@ def test_a_marked_failure_is_an_error_and_the_model_reads_the_same_text(caplog):
         _Scripted(lambda: tool_failed(text, reason="invalid_arguments")), caplog
     )
     assert result == text
-    assert "outcome=error" in line and line.endswith(" reason=invalid_arguments")
-    assert companions == ["tool name=scripted error=\"'weather' needs a city.\""]
+    assert "outcome=error" in line and before_call(line).endswith(" reason=invalid_arguments")
+    assert [before_call(c) for c in companions] == [
+        "tool end name=scripted error=\"'weather' needs a city.\""
+    ]
 
 
 def test_the_word_error_in_a_result_is_never_the_verdict(caplog):
@@ -93,7 +96,7 @@ def test_a_vendor_fault_the_meter_recorded_outranks_the_tools_own_mark(caplog):
             return tool_failed("Error generating image: slow down", reason="provider_error")
 
     _, line, _ = _run(_Scripted(body), caplog)
-    assert line.endswith(" reason=rate_limited") and "provider=xai" in line
+    assert before_call(line).endswith(" reason=rate_limited") and "provider=xai" in line
 
 
 def test_a_mark_is_a_no_op_outside_a_tool_run():
@@ -130,7 +133,7 @@ def _messages(client: object) -> MessagesTool:
 
 def test_a_shipped_tool_tells_a_bad_call_from_a_platform_refusal(caplog):
     _, line, _ = _run(_messages(SimpleNamespace()), caplog, action="read")
-    assert line.endswith(" reason=invalid_arguments")
+    assert before_call(line).endswith(" reason=invalid_arguments")
     caplog.clear()
 
     def refuse(**_filters: object) -> None:
@@ -139,7 +142,7 @@ def test_a_shipped_tool_tells_a_bad_call_from_a_platform_refusal(caplog):
     client = SimpleNamespace(messages=SimpleNamespace(filter=refuse))
     result, line, companions = _run(_messages(client), caplog, action="list")
     assert isinstance(result, str) and "not a viewer" in result
-    assert line.endswith(" reason=platform_error")
+    assert before_call(line).endswith(" reason=platform_error")
     assert len(companions) == 1 and "not a viewer" in companions[0]
     assert f" target=timeline:{TIMELINE} " in companions[0]
 
@@ -157,10 +160,12 @@ def test_a_failed_platform_read_names_what_it_asked_for(caplog):
     client = SimpleNamespace(messages=SimpleNamespace(get=missing))
     result, line, companions = _run(_messages(client), caplog, action="read", uuid=MESSAGE)
     assert result == "Couldn't read messages: No record exists for the given UUID."
-    assert line.endswith(" outcome=error reason=platform_error") and "target=" not in line
-    assert companions == [
+    assert (
+        before_call(line).endswith(" outcome=error reason=platform_error") and "target=" not in line
+    )
+    assert [before_call(c) for c in companions] == [
         (
-            f"tool name=messages target=message:{MESSAGE} error=\"Couldn't read messages: "
+            f"tool end name=messages target=message:{MESSAGE} error=\"Couldn't read messages: "
             'No record exists for the given UUID."'
         )
     ]
@@ -181,7 +186,7 @@ def test_an_uncaught_platform_error_still_names_its_target(caplog):
         )
     )
     _, line, companions = _run(tool, caplog, action="read", uuid=MESSAGE)
-    assert line.endswith(" reason=exception")
+    assert before_call(line).endswith(" reason=exception")
     assert len(companions) == 1 and f" target=asset:{MESSAGE} " in companions[0]
 
 
@@ -207,7 +212,7 @@ def test_past_the_output_cap_the_agent_gets_the_head_and_the_line_says_it_was_cu
     result, line, companions = _run(shell, caplog, command=command, timeout=30)
     assert result.startswith(("y\ny\ny\ny\ny", "abcdefghij"))
     assert "[output cut at 10 characters" in result
-    assert line.endswith(" outcome=ok cut_at=10") and "reason=" not in line
+    assert before_call(line).endswith(" outcome=ok cut_at=10") and "reason=" not in line
     assert companions == []  # nothing failed
 
 
@@ -217,7 +222,7 @@ def test_a_nonzero_exit_is_the_commands_answer_and_a_kill_is_a_failure(caplog):
     assert "outcome=ok" in line
     caplog.clear()
     _, line, companions = _run(shell, caplog, command="sleep 5")
-    assert line.endswith(" reason=timeout")
+    assert before_call(line).endswith(" reason=timeout")
     assert "ran past its 1s timeout" in companions[0]
 
 
@@ -313,7 +318,7 @@ def test_a_rejected_management_key_is_a_config_fault(caplog, monkeypatch):
     with respx.mock() as mock:
         mock.route(host="openrouter.ai").mock(return_value=httpx.Response(401))
         _, line, _ = _run(OpenRouterAccountBalanceTool(), caplog)
-    assert line.endswith(" reason=config:auth")
+    assert before_call(line).endswith(" reason=config:auth")
 
 
 def test_a_failed_memory_search_is_not_a_clean_no_matches(caplog, tmp_path, fake_mempalace):
@@ -325,7 +330,7 @@ def test_a_failed_memory_search_is_not_a_clean_no_matches(caplog, tmp_path, fake
     searcher.result = {"error": "Search error: john lives in dallas", "results": []}
     result, line, companions = _run(tool, caplog, query="where does john live")
     assert result == "No memories match 'where does john live'."
-    assert line.endswith(" reason=memory_error")
+    assert before_call(line).endswith(" reason=memory_error")
     assert "john lives" not in companions[0]  # upstream's text can carry a peer's words
     caplog.clear()
 

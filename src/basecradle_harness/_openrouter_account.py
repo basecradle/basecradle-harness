@@ -142,7 +142,7 @@ class _BalanceUnavailable(Exception):
 
     def __init__(self, message: str, *, slug: str = "provider_error") -> None:
         super().__init__(message)
-        #: The `tool` line's `reason` for this failure (issue #822).
+        #: The `tool end` line's `reason` for this failure (issue #822).
         self.slug = slug
 
 
