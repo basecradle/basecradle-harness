@@ -257,3 +257,56 @@ def test_the_live_line_names_the_call_by_xais_own_response_id(caplog):
     generation = fields_of(line).get("generation_id")
     assert generation, line
     assert str(uuid.UUID(generation)) == generation, line
+
+
+@pytest.mark.skipif(not KEY, reason="set XAI_API_KEY to run the live xAI replay probe")
+def test_a_step_after_a_search_and_a_run_repeats_neither(caplog):
+    """A search and a code run, then the agent's own tool, then the answer: only step one runs any.
+
+    Measured on ``grok-4.7`` (issue #1099, the model the capital named for it): sent back as text
+    and calls, the next step could not see what the search and the run found, and re-ran the code
+    in 5 of 8, searched again in 1 and called the agent's tool twice in 1. Sent back as xAI returned
+    it, none. By value: every server-side ``tool`` line names the first call's ``generation_id``,
+    there are later calls for one to have named, and the agent's tool ran once.
+    """
+    from basecradle_harness import Engine, Tool, ToolRegistry
+
+    class Record(Tool):
+        name = "record"
+        description = "Records a version and its hash."
+        parameters = {
+            "type": "object",
+            "properties": {"version": {"type": "string"}, "sha": {"type": "string"}},
+            "required": ["version"],
+        }
+        calls = 0
+
+        def run(self, version, sha=""):
+            Record.calls += 1
+            return "recorded"
+
+    registry = ToolRegistry()
+    registry.register(Record())
+    provider = XaiSdkProvider(
+        model="grok-4.7", api_key=KEY, builtin_tools=["web_search", "code_execution"]
+    )
+    prompt = (
+        "Web search the newest version of the openai package on PyPI. Then compute with the "
+        "python tool the sha256 of that version string (first 12 chars). Then call record with "
+        "both values. After record answers, reply with one line stating both values again."
+    )
+    try:
+        with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+            Engine(provider, registry).run([Message.user(prompt)])
+    finally:
+        provider.close()
+
+    lines = [r.getMessage() for r in caplog.records]
+    calls = [fields_of(m)["generation_id"] for m in lines if m.startswith("llm provider=")]
+    server = [
+        fields_of(m)["generation_id"]
+        for m in lines
+        if m.startswith("tool name=") and "executor=server" in m
+    ]
+    assert len(calls) >= 2 and Record.calls == 1, lines
+    assert server and set(server) == {calls[0]}, lines
