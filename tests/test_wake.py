@@ -4287,8 +4287,8 @@ def test_the_floor_applies_to_a_very_short_message():
 
 def test_delay_scales_with_message_length():
     """Twice the characters → twice the read-time (above the floor), a true length scaling."""
-    short, short_sleep = _pacer(ceiling_seconds=120)
-    long, long_sleep = _pacer(ceiling_seconds=120)
+    short, short_sleep = _pacer()
+    long, long_sleep = _pacer()
 
     assert short.pace(_pace_msg("x" * 510)) == 30.0  # 510 / 17
     assert long.pace(_pace_msg("x" * 1020)) == 60.0  # 1020 / 17 — proportionally longer
