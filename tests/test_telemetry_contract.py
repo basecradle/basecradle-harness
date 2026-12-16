@@ -132,14 +132,14 @@ NOT_JOURNAL = {
 #: Heads whose field names are partly computed (a usage block's token counts, the attribution
 #: partition, a caller's own extras), so the static scan cannot list all of them. Each is rendered
 #: by the runtime half below; a computed field on any **other** head fails the scan.
-RUNTIME_RENDERED = {"llm", "context attribution"}
+RUNTIME_RENDERED = {"llm end", "context attribution"}
 
 #: The emitters that take an ``extra=`` mapping of trailing fields, and the head each writes.
 EXTRA_EMITTERS = {
-    "log_llm_call": "llm",
-    "log_llm_retry": "llm",
-    "Retry": "llm",
-    "log_brain_failure": "llm",
+    "log_llm_call": "llm end",
+    "log_llm_retry": "llm end",
+    "Retry": "llm end",
+    "log_brain_failure": "llm end",
 }
 
 #: Field names the NOC extracts off **every** line, whatever its head. On a prose line they still
@@ -501,7 +501,7 @@ def _extra_sites(module: _Module) -> list[Site]:
         (function,) = [f for f in module.functions if f.name == "diagnostics"]  # type: ignore[attr-defined]
         (returned,) = [n.value for n in ast.walk(function) if isinstance(n, ast.Return)]
         keys = _dict_keys(returned, function) or set()
-        sites.append(Site(module.name, function.lineno, "llm", set(keys)))  # type: ignore[attr-defined]
+        sites.append(Site(module.name, function.lineno, "llm end", set(keys)))  # type: ignore[attr-defined]
     return sites
 
 
@@ -565,7 +565,7 @@ class Rendered:
         return [line for line in self.lines[scenario] if line.head == head]
 
     def llm(self, scenario: str) -> Line:
-        (line,) = self.heads(scenario, "llm")
+        (line,) = self.heads(scenario, "llm end")
         return line
 
 
@@ -1300,11 +1300,19 @@ def _emitted(sites: list[Site], rendered: Rendered) -> list[tuple[str, str, dict
 
 
 def test_the_page_parses_into_heads_fields_and_violations(contract):
-    assert {"llm", "tool", "wake start", "wake end", "unspoken"} <= set(contract.heads)
+    assert {
+        "llm start",
+        "llm end",
+        "tool start",
+        "tool end",
+        "wake start",
+        "wake end",
+        "unspoken",
+    } <= set(contract.heads)
     # Issue #782: a retry and a refusal are outcomes of the call, never heads of their own.
     assert not {"llm retry", "llm refused"} & set(contract.heads)
     assert {"provider", "purpose", "tokens_in", "cache_write_tokens", "residency", "billing"} <= (
-        contract.heads["llm"]
+        contract.heads["llm end"]
     )
     assert all(fields for fields in contract.heads.values()), "a head with no field table"
     ids = [v.id for v in contract.violations]
@@ -1468,7 +1476,7 @@ EXPECTED_TOOLS = {
 
 def test_every_executor_writes_the_one_tool_line(rendered):
     for name, expected in EXPECTED_TOOLS.items():
-        lines = [line for line in rendered.heads(name, "tool") if "outcome" in line.fields]
+        lines = [line for line in rendered.heads(name, "tool end") if "outcome" in line.fields]
         found = {
             (line.fields["name"], line.fields["executor"], line.fields["outcome"]) for line in lines
         }
@@ -1483,12 +1491,12 @@ def test_every_executor_writes_the_one_tool_line(rendered):
                 assert "duration" in line.fields and "generation_id" not in line.fields, line
             assert ("reason" in line.fields) == (line.fields["outcome"] != "ok"), line
     # No other scenario writes a tool line it was not expected to.
-    assert {n for n in rendered.lines if rendered.heads(n, "tool")} == set(EXPECTED_TOOLS)
+    assert {n for n in rendered.lines if rendered.heads(n, "tool end")} == set(EXPECTED_TOOLS)
 
 
 def _tool_lines(rendered: Rendered, scenario: str) -> tuple[list[Line], list[Line]]:
     """A scenario's `tool` lines, split into the verdict lines and the WARNING companions."""
-    lines = rendered.heads(scenario, "tool")
+    lines = rendered.heads(scenario, "tool end")
     return [l for l in lines if "outcome" in l.fields], [l for l in lines if "error" in l.fields]
 
 
@@ -1521,7 +1529,7 @@ def test_no_harness_tool_line_is_degraded(rendered):
 
     for name in rendered.lines:
         assert not [
-            l for l in rendered.heads(name, "tool") if l.fields.get("outcome") == "degraded"
+            l for l in rendered.heads(name, "tool end") if l.fields.get("outcome") == "degraded"
         ]
     assert not hasattr(basecradle_harness, "tool_degraded")
 
@@ -1549,12 +1557,14 @@ def test_the_mcp_servers_list_has_a_grammar_a_comma_can_split(contract):
 
 def test_a_tool_fee_rides_its_tool_line_and_never_the_llm_line(rendered):
     (search,) = [
-        line for line in rendered.heads("anthropic", "tool") if line.fields["name"] == "web_search"
+        line
+        for line in rendered.heads("anthropic", "tool end")
+        if line.fields["name"] == "web_search"
     ]
     assert (search.fields["kind"], search.fields["cost"]) == ("search.web", "0.02")
     assert search.fields["cost_basis"] == "computed"
     (image,) = [
-        l for l in rendered.heads("harness_and_mcp_tools", "tool") if "outcome" in l.fields
+        l for l in rendered.heads("harness_and_mcp_tools", "tool end") if "outcome" in l.fields
     ][:1]
     assert image.fields == {
         "name": "generate_image",
@@ -1566,6 +1576,7 @@ def test_a_tool_fee_rides_its_tool_line_and_never_the_llm_line(rendered):
         "outcome": "ok",
         "cost": "0.12505",
         "cost_basis": "computed",
+        "call": image.fields["call"],
     }
     retired = {"web_search_requests", "web_fetch_requests", "code_execution_requests"}
     assert not any(
@@ -1576,7 +1587,7 @@ def test_a_tool_fee_rides_its_tool_line_and_never_the_llm_line(rendered):
 def test_an_unpriced_tool_use_is_counted_on_its_own_line_and_named_once(rendered):
     """Issue #880: the gap is a field on every use's `tool` line and one `cost unpriced` line per
     gap per wake — never a sentence — and a priced use names none."""
-    uses = [line.fields for line in rendered.heads("unpriced_media_tools", "tool")]
+    uses = [line.fields for line in rendered.heads("unpriced_media_tools", "tool end")]
     assert [use.get("cost_gap") for use in uses] == [
         "unpriced_host",
         "unpriced_host",
@@ -1791,8 +1802,8 @@ def test_a_charge_field_outside_the_contract_is_refused(contract):
 
 
 def test_the_line_parser_reads_the_grammar_and_rejects_prose():
-    line = parse_line('tool name=messages duration=0.12s outcome=ok error="a b=c"')
-    assert line is not None and line.head == "tool"
+    line = parse_line('tool end name=messages duration=0.12s outcome=ok error="a b=c"')
+    assert line is not None and line.head == "tool end"
     assert line.fields == {
         "name": "messages",
         "duration": "0.12s",
@@ -1930,7 +1941,7 @@ def test_a_helper_line_carries_every_token_field_its_adapters_main_line_does(ren
 def test_tokens_total_is_exactly_in_plus_out_on_every_line(rendered):
     for name, lines in rendered.lines.items():
         for line in lines:
-            if line.head == "llm" and "tokens_total" in line.fields:
+            if line.head == "llm end" and "tokens_total" in line.fields:
                 tokens_in, tokens_out, tokens_total = _tokens(line)
                 assert tokens_total == tokens_in + tokens_out, (name, line.message)
 
@@ -2010,7 +2021,7 @@ def test_the_fault_slug_table_is_one_vocabulary():
         "Any other HTTP `5xx`": "server_error",
         "Any other HTTP status": "api_error",
     }
-    listed = _row("llm", "reason")
+    listed = _row("llm end", "reason")
     for _, slug in _fault_table():
         cause = "config:<cause>" if slug.startswith("config:") else slug
         assert f"`{cause}`" in listed, slug
@@ -2028,7 +2039,7 @@ def test_the_reranker_names_a_fault_by_the_page(rendered):
     """The reranker's own mapper (`_rerank._fault_of`) writes the table's words on its line."""
     failed = [
         line.fields["reason"]
-        for line in rendered.heads("fault_slugs", "llm")
+        for line in rendered.heads("fault_slugs", "llm end")
         if line.fields["purpose"] == "memory" and line.fields["outcome"] == "failed"
     ]
     assert failed == [_page_slug(probe) for probe in FAULT_PROBES]
@@ -2036,7 +2047,7 @@ def test_the_reranker_names_a_fault_by_the_page(rendered):
 
 def test_a_refusal_is_the_calls_own_line_and_outcome(rendered):
     """One refused attempt, one line (issue #782): it was billed, so it is a call, and its verdict."""
-    (line,) = rendered.heads("anthropic_refusal", "llm")
+    (line,) = rendered.heads("anthropic_refusal", "llm end")
     assert line.fields["outcome"] == "refused"
     assert line.fields["category"] == "cyber"
     assert line.fields["generation_id"] == "msg_01Refused"
@@ -2047,9 +2058,9 @@ def test_the_outcomes_table_is_the_vocabulary_and_names_only_llm_fields(contract
     outcomes = _outcomes()
     assert set(outcomes) == {"ok", "refused", "fallback", "retrying", "failed"}
     for required, never in outcomes.values():
-        assert required <= contract.heads["llm"] and never <= contract.heads["llm"]
+        assert required <= contract.heads["llm end"] and never <= contract.heads["llm end"]
         assert not required & never
-    assert LLM_ALWAYS <= contract.heads["llm"]
+    assert LLM_ALWAYS <= contract.heads["llm end"]
 
 
 def test_every_llm_line_carries_exactly_what_its_outcome_requires(rendered):
@@ -2058,7 +2069,7 @@ def test_every_llm_line_carries_exactly_what_its_outcome_requires(rendered):
     outcomes = _outcomes()
     seen: set[str] = set()
     for scenario, lines in rendered.lines.items():
-        for line in (line for line in lines if line.head == "llm"):
+        for line in (line for line in lines if line.head == "llm end"):
             fields = set(line.fields)
             outcome = line.fields.get("outcome")
             assert outcome in outcomes, (scenario, line.message)
@@ -2073,7 +2084,7 @@ def test_an_unreadable_answer_is_billed_once_and_the_give_up_carries_no_cost(ren
     """One billed attempt, one billed line (issue #782 review): the answer could not be read, so
     its line is `fallback` with its tokens and its id, never `ok`; the engine's give-up follows as a
     line of its own with no cost on it, naming the same generation."""
-    billed, given_up = rendered.heads("unreadable_answer", "llm")
+    billed, given_up = rendered.heads("unreadable_answer", "llm end")
     assert (billed.fields["outcome"], billed.fields["reason"]) == ("fallback", "invalid_response")
     assert "tokens_in" in billed.fields and billed.fields["purpose"] == "main"
     assert (given_up.fields["outcome"], given_up.fields["reason"]) == ("failed", "invalid_response")
@@ -2085,7 +2096,7 @@ def test_an_answer_cut_off_at_the_cap_is_written_as_truncated_on_both_lines(rend
     """A runaway is told apart from an unreadable answer (issue #788): the cap fired, so the billed
     line is `fallback reason=truncated` with its bill, and the decision that follows says the same,
     naming the same generation."""
-    billed, given_up = rendered.heads("truncated_answer", "llm")
+    billed, given_up = rendered.heads("truncated_answer", "llm end")
     assert (billed.fields["outcome"], billed.fields["reason"]) == ("fallback", "truncated")
     assert "tokens_in" in billed.fields
     assert (given_up.fields["outcome"], given_up.fields["reason"]) == ("failed", "truncated")
@@ -2095,7 +2106,7 @@ def test_an_answer_cut_off_at_the_cap_is_written_as_truncated_on_both_lines(rend
 
 def test_a_call_made_in_a_wake_names_its_wake_and_its_step(rendered):
     """The wake context rides every model call made inside it, ambiently (issue #782)."""
-    retrying, failed = rendered.heads("brain_failure", "llm")
+    retrying, failed = rendered.heads("brain_failure", "llm end")
     for line in (retrying, failed):
         assert line.fields["timeline"] == WAKE_TIMELINE, line.message
         assert line.fields["delivery"] == WAKE_DELIVERY, line.message
@@ -2104,7 +2115,7 @@ def test_a_call_made_in_a_wake_names_its_wake_and_its_step(rendered):
     assert retrying.fields["outcome"] == "retrying" and retrying.fields["attempt"] == "1/2"
     assert failed.fields["outcome"] == "failed" and failed.fields["attempt"] == "2/2"
     assert failed.fields["reason"] == "server_error"
-    (rerank,) = rendered.heads("rerank_unusable", "llm")
+    (rerank,) = rendered.heads("rerank_unusable", "llm end")
     assert rerank.fields["outcome"] == "fallback" and rerank.fields["reason"] == "parse"
     assert (rerank.fields["timeline"], rerank.fields["step"]) == (WAKE_TIMELINE, "3/24")
     # Outside a wake there is no wake to name: an adapter's own call carries none of the three.

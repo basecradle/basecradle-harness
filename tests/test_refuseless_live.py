@@ -72,7 +72,7 @@ def test_one_real_call_is_priced_from_the_vendors_own_list(monkeypatch, caplog):
         provider.close()
 
     lines = [record.getMessage() for record in caplog.records]
-    (llm,) = [line for line in lines if line.startswith("llm ")]
+    (llm,) = [line for line in lines if line.startswith("llm end ")]
     print(f"\n{llm}")
     assert not [line for line in lines if line.startswith("cost unpriced")], lines
     # The contract's shape of a priced direct call (`tests/_line_expectations.py`, issue #904).
@@ -119,7 +119,7 @@ def test_a_real_responses_call_is_priced_with_its_cached_split(monkeypatch, capl
         provider.close()
 
     lines = [record.getMessage() for record in caplog.records]
-    calls = [line for line in lines if line.startswith("llm ")]
+    calls = [line for line in lines if line.startswith("llm end ")]
     assert len(calls) == 2
     assert not [line for line in lines if line.startswith("cost unpriced")], lines
 
@@ -189,7 +189,7 @@ def test_a_real_responses_call_takes_a_charter_a_tool_and_a_tool_round_trip(monk
     if reply.content:
         assert "71" in reply.content or "clear" in reply.content.lower(), reply.content
     lines = [record.getMessage() for record in caplog.records]
-    (llm,) = [line for line in lines if line.startswith("llm ")]
+    (llm,) = [line for line in lines if line.startswith("llm end ")]
     print(llm)
     fields = assert_direct_call(llm, provider="refuseless", model=MODEL, cost="computed")
     assert fields.get("generation_id", "").startswith("resp"), llm
@@ -303,10 +303,10 @@ def test_a_wake_with_a_tool_in_play_completes_when_declared(monkeypatch, caplog,
 
     print(f"\nreply: {reply.content!r}")
     lines = [record.getMessage() for record in caplog.records]
-    calls = [line for line in lines if line.startswith("llm ")]
+    calls = [line for line in lines if line.startswith("llm end ")]
     for line in calls:
         print(line)
-    tools = [line for line in lines if line.startswith("tool ")]
+    tools = [line for line in lines if line.startswith("tool end ")]
     print("\n".join(tools))
     # Every attempt answered, and the tool ran before the final reply: at least two calls.
     assert len(calls) >= 2, calls

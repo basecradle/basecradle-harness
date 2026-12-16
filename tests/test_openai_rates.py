@@ -39,6 +39,7 @@ from tests.conftest import (
     plain,
     responses_body,
     tool_lines,
+    without_call,
 )
 
 OPENAI = "https://api.openai.com/v1"
@@ -268,11 +269,11 @@ def test_a_gpt_6_sol_brain_call_logs_a_computed_cost(router, sol, caplog):
     )
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         sol.chat([Message.user("go")])
-    (line,) = _lines(caplog, "llm ")
+    (line,) = _lines(caplog, "llm end ")
     assert re.fullmatch(
-        r"llm provider=openai purpose=main model=gpt-6-sol duration=\d+\.\d\ds tokens_in=10000 "
+        r"llm end provider=openai purpose=main model=gpt-6-sol duration=\d+\.\d\ds tokens_in=10000 "
         r"tokens_out=500 tokens_total=10500 cached_tokens=6000 cache_write_tokens=1000 "
-        r"tokens_reasoning=100 cost=0\.0147 cost_basis=computed outcome=ok "
+        r"tokens_reasoning=100 cost=0\.0147 cost_basis=computed outcome=ok call=\d+ "
         r"generation_id=resp-fake0001",
         plain(line),
     ), line
@@ -286,13 +287,13 @@ def test_a_web_search_is_a_server_tool_line_carrying_its_fee(router, sol, caplog
     router.post(f"{OPENAI}/responses").mock(return_value=httpx.Response(200, json=_body(*output)))
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         sol.chat([Message.user("search")])
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=web_search executor=server provider=openai kind=search.web model=gpt-6-sol "
+            "tool end name=web_search executor=server provider=openai kind=search.web model=gpt-6-sol "
             "count=2 outcome=ok cost=0.02 cost_basis=computed generation_id=resp-fake0001"
         )
     ]
-    (llm,) = _lines(caplog, "llm ")
+    (llm,) = _lines(caplog, "llm end ")
     assert_server_tool_line(
         tool_lines(caplog)[0],
         name="web_search",
@@ -322,9 +323,9 @@ def test_a_container_is_a_code_execution_line_and_a_stated_gap_once_per_wake(rou
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         sol.chat([Message.user("run")])
         sol.chat([Message.user("again")])
-    assert tool_lines(caplog) == 2 * [
+    assert without_call(tool_lines(caplog)) == 2 * [
         (
-            "tool name=code_execution executor=server provider=openai model=gpt-6-sol count=1 "
+            "tool end name=code_execution executor=server provider=openai model=gpt-6-sol count=1 "
             "outcome=ok generation_id=resp-fake0001"
         )
     ]
@@ -343,7 +344,7 @@ def test_an_unknown_model_logs_no_cost_and_warns_once(router, caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         provider.chat([Message.user("go")])
         provider.chat([Message.user("go")])
-    lines = _lines(caplog, "llm ")
+    lines = _lines(caplog, "llm end ")
     assert len(lines) == 2 and all(" cost=" not in line for line in lines)
     warnings = [r for r in caplog.records if r.getMessage().startswith("cost unpriced ")]
     assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
@@ -358,7 +359,7 @@ def test_a_flex_call_logs_no_cost(router, sol, caplog):
     )
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         sol.chat([Message.user("go")])
-    (line,) = _lines(caplog, "llm ")
+    (line,) = _lines(caplog, "llm end ")
     assert " cost=" not in line and "cost_basis" not in line
 
 
@@ -376,12 +377,16 @@ def test_another_host_is_never_priced_and_says_so_once(router, caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         provider.chat([Message.user("go")])
         provider.chat([Message.user("go")])
-    assert all(" cost=" not in line for line in _lines(caplog, "llm "))
+    assert all(" cost=" not in line for line in _lines(caplog, "llm end "))
     # The search fee is OpenAI's list price too, so every search on this host is a counted gap on its
     # own line, and the gap is named once beside the tokens' (issue #880).
-    searches = [line for line in tool_lines(caplog) if line.startswith("tool name=web_search ")]
+    searches = [
+        without_call(line)
+        for line in tool_lines(caplog)
+        if line.startswith("tool end name=web_search ")
+    ]
     search = (
-        "tool name=web_search executor=server provider=openai kind=search.web model=gpt-6-sol "
+        "tool end name=web_search executor=server provider=openai kind=search.web model=gpt-6-sol "
         "count=1 outcome=ok cost_gap=unpriced_host generation_id=resp-fake0001"
     )
     assert searches == [search, search]
@@ -406,7 +411,9 @@ def test_a_search_on_another_host_that_reported_no_usage_states_only_the_searchs
     )
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         provider.chat([Message.user("go")])
-    (search,) = [line for line in tool_lines(caplog) if line.startswith("tool name=web_search ")]
+    (search,) = [
+        line for line in tool_lines(caplog) if line.startswith("tool end name=web_search ")
+    ]
     assert " cost_gap=unpriced_host " in search, search
     assert _lines(caplog, "cost unpriced ") == [
         "cost unpriced provider=openai model=gpt-6-sol charge=search reason=unpriced_host"
@@ -428,11 +435,11 @@ def test_an_xai_endpoint_behind_the_openai_sdk_is_never_priced_from_openais_tabl
     )
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         provider.chat([Message.user("go")])
-    assert " cost=" not in _lines(caplog, "llm ")[0]
+    assert " cost=" not in _lines(caplog, "llm end ")[0]
     # xAI ran the search and says so in the item, so it is a tool line — with no OpenAI fee on it.
-    assert tool_lines(caplog) == [
+    assert without_call(tool_lines(caplog)) == [
         (
-            "tool name=web_search executor=server provider=xai kind=search.web model=gpt-6-sol "
+            "tool end name=web_search executor=server provider=xai kind=search.web model=gpt-6-sol "
             "count=1 outcome=ok generation_id=resp-fake0001"
         )
     ]
@@ -455,7 +462,7 @@ def test_a_vendor_stated_cost_wins_and_carries_no_basis(router, caplog):
     )
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         provider.chat([Message.user("go")])
-    line = _lines(caplog, "llm ")[0]
+    line = _lines(caplog, "llm end ")[0]
     assert " cost=0.0123 " in line and "cost_basis" not in line
 
 
@@ -496,7 +503,7 @@ def test_a_known_model_on_a_call_the_table_cannot_price_is_a_stated_gap(router, 
     assert _lines(caplog, "cost unpriced ") == [
         "cost unpriced provider=openai model=gpt-5.4-mini charge=tokens reason=unpriced_tier"
     ]
-    assert all(" cost=" not in line for line in _lines(caplog, "llm "))
+    assert all(" cost=" not in line for line in _lines(caplog, "llm end "))
 
 
 # --- every unpriced call says why on its own line (issue #878) ------------------------------------
@@ -506,7 +513,7 @@ def _gaps(caplog):
     """Each ``llm`` line's ``cost_gap``, ``None`` where the line names none, in call order."""
     return [
         (match.group(1) if (match := re.search(r" cost_gap=(\S+)", plain(line))) else None)
-        for line in _lines(caplog, "llm ")
+        for line in _lines(caplog, "llm end ")
     ]
 
 
@@ -536,7 +543,7 @@ def test_every_call_the_table_cannot_price_carries_its_own_gap_and_a_priced_one_
         for _ in range(4):
             provider.chat([Message.user("go")])
     assert _gaps(caplog) == ["unpriced_tier", None, "unpriced_tier", None]
-    lines = _lines(caplog, "llm ")
+    lines = _lines(caplog, "llm end ")
     assert " cost=" in lines[1] and " cost_basis=computed " in lines[1]
     assert all(" cost=" not in lines[i] for i in (0, 2, 3))
     assert _lines(caplog, "cost unpriced ") == [

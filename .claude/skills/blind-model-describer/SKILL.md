@@ -84,7 +84,7 @@ Four invariants, each with an "obviously fine" broken form:
   the hole in the helper spend series is explainable rather than mysterious. Two properties are
   load-bearing: the note fires on a **reported** all-zero block and never on the *absence* of one
   (an adapter that never instrumented has claimed nothing, and a note about a claim nobody made is
-  noise on every wake forever) — and it is deliberately **not** on the `llm` head, because a note is
+  noise on every wake forever) — and it is deliberately **not** on the `llm end` head, because a note is
   not a call and must join no column that counts them. *This repo's own honest-absence rule, which
   #488 had pointed backwards: silence about the price is never evidence about the goods.*
 - **The output budget is explicit, and it bounds two different things at once.** A vendor default is
@@ -115,7 +115,7 @@ Four invariants, each with an "obviously fine" broken form:
   (issue #664). Every perception path (arrival, `view`, `watch`) reaches the one `Describer`, whose
   life is the wake, so the memo lives there (`Describer._once`), keyed by a digest of the payload it
   is shown plus a clip's window, and never by a uuid the media types do not carry. A repeat writes
-  **no `llm` line**, because that line is one billed call; it writes a DEBUG `describe repeated`
+  **no `llm end` line**, because that line is one billed call; it writes a DEBUG `describe repeated`
   line with no cost. A `RETRYABLE_REASONS` failure is not remembered, since the vendor's bad minute
   may be over by the next perception. Every other failure is remembered as `None`, because asking
   again buys the same verdict: a config fault, an unusable answer that was already billed, or a clip

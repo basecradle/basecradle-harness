@@ -166,7 +166,7 @@ def test_a_bound_conversation_earns_the_per_server_cache_hit():
         logger.removeHandler(handler)
         provider.close()
 
-    llm = [line for line in records if line.startswith("llm ")]
+    llm = [line for line in records if line.startswith("llm end ")]
     assert len(llm) == 2, llm
     warm = fields_of(llm[1])
     cached, tokens_in = int(warm.get("cached_tokens", 0)), int(warm["tokens_in"])
@@ -252,7 +252,7 @@ def test_the_live_line_names_the_call_by_xais_own_response_id(caplog):
         provider.close()
 
     line = next(
-        r.getMessage() for r in caplog.records if r.getMessage().startswith("llm provider=")
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end provider=")
     )
     generation = fields_of(line).get("generation_id")
     assert generation, line
@@ -302,11 +302,11 @@ def test_a_step_after_a_search_and_a_run_repeats_neither(caplog):
         provider.close()
 
     lines = [r.getMessage() for r in caplog.records]
-    calls = [fields_of(m)["generation_id"] for m in lines if m.startswith("llm provider=")]
+    calls = [fields_of(m)["generation_id"] for m in lines if m.startswith("llm end provider=")]
     server = [
         fields_of(m)["generation_id"]
         for m in lines
-        if m.startswith("tool name=") and "executor=server" in m
+        if m.startswith("tool end name=") and "executor=server" in m
     ]
     assert len(calls) >= 2 and Record.calls == 1, lines
     assert server and set(server) == {calls[0]}, lines

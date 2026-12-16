@@ -73,12 +73,14 @@ from basecradle_harness._observability import (
     HARNESS_EXECUTOR,
     MAIN,
     ToolMeter,
+    ToolUse,
     _secs,
     at_step,
     describe_provider,
     kv,
     log_tool,
     tool_meter,
+    tool_use,
     truncated,
 )
 from basecradle_harness._provider import Provider
@@ -498,7 +500,7 @@ class Engine:
         try:
             for step in range(1, self.max_steps + 1):
                 # Every model call this step makes (the brain's, a describe inside a tool) names
-                # the step on its `llm` line, so a wake that died at step 5 of 24 says so (#782).
+                # the step on its `llm end` line, so a wake that died at step 5 of 24 says so (#782).
                 with at_step(step, self.max_steps):
                     started = self._clock()
                     self.steps_used += 1
@@ -857,7 +859,7 @@ class Engine:
         On exhaustion the last error is re-raised (the wake aborts with a clean non-zero exit). Every
         retried attempt writes the shared ``outcome=retrying`` WARNING, so a brain retry, a rerank
         retry and a describe retry read identically in one journal (issue #506), and the call's end
-        is its own ``llm`` line, ``outcome=failed`` (issue #782): at ERROR for the transient give-up,
+        is its own ``llm end`` line, ``outcome=failed`` (issue #782): at ERROR for the transient give-up,
         naming the fault and the attempts, so a dropped wake stays diagnosable from the logs alone;
         at WARNING for a fault that is not retried, whose verdict is the wake's own line.
 
@@ -944,7 +946,7 @@ class Engine:
         # the router's attempts follows (issue #957): not a call the engine catches itself, and
         # not a resume's own-budget timeout, which the wake judges the turn's fault.
         deferred = deferrable and not (timed_out and self.resuming) and another_attempt_follows()
-        # The give-up is the call's own `llm` line, `outcome=failed` (issue #782), where it was a
+        # The give-up is the call's own `llm end` line, `outcome=failed` (issue #782), where it was a
         # prose ERROR: a fact the board needs never lives only in prose. It keeps the ERROR, so the
         # page it always raised is neither lost nor doubled.
         log_brain_failure(
@@ -1034,7 +1036,7 @@ class Engine:
                 provider=provider,
                 model=model,
                 finish_reason=stopped,
-                # One spelling of a position, the `llm` line's (issue #782): `n/max`.
+                # One spelling of a position, the `llm end` line's (issue #782): `n/max`.
                 step=f"{step}/{self.max_steps}",
                 outcome="unfinished" if ending else "continued",
                 reason=OUTPUT_BUDGET,
@@ -1160,7 +1162,7 @@ class Engine:
     ) -> tuple[str | ToolResult, str | None]:
         """Run one tool call, turning any failure into a result the model can read.
 
-        Returns the result and the ``reason=`` its `tool` line carried (``None`` for a call that did
+        Returns the result and the ``reason=`` its `tool end` line carried (``None`` for a call that did
         its work), which is how the turn's streak of refusals is kept.
 
         Errors are fed back as the tool's output rather than raised: a model that
@@ -1217,9 +1219,12 @@ class Engine:
             return _arguments.refusal(name, fault, reissue=reissue), self._log_tool(
                 name, started, executor=executor, reason="invalid_arguments", error=fault
             )
-        # The meter a tool that buys vendor work records it on (`_observability.metered`), so the
-        # run's one `tool` line carries the vendor, model and fee (issue #758).
-        with tool_meter() as meter:
+        # The run is the one part of a call that starts: everything above refused it before it ran,
+        # and those refusals end alone. `tool_use` writes the `tool start` and closes it should the
+        # run be cut off by a stop; every return below ends it on the run's one `tool end` line.
+        # The meter a tool that buys vendor work records it on (`_observability.metered`), so that
+        # line carries the vendor, model and fee (issue #758).
+        with tool_use(name=name, executor=executor) as use, tool_meter() as meter:
             try:
                 result = tool.run(**arguments)
             except PublishRefused as exc:
@@ -1233,6 +1238,7 @@ class Engine:
                     meter=meter,
                     reason="publish_refused",
                     error=told,
+                    use=use,
                 )
             except Exception as exc:  # noqa: BLE001 - any tool failure becomes model-readable
                 return f"Error running {name!r}: {exc}", self._log_tool(
@@ -1242,8 +1248,9 @@ class Engine:
                     meter=meter,
                     reason="exception",
                     error=str(exc),
+                    use=use,
                 )
-        return result, self._log_tool(name, started, executor=executor, meter=meter)
+            return result, self._log_tool(name, started, executor=executor, meter=meter, use=use)
 
     def _log_tool(
         self,
@@ -1254,8 +1261,9 @@ class Engine:
         meter: ToolMeter | None = None,
         reason: str | None = None,
         error: str | None = None,
+        use: ToolUse | None = None,
     ) -> str | None:
-        """The run's one `tool` line — plus a WARNING carrying the error text when it failed.
+        """The run's one `tool end` line — plus a WARNING carrying the error text when it failed.
 
         Returns the line's ``reason=`` (``None`` when it said ``outcome=ok``): the one verdict on the
         run, whether the engine refused it, the tool raised, or the tool's meter recorded a failure.
@@ -1270,6 +1278,9 @@ class Engine:
         media tool does, so the model can read why) still failed: its meter holds the fault, so the
         line says ``outcome=error`` with the fault's slug rather than reporting a refusal as a run.
         A tool with no vendor work to blame says the same through `tool_failed` (issue #822).
+
+        `use` is the run's `tool_use` block, whose ``call`` this line carries as the run's end
+        (issue #1102). A call refused before it ran has none, and its line stands alone.
         """
         elapsed = (self._clock() - started).total_seconds()
         work = meter.fields() if meter is not None else {}
@@ -1289,8 +1300,11 @@ class Engine:
             status=meter.status if meter is not None else None,
             target=meter.target if meter is not None else None,
             cut_at=meter.cut_at if meter is not None else None,
+            call=use.call if use is not None else None,
             **work,
         )
+        if use is not None:
+            use.ended = True
         return reason
 
 
@@ -1315,7 +1329,7 @@ def _unique_call_ids(reply: Message) -> Message:
     reply already uses. The renamed id is what the transcript and the next request carry; the
     vendor pairs its own history by the ids it is sent, so a consistent rename is all it needs. It is
     logged at WARNING on its own head, because a vendor doing this is a fact worth knowing and not a
-    `tool` line: nothing ran.
+    `tool end` line: nothing ran.
     """
     taken = {call.id for call in reply.tool_calls if call.id}
     kept: set[str] = set()

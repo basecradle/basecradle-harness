@@ -60,13 +60,13 @@ Cost — stated where the endpoint states it, computed where OpenAI states none
 Pointed at OpenRouter, the response carries its own dollar figure and the line reports it. Pointed
 at **OpenAI**, which returns tokens and no price, the line's ``cost=`` is computed from OpenAI's
 published Standard rates (`basecradle_harness._openai_rates`, issue #657) and tagged
-``cost_basis=computed``; a web search's per-call fee rides that call's ``web_search`` ``tool`` line
+``cost_basis=computed``; a web search's per-call fee rides that call's ``web_search`` ``tool end`` line
 (``kind=search.web``) — on another host, its ``cost_gap=unpriced_host`` and one ``cost unpriced
 charge=search`` line per wake (issue #880) — and a code-interpreter container — whose charge no response describes — is a
 stated gap, one ``cost unpriced charge=container_time`` WARNING per wake. A call the table cannot
 price is one ``cost unpriced charge=tokens`` WARNING per wake per gap, and says why on its own line,
 ``cost_gap=<reason>`` (issue #878). Every server-side tool a
-Responses call ran, on any endpoint, is a ``tool`` line beside the call's ``llm`` line
+Responses call ran, on any endpoint, is a ``tool end`` line beside the call's ``llm end`` line
 (``executor=server``; issue #758). Pointed at xAI, nothing is computed: the xAI surfaces state their
 own prices where they state any, and a table of OpenAI's rates says nothing about xAI's.
 
@@ -124,6 +124,7 @@ from basecradle_harness._observability import (
     finish_reason,
     generation_id,
     generation_id_header,
+    llm_attempt,
     log_answered_call,
     log_cost_unpriced,
     log_server_tools,
@@ -832,45 +833,48 @@ class OpenAIProvider:
         if tail is not None:
             payload["input"] = tail
             payload[PREVIOUS_RESPONSE] = self._chain.response_id  # type: ignore[union-attr]
-        started = time.monotonic()
-        try:
-            with self._mapped_errors():
-                response = self._client.responses.create(**payload)
-        except ProviderAPIError as exc:
-            if tail is None or not (
-                _refuses_previous(exc) or isinstance(exc, ProviderContextLengthError)
-            ):
-                raise
-            # The stored response cannot be continued, or the chain (which carries the search text
-            # and reasoning the transcript does not) outgrew the window: send this step whole, as
-            # every step was sent before chaining, and stop chaining for this adapter's life so a
-            # refusal that holds (an organization that stores nothing) costs one request, not one
-            # per step. A whole send that overflows too is the engine's to handle, as always.
-            _log.warning(
-                "OpenAI would not continue stored response %s (%s); sent this step whole, and "
-                "every later step of this wake is sent whole",
-                payload[PREVIOUS_RESPONSE],
-                exc,
-            )
-            self._chains, self._chain = False, None
-            payload["input"] = items
-            del payload[PREVIOUS_RESPONSE]
+        # One attempt, whatever it takes to get the answer: a stored response OpenAI will not
+        # continue is re-sent whole inside the same attempt, as it always shared its one line.
+        with llm_attempt(provider=self.provider, model=self.model):
             started = time.monotonic()
-            with self._mapped_errors():
-                response = self._client.responses.create(**payload)
-        seconds = time.monotonic() - started
-        data = response.model_dump()
-        # Read before the line is written, so the one billed line says whether it could be (#782).
-        reply, unreadable = read_answer(
-            lambda: message_from_responses(data),
-            data,
-            usage=data.get("usage"),
-            cap=output_cap(self._default_params),
-        )
-        self._log_call(seconds, data, unreadable)
-        self._log_server_tools(data)
-        if unreadable is not None:
-            raise unreadable
+            try:
+                with self._mapped_errors():
+                    response = self._client.responses.create(**payload)
+            except ProviderAPIError as exc:
+                if tail is None or not (
+                    _refuses_previous(exc) or isinstance(exc, ProviderContextLengthError)
+                ):
+                    raise
+                # The stored response cannot be continued, or the chain (which carries the search text
+                # and reasoning the transcript does not) outgrew the window: send this step whole, as
+                # every step was sent before chaining, and stop chaining for this adapter's life so a
+                # refusal that holds (an organization that stores nothing) costs one request, not one
+                # per step. A whole send that overflows too is the engine's to handle, as always.
+                _log.warning(
+                    "OpenAI would not continue stored response %s (%s); sent this step whole, and "
+                    "every later step of this wake is sent whole",
+                    payload[PREVIOUS_RESPONSE],
+                    exc,
+                )
+                self._chains, self._chain = False, None
+                payload["input"] = items
+                del payload[PREVIOUS_RESPONSE]
+                started = time.monotonic()
+                with self._mapped_errors():
+                    response = self._client.responses.create(**payload)
+            seconds = time.monotonic() - started
+            data = response.model_dump()
+            # Read before the line is written, so the one billed line says whether it could be (#782).
+            reply, unreadable = read_answer(
+                lambda: message_from_responses(data),
+                data,
+                usage=data.get("usage"),
+                cap=output_cap(self._default_params),
+            )
+            self._log_call(seconds, data, unreadable)
+            self._log_server_tools(data)
+            if unreadable is not None:
+                raise unreadable
         self._remember(reply, data, items)  # type: ignore[arg-type]
         return reply  # type: ignore[return-value]
 
@@ -935,29 +939,30 @@ class OpenAIProvider:
             payload["extra_body"] = dict(self._extra_body)
         payload.update(self._affinity_args())  # see `_responses_turn` on why it lands last
         payload.update(self._timeout_args(messages, tools))
-        started = time.monotonic()
-        with self._mapped_errors():
-            response = self._client.chat.completions.create(**payload)
-        seconds = time.monotonic() - started
-        data = response.model_dump()
-        reply, unreadable = read_answer(
-            lambda: message_from_chat(data),
-            data,
-            usage=data.get("usage"),
-            cap=output_cap(self._default_params),
-        )
-        self._log_call(seconds, data, unreadable)
-        # A router reached over this surface counts the web searches it ran for the call (OpenRouter's
-        # ``server_tool_use_details``); a vendor that runs none reports nothing and writes no line.
-        searches = routed_web_searches(data.get("usage"))
-        log_server_tools(
-            {"web_search": ServerToolTally(count=searches)} if searches else {},
-            provider=self.provider,
-            model=self.model,
-            generation_id=generation_id(data),
-        )
-        if unreadable is not None:
-            raise unreadable
+        with llm_attempt(provider=self.provider, model=self.model):
+            started = time.monotonic()
+            with self._mapped_errors():
+                response = self._client.chat.completions.create(**payload)
+            seconds = time.monotonic() - started
+            data = response.model_dump()
+            reply, unreadable = read_answer(
+                lambda: message_from_chat(data),
+                data,
+                usage=data.get("usage"),
+                cap=output_cap(self._default_params),
+            )
+            self._log_call(seconds, data, unreadable)
+            # A router reached over this surface counts the web searches it ran for the call (OpenRouter's
+            # ``server_tool_use_details``); a vendor that runs none reports nothing and writes no line.
+            searches = routed_web_searches(data.get("usage"))
+            log_server_tools(
+                {"web_search": ServerToolTally(count=searches)} if searches else {},
+                provider=self.provider,
+                model=self.model,
+                generation_id=generation_id(data),
+            )
+            if unreadable is not None:
+                raise unreadable
         # Only OpenRouter asks for the model's reasoning back (issue #839), and this SDK keeps both
         # fields verbatim as extras on the way in and out, so the dump is the vendor's own value.
         if self.provider == "openrouter" and reply.tool_calls:  # type: ignore[union-attr]
@@ -1105,7 +1110,7 @@ class OpenAIProvider:
         return self._catalog_store.rows(self._client, self.base_url, self._list_owner)
 
     def _log_server_tools(self, data: Mapping[str, Any]) -> None:
-        """A ``tool`` line per server-side tool a Responses call ran, beside its ``llm`` line (#758).
+        """A ``tool end`` line per server-side tool a Responses call ran, beside its ``llm end`` line (#758).
 
         One line per tool, the uses in ``count=`` and a use the vendor reported ``failed`` or
         ``incomplete`` as the line's ``reason=``, on every endpoint this adapter is aimed at — the

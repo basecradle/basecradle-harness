@@ -86,7 +86,7 @@ def _llm_line(caplog) -> str:
     lines = [
         r.getMessage()
         for r in caplog.records
-        if r.getMessage().startswith("llm provider=") and not is_retry(r.getMessage())
+        if r.getMessage().startswith("llm end provider=") and not is_retry(r.getMessage())
     ]
     assert len(lines) == 1, lines
     return lines[0]
@@ -124,7 +124,7 @@ def test_every_vendors_id_is_read_off_a_mapping_and_an_object(value):
         "   ",
         42,
         "gen-1 kind=evil",  # a quoted value would still feed `kind=` to a column
-        "gen-1\nINFO llm provider=forged",  # one record, one line
+        "gen-1\nINFO llm end provider=forged",  # one record, one line
         '"gen-1"',
         "x" * 129,  # longer than any id a vendor issues
         "-leading-dash",
@@ -478,7 +478,7 @@ def test_a_describe_carries_the_id_its_adapter_recorded(caplog):
 #: `basecradle-noc` ``observability/ai-box.json`` spells them (read 2026-10-03). ClickHouse's
 #: ``match()``/``extract()`` are partial matches, which is what `re.search` is.
 NOC_EXPRESSIONS = (
-    r" llm provider=",
+    r" llm (?:end )?provider=",  # both spellings since basecradle-noc#2028 (issue #1102)
     r"purpose=([a-z]+)",
     r"kind=([a-z.]+)",
     r"provider=([A-Za-z0-9._-]+)",
@@ -512,6 +512,7 @@ def test_the_field_moves_no_noc_column(caplog, generation):
                 usage={"prompt_tokens": 4812, "completion_tokens": 611, "cost": 0.000846},
                 outcome="ok",
                 extra={"surface": "turn0", "pool": 20, "picked": 10},
+                call="7",
                 **extra,
             )
         return _llm_line(caplog)

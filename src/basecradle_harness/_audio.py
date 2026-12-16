@@ -122,7 +122,7 @@ class Transcriber:
         OpenAI states the audio's duration (or, for a token-billed model, its tokens) and no price,
         so the figure is computed (`_openai_rates.transcription_cost`) and the tool line tags it
         ``cost_basis=computed``. A call that cannot be priced is a counted gap (issue #880): its
-        reason rides its own ``tool`` line as ``cost_gap=``, and one ``cost unpriced charge=audio``
+        reason rides its own ``tool end`` line as ``cost_gap=``, and one ``cost unpriced charge=audio``
         line per wake per gap names it — ``unpriced_host``, ``unknown_model``, or ``not_reported``
         for a usage block that states neither a duration nor token counts the row has a rate for.
         """

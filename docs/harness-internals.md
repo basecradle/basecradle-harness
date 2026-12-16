@@ -608,10 +608,10 @@ library API. So it is built here (`_rerank.py`), with no MemPalace fork and no M
   both on their own heads). `memory recall …` (INFO, one per retrieval: `provider=mempalace`,
   `surface`, `rerank=on|off`, `pool`, `injected`, `duration`, `chars`) keeps its own head because a
   recall spends nothing and has no tokens to report. The **rerank** is a model call, so it is an
-  `llm` line like every other — `purpose=memory kind=rerank`, INFO on success and WARNING/ERROR on a
+  `llm end` line (with its `llm start`, issue #1102) like every other — `purpose=memory kind=rerank`, INFO on success and WARNING/ERROR on a
   fault, with `surface`/`pool`/`picked` as its purpose's extras. It wore a private
   `mempalace rerank` head until #485, because the dashboard split LLM spend from everything else on
-  the literal `` llm provider=`` and a reranker billed into that series would have inflated every
+  the literal `` llm provider=`` (the head's spelling then) and a reranker billed into that series would have inflated every
   agent's model-cost rollup; the split now runs on `purpose=`, which is the better cut of the same
   problem. The generic `memory op=recall` seam line stays at DEBUG: it fires for whatever provider is
   bound, and on the shipped SQLite one it would say `chars=0` forever.
@@ -848,7 +848,7 @@ vision-capable model. `HARNESS_DESCRIBER_MODEL` is the whole switch.
   It fires on a **reported** all-zero block and never on the *absence* of one, for the same reason
   `usage_reported` draws that line: an adapter that never instrumented has claimed nothing, and a
   note about a claim nobody made is noise on every wake forever. And it is deliberately **not** on
-  the `llm` head — a note is not a call record, and sharing the head would enter it in every column
+  the `llm end` head — a note is not a call record, and sharing the head would enter it in every column
   that counts model calls, spend included. "Once per wake" needs no clock: the object's life *is*
   the wake, exactly as `_reported_config`'s does.
 - **The caption always names the describer.** `(This model has no image input. cat.png was
@@ -871,6 +871,9 @@ the capital's, on @glm-5.2.
 ---
 
 ### The Log Grammar — one `llm` line per model call, `purpose=` names the role (issue #485)
+
+*Since issue #1102 that line's head is `llm end`, written after an `llm start` with the same `call=`
+(`docs/telemetry.md` → Starts and Ends); this section keeps the spelling of its time.*
 
 **Three model-spend families, built three different ways.** The brain logged on the ` llm provider=`
 head; the MemPalace reranker on a private ` mempalace rerank ` head; the blind-model describer on a
@@ -946,11 +949,14 @@ the defect, not a shorter spelling.
   exactly as `model=` does on a model call. It keeps its own head rather than joining the `llm` line
   because it spends nothing on a provider and has no tokens to report.
 
-- **The `llm` head itself is byte-frozen.** It is the fleet dashboard's anchor for the whole family
-  *and* the denominator of its extraction alarm, so a purpose is added **inside** the line and never
-  spelled as a new head. The NOC's own gate carries a leading space (` llm provider=`) that only the
-  level prefix supplies, so `test_rerank.py` asserts it against the **rendered** record — a test
-  reading `record.getMessage()` would pass on a line the dashboard cannot see.
+- **The model-call head is the dashboard's anchor.** It is the fleet dashboard's anchor for the
+  whole family *and* the denominator of its extraction alarm, so a purpose is added **inside** the
+  line and never spelled as a new head. Issue #1102 changed the head itself, to `llm end` with an
+  `llm start` before it, and only after every reader had learned both spellings
+  (`llm (?:end )?provider=`, basecradle-noc#2028): the readers moved first, then the harness, and
+  the old spelling leaves the readers last. The gate is matched at the head's place after the level
+  prefix, so `test_rerank.py` asserts it against the **rendered** record — a test reading
+  `record.getMessage()` would pass on a line the dashboard cannot see.
 
 **Boundary:** the harness never learns the NOC's regexes and the NOC never learns the emitter — the
 contract is the field shapes above, published in the completion comment. Live verification is the
@@ -994,7 +1000,7 @@ Your harness this wake: the software that woke you, built this brief and runs yo
 ### `AI_PROVIDER` is the biller — the generic OpenAI-compatible profile (issue #670)
 
 `AI_PROVIDER` had two meanings that coincided for every cell ever shipped: the **vendor that bills
-the account** (what the `llm provider=` line, *Spend by Provider* and the NOC's dashboard contract
+the account** (what the `llm end provider=` line, *Spend by Provider* and the NOC's dashboard contract
 read it as) and the **key into every vendor convention** (default host, cache-affinity cell, search
 wiring, rate table, plugin gates). It was validated as a closed enum of four, so `@pong` — the
 `openai` SDK aimed at Wiro — could only be configured as `openai`, and was charted as OpenAI, sent
@@ -1024,7 +1030,7 @@ derived from the vendor. The shape of the change:
   A misspelled known vendor is a well-formed slug and now runs generic rather than refusing, and
   this line is the only trace that it lost that vendor's conventions. INFO and not WARNING, because
   for a real generic vendor it is the expected state on every wake. Its head is deliberately not
-  `llm provider=`, which the fleet counts as model calls.
+  `llm end provider=`, which the fleet counts as model calls.
 - **The probes refuse what the wake refuses**: `--resolved-config` applies the built-in refusal
   (`_require_no_server_builtins`; only an operator's ungated plugin can trigger it), and
   `basecradle-harness-resolve` applies the SDK-vendor pairing (`_require_sdk_pairing`, which since

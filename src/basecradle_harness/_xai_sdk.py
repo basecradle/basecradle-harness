@@ -137,6 +137,7 @@ from basecradle_harness._observability import (
     ServerToolTally,
     finish_reason,
     generation_id,
+    llm_attempt,
     log_answered_call,
     log_server_tools,
     read_answer,
@@ -412,77 +413,78 @@ class XaiSdkProvider:
         offered = list(tools or ())
         # Started before `_sample`, so a turn that had to re-issue after xAI refused one tool's
         # schema (issue #496) reports the wall time the caller actually waited. The refused attempt
-        # bills nothing and logs no `llm` line — it never reached a model — so the one line below
+        # bills nothing and logs no `llm end` line — it never reached a model — so the one line below
         # still describes exactly one model call, at its true latency.
-        started = time.monotonic()
-        # This call's deadline, fitted before the client is chosen because the SDK fixes a deadline
-        # per client exactly as it fixes metadata (issue #589): `_bound_client` rebuilds on either.
-        self._deadline = call_timeout(
-            request_chars(messages, tools),
-            output_tokens=output_cap(self._default_params),
-            scale=self._timeout_scale,
-            fixed=self._fixed_timeout,
-        ).generation
-        # The client whose channel carries this session's `x-grok-conv-id` — the affinity key's
-        # only route to the wire on this SDK (issue #433) — and this call's deadline.
-        client = self._bound_client()
-        response = self._sample(client, chat_mod, payload, offered)
-        # The native response carries usage as a proto (attributes, not keys); `log_llm_call`
-        # reads either shape, so the gRPC path logs the same line as the HTTP ones — token counts
-        # and the cached-prompt count (xAI spells it `cached_prompt_text_tokens`). A fake client
-        # (the seam tests) whose response has no `usage` simply logs no usage fields.
-        usage = getattr(response, "usage", None)
-        # Remember what we just logged: the context budget triggers on the *provider's* count, so
-        # the same read that writes the log line feeds the compaction decision (issue #276).
-        self.last_tokens_in = token_counts(usage).get("tokens_in")
-        reason = finish_reason(response)
-        # And why it stopped, for the one reader that judges whether the turn *finished*
-        # (issue #490): the same `finish_reason` this line already hands `log_llm_call`, kept where
-        # the engine can reach it without a `capture_llm_call` around every brain call.
-        self.last_finish_reason = reason
-        seconds = time.monotonic() - started
-        # Read before the line is written, so the one billed line says whether it could be (#782).
-        reply, unreadable = read_answer(
-            lambda: self._from_wire(response),
-            response,
-            usage=reasoning_apart(usage),
-            cap=output_cap(self._default_params),
-        )
-        log_answered_call(
-            unreadable,
-            provider=self.provider,
-            model=self.model,
-            seconds=seconds,
-            # xAI reports its reasoning beside the completion, never inside it (32 + 9 + 94 = 135 in
-            # its own example), so the line folds it into the output it is billed as (issue #759).
-            usage=reasoning_apart(usage),
-            # Asked of every adapter, answered by the ones that can: this SDK reaches xAI directly,
-            # so the vendor *is* the endpoint — there is no upstream to name, and the field is
-            # omitted rather than faked with a restatement of `provider=xai`.
-            endpoint=serving_endpoint(response),
-            # xAI states the charge natively, but in *ticks* (1 tick = 1e-10 USD) — so the dollars
-            # come from the SDK's own accessor, never harness arithmetic and never a price table:
-            # the constant is xAI's to change. It reports ``None`` when the server named no cost, so
-            # an unreported call logs nothing rather than a fabricated ``cost=0``; an SDK too old to
-            # carry the property does the same.
-            cost=getattr(response, "cost_usd", None),
-            # Not for the line — recorded for a `capture_llm_call` caller judging whether the answer
-            # it got back is whole (issue #488). This SDK names its proto enum (`REASON_MAX_LEN`),
-            # which the shared reader knows alongside the two chat-wire spellings.
-            finish_reason=reason,
-            # xAI's response id (issue #634) — on its HTTP surface the same value it sends as
-            # ``x-request-id``, so a support request names the call either way.
-            generation_id=generation_id(response),
-        )
-        # The tools grok ran server-side inside this call, one `tool` line each (issue #758).
-        log_server_tools(
-            self._server_tallies(response),
-            provider=self.provider,
-            model=self.model,
-            generation_id=generation_id(response),
-        )
-        if unreadable is not None:
-            raise unreadable
+        with llm_attempt(provider=self.provider, model=self.model):
+            started = time.monotonic()
+            # This call's deadline, fitted before the client is chosen because the SDK fixes a deadline
+            # per client exactly as it fixes metadata (issue #589): `_bound_client` rebuilds on either.
+            self._deadline = call_timeout(
+                request_chars(messages, tools),
+                output_tokens=output_cap(self._default_params),
+                scale=self._timeout_scale,
+                fixed=self._fixed_timeout,
+            ).generation
+            # The client whose channel carries this session's `x-grok-conv-id` — the affinity key's
+            # only route to the wire on this SDK (issue #433) — and this call's deadline.
+            client = self._bound_client()
+            response = self._sample(client, chat_mod, payload, offered)
+            # The native response carries usage as a proto (attributes, not keys); `log_llm_call`
+            # reads either shape, so the gRPC path logs the same line as the HTTP ones — token counts
+            # and the cached-prompt count (xAI spells it `cached_prompt_text_tokens`). A fake client
+            # (the seam tests) whose response has no `usage` simply logs no usage fields.
+            usage = getattr(response, "usage", None)
+            # Remember what we just logged: the context budget triggers on the *provider's* count, so
+            # the same read that writes the log line feeds the compaction decision (issue #276).
+            self.last_tokens_in = token_counts(usage).get("tokens_in")
+            reason = finish_reason(response)
+            # And why it stopped, for the one reader that judges whether the turn *finished*
+            # (issue #490): the same `finish_reason` this line already hands `log_llm_call`, kept where
+            # the engine can reach it without a `capture_llm_call` around every brain call.
+            self.last_finish_reason = reason
+            seconds = time.monotonic() - started
+            # Read before the line is written, so the one billed line says whether it could be (#782).
+            reply, unreadable = read_answer(
+                lambda: self._from_wire(response),
+                response,
+                usage=reasoning_apart(usage),
+                cap=output_cap(self._default_params),
+            )
+            log_answered_call(
+                unreadable,
+                provider=self.provider,
+                model=self.model,
+                seconds=seconds,
+                # xAI reports its reasoning beside the completion, never inside it (32 + 9 + 94 = 135 in
+                # its own example), so the line folds it into the output it is billed as (issue #759).
+                usage=reasoning_apart(usage),
+                # Asked of every adapter, answered by the ones that can: this SDK reaches xAI directly,
+                # so the vendor *is* the endpoint — there is no upstream to name, and the field is
+                # omitted rather than faked with a restatement of `provider=xai`.
+                endpoint=serving_endpoint(response),
+                # xAI states the charge natively, but in *ticks* (1 tick = 1e-10 USD) — so the dollars
+                # come from the SDK's own accessor, never harness arithmetic and never a price table:
+                # the constant is xAI's to change. It reports ``None`` when the server named no cost, so
+                # an unreported call logs nothing rather than a fabricated ``cost=0``; an SDK too old to
+                # carry the property does the same.
+                cost=getattr(response, "cost_usd", None),
+                # Not for the line — recorded for a `capture_llm_call` caller judging whether the answer
+                # it got back is whole (issue #488). This SDK names its proto enum (`REASON_MAX_LEN`),
+                # which the shared reader knows alongside the two chat-wire spellings.
+                finish_reason=reason,
+                # xAI's response id (issue #634) — on its HTTP surface the same value it sends as
+                # ``x-request-id``, so a support request names the call either way.
+                generation_id=generation_id(response),
+            )
+            # The tools grok ran server-side inside this call, one `tool end` line each (issue #758).
+            log_server_tools(
+                self._server_tallies(response),
+                provider=self.provider,
+                model=self.model,
+                generation_id=generation_id(response),
+            )
+            if unreadable is not None:
+                raise unreadable
         if self._replays:
             self._replies[id(reply)] = (
                 reply,  # type: ignore[assignment]

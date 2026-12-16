@@ -223,7 +223,8 @@ def test_a_call_carrying_the_argument_marker_is_refused_and_nothing_is_sent(tmp_
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(
-        w.startswith("tool ") and "name=messages" in w and "elision marker" in w for w in warnings
+        w.startswith("tool end ") and "name=messages" in w and "elision marker" in w
+        for w in warnings
     )
 
 

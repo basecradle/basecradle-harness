@@ -794,7 +794,7 @@ def test_a_call_logs_the_line_with_the_openrouter_vendor_and_model(router, caplo
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         _provider().chat([Message.user("hello")])
 
-    line = next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm "))
+    line = next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm end "))
     assert "provider=openrouter" in line and f"model={MODEL}" in line
     assert "tokens_in=1 tokens_out=2 tokens_total=3" in line  # the builder's usage block
 
@@ -803,7 +803,7 @@ def test_a_call_logs_the_line_with_the_openrouter_vendor_and_model(router, caplo
 
 
 def _llm_line(caplog) -> str:
-    return next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm "))
+    return next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm end "))
 
 
 def _routing_metadata(selected: str, *considered: str) -> dict:

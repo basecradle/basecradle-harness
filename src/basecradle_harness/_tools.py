@@ -48,7 +48,7 @@ class Tool(ABC):
     - `requires` — capability names this tool needs (e.g. ``{SHELL}``). Empty by
       default — a pure tool needs nothing and loads under any policy.
 
-    `executor` says who runs it, for its ``tool`` log line: ``harness`` (this process, the
+    `executor` says who runs it, for its ``tool end`` log line: ``harness`` (this process, the
     default) or ``mcp`` (an MCP server the tool proxies to). A tool that buys vendor work records
     it with `basecradle_harness._observability.metered`, and its line carries that work's vendor,
     model and fee (`docs/telemetry.md` → Tools).

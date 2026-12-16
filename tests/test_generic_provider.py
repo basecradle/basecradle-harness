@@ -321,9 +321,9 @@ def test_the_llm_line_names_the_biller_and_its_stated_cost_with_no_cost_gap_warn
         provider.chat([Message.user("Hi")])
 
     lines = [r.getMessage() for r in caplog.records]
-    llm = [line for line in lines if line.startswith("llm provider=")]
+    llm = [line for line in lines if line.startswith("llm end provider=")]
     assert len(llm) == 1
-    assert llm[0].startswith(f"llm provider={VENDOR} ")
+    assert llm[0].startswith(f"llm end provider={VENDOR} ")
     assert f"cost={STATED_COST}" in llm[0]
     assert "cost_basis=" not in llm[0]  # stated by the vendor, never computed
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
@@ -343,8 +343,10 @@ def test_a_generic_vendor_that_states_no_price_gets_no_cost_and_no_warning(
     with caplog.at_level(logging.DEBUG, logger="basecradle_harness"):
         provider.chat([Message.user("Hi")])
 
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm provider=")]
-    assert line.startswith(f"llm provider={VENDOR} ")
+    (line,) = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end provider=")
+    ]
+    assert line.startswith(f"llm end provider={VENDOR} ")
     assert "cost=" not in line
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     provider.close()

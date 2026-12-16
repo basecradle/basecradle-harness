@@ -116,13 +116,13 @@ def test_live_model_params_reach_the_endpoint():
 def _llm_line(caplog) -> str:
     """The call's final `llm` line — **never** an ``outcome=retrying`` one (issues #506, #782).
 
-    A retry rides the same head, so selecting the first `` llm provider=`` line would read a
+    A retry rides the same head, so selecting the first `` llm end provider=`` line would read a
     refused attempt's fields as if they were a completed call's.
     """
     return next(
         m
         for m in (r.getMessage() for r in caplog.records)
-        if m.startswith("llm provider=") and not is_retry(m)
+        if m.startswith("llm end provider=") and not is_retry(m)
     )
 
 
@@ -209,7 +209,9 @@ def test_the_live_endpoint_stays_real_when_a_server_side_search_runs(caplog):
     # The searches OpenRouter reports running (``server_tool_use_details``) are a `tool` line beside
     # the call's `llm` line, joined to it by the call's id (issue #758) — checked against the wire.
     tools = [
-        m for m in (r.getMessage() for r in caplog.records) if m.startswith("tool name=web_search ")
+        m
+        for m in (r.getMessage() for r in caplog.records)
+        if m.startswith("tool end name=web_search ")
     ]
     assert len(tools) == 1, tools
     assert_server_tool_line(
@@ -327,7 +329,7 @@ def _rerank_record(caplog):
     return next(
         r
         for r in caplog.records
-        if r.getMessage().startswith("llm provider=")
+        if r.getMessage().startswith("llm end provider=")
         and "purpose=memory" in r.getMessage()
         and "kind=rerank" in r.getMessage()
         and not is_retry(r.getMessage())

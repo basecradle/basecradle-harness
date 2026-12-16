@@ -1011,7 +1011,7 @@ def _log_recall(
     ``mempalace recall``, and MemPalace is a *thing this agent runs*, not a category of work. So
     the head is ``memory`` — the same word the model calls carry as ``purpose=memory`` — and the
     software moves into a field, ``provider=mempalace``, exactly as ``model=`` names the software
-    on a model call. It keeps its **own head** rather than joining the ``llm`` line because a
+    on a model call. It keeps its **own head** rather than joining the ``llm end`` line because a
     recall is **not a model call**: it spends nothing on a provider and has no tokens to report.
 
     **INFO, where the old generic ``memory op=recall`` line was DEBUG** (issue #464, the founder's

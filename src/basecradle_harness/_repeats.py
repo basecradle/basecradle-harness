@@ -37,8 +37,8 @@ naming the loop, where the same error had stopped being heard.
 Counted per turn (one `Engine.run`), because the turn is the unit the step cap bounds and the
 incident was a turn burning to that cap; a new turn arrives with new input, and is judged fresh.
 The recovery's re-issue (`Engine.run_tool`) never reads or writes a streak: it repairs a dead
-wake's transcript, it is not a turn. A refused repeat writes the ordinary ``tool`` line with
-``reason=repeated_refusal`` (`docs/telemetry.md` → `tool`), one per call refused, so the fleet
+wake's transcript, it is not a turn. A refused repeat writes the ordinary ``tool end`` line with
+``reason=repeated_refusal`` (`docs/telemetry.md` → `tool end`), one per call refused, so the fleet
 counts both that the guard fired and how long a model kept at it.
 """
 
@@ -56,7 +56,7 @@ from basecradle_harness._retry import RETRYABLE_REASONS
 #: sooner the model reads words that name the loop, the more of its step budget is left when it does.
 LIMIT = 3
 
-#: The ``reason=`` slug of the `tool` line for a call refused here (`docs/telemetry.md` → `tool`).
+#: The ``reason=`` slug of the `tool end` line for a call refused here (`docs/telemetry.md` → `tool end`).
 REASON = "repeated_refusal"
 
 
@@ -89,7 +89,7 @@ class Repeats:
     def record(self, name: str, arguments: Any, reason: str | None, text: str) -> None:
         """Note how a call that ran (or that the engine refused for its own reason) came out.
 
-        `reason` is the ``tool`` line's: ``None`` for a call that did its work, which ends any
+        `reason` is the ``tool end`` line's: ``None`` for a call that did its work, which ends any
         streak, as does a transient fault or a call with no digest: neither can be part of one.
         `text` is what the model was handed back.
         """

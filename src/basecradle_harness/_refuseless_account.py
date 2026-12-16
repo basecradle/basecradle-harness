@@ -47,7 +47,7 @@ figure.
 Everything fails **soft**: no key, a rejected key, the rate limit (60 balance reads a minute per
 key), the vendor's ``gateway_down`` (its billing service unreachable), any other non-2xx, an
 unreachable host, an unusable ``AI_BASE_URL`` or an unexpected shape each return a clear
-``"unavailable — <reason>"`` and record the failure on the ``tool`` line (`tool_failed`), a status
+``"unavailable — <reason>"`` and record the failure on the ``tool end`` line (`tool_failed`), a status
 named by `docs/telemetry.md` → Fault Slugs. A transport error is named by its type, and a key that
 cannot be sent as a header is refused before any request. No attribute holds the key in plain view
 (the figure cache is keyed on a digest of it), and no response *body* is surfaced: the error
@@ -105,7 +105,7 @@ GATEWAY_DOWN = "gateway_down"
 
 
 class _BalanceUnavailable(Exception):
-    """A model-readable reason the figures could not be read, and the `tool` line's slug for it.
+    """A model-readable reason the figures could not be read, and the `tool end` line's slug for it.
 
     Its message names *what* went wrong (a status, a shape) and never quotes the vendor's own
     error prose.
@@ -113,7 +113,7 @@ class _BalanceUnavailable(Exception):
 
     def __init__(self, message: str, *, slug: str = "provider_error") -> None:
         super().__init__(message)
-        #: The `tool` line's `reason` for this failure (issue #822).
+        #: The `tool end` line's `reason` for this failure (issue #822).
         self.slug = slug
 
 

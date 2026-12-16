@@ -106,7 +106,7 @@ from basecradle_harness._rerank import (
     _messages,
 )
 
-#: The ``surface=`` the measurement's rerank calls carry on their ``llm`` lines. Its own value, so a
+#: The ``surface=`` the measurement's rerank calls carry on their ``llm end`` lines. Its own value, so a
 #: dashboard that counts an agent's ``turn0`` and ``tool`` recalls never counts a measurement run.
 SURFACE = "palace-check"
 

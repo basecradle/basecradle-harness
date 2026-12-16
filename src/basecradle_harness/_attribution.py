@@ -30,7 +30,7 @@ not print (`_context`: "a client-side count could not even be honest, let alone 
 line carries characters — exact, free, and in the *same* unit the compaction arithmetic already
 uses (`_context.message_chars`, ``ensure_ascii=False``: what a character costs the model does not
 depend on the script it is written in). Converting is a division the reader can do and the
-harness cannot: the ``llm`` line that follows this one within milliseconds carries the provider's
+harness cannot: the ``llm end`` line that follows this one within milliseconds carries the provider's
 own ``tokens_in`` for very nearly this payload, so the two together give a **measured**
 chars→tokens ratio per agent, per model, per wake, rather than an assumed one.
 

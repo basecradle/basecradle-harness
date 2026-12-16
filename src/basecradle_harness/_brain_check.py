@@ -45,7 +45,7 @@ form, and the form is why it is stated:
   fault in the harness itself), which is not a refusal of the request and not a configuration
   fault, so reporting it as either would be a false verdict. A credential this process
   holds is replaced in the error text (`_text`), because a vendor can echo the key it rejected. The
-  journal lines a wake writes (``llm``, ``tool``, the step ledger) go to stderr as they would on a
+  journal lines a wake writes (``llm start``, ``llm end``, ``tool start``, ``tool end``, the step ledger) go to stderr as they would on a
   wake.
 """
 

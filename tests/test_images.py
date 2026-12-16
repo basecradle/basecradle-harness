@@ -26,7 +26,7 @@ from basecradle_harness import (
     PlatformContext,
     PlatformError,
 )
-from tests.conftest import run_through_engine, tool_lines
+from tests.conftest import before_call, run_through_engine, tool_lines
 
 BC_URL = "https://basecradle.com"
 IMAGES_BASE = "https://api.openai.test/v1"
@@ -604,9 +604,12 @@ def test_an_edit_on_a_host_the_table_does_not_price_counts_the_gap_on_its_line(e
         with caplog.at_level(logging.INFO, logger="basecradle_harness"):
             run_through_engine(edit_tool, image=SOURCE_UUID, prompt="make it night")
             run_through_engine(edit_tool, image=SOURCE_UUID, prompt="make it dawn")
-    edits = [line for line in tool_lines(caplog) if line.startswith("tool name=edit_image ")]
+    edits = [line for line in tool_lines(caplog) if line.startswith("tool end name=edit_image ")]
     assert len(edits) == 2, edits
-    assert all(" cost=" not in line and line.endswith(" cost_gap=unpriced_host") for line in edits)
+    assert all(
+        " cost=" not in line and before_call(line).endswith(" cost_gap=unpriced_host")
+        for line in edits
+    )
     assert [
         r.getMessage() for r in caplog.records if r.getMessage().startswith("cost unpriced")
     ] == [
@@ -819,7 +822,7 @@ def test_a_generation_on_openai_is_priced_from_its_token_usage(client, caplog):
         },
     }
     line = _generate_on_openai(client, caplog, body)
-    assert line.endswith(" cost=0.12505 cost_basis=computed"), line
+    assert before_call(line).endswith(" cost=0.12505 cost_basis=computed"), line
     assert "cost_gap" not in line and not _unpriced(caplog)  # a priced call names no gap
 
 
@@ -828,8 +831,10 @@ def test_a_generation_whose_usage_cannot_be_priced_counts_the_gap_on_its_line(cl
     sentence."""
     line = _generate_on_openai(client, caplog, images_response(), runs=2)  # no usage block at all
     assert " cost=" not in line
-    gaps = [line for line in tool_lines(caplog) if line.startswith("tool name=generate_image ")]
-    assert len(gaps) == 2 and all(line.endswith(" cost_gap=not_reported") for line in gaps), gaps
+    gaps = [line for line in tool_lines(caplog) if line.startswith("tool end name=generate_image ")]
+    assert len(gaps) == 2 and all(
+        before_call(line).endswith(" cost_gap=not_reported") for line in gaps
+    ), gaps
     assert _unpriced(caplog) == [
         "cost unpriced provider=openai model=gpt-image-2.5-flare charge=image reason=not_reported"
     ]
@@ -839,7 +844,7 @@ def test_a_generation_whose_usage_cannot_be_priced_counts_the_gap_on_its_line(cl
 def test_a_generation_on_another_host_is_an_unpriced_host_gap(client, caplog):
     proxy = "https://llm-proxy.example.com/v1"
     line = _generate_on_openai(client, caplog, images_response(), base_url=proxy)
-    assert " cost=" not in line and line.endswith(" cost_gap=unpriced_host"), line
+    assert " cost=" not in line and before_call(line).endswith(" cost_gap=unpriced_host"), line
     assert _unpriced(caplog) == [
         "cost unpriced provider=openai model=gpt-image-2.5-flare charge=image reason=unpriced_host"
     ]
@@ -855,7 +860,7 @@ def test_a_generation_on_a_model_the_table_lacks_is_an_unknown_model_gap(client,
         },
     }
     line = _generate_on_openai(client, caplog, body, model="gpt-image-9")
-    assert " cost=" not in line and line.endswith(" cost_gap=unknown_model"), line
+    assert " cost=" not in line and before_call(line).endswith(" cost_gap=unknown_model"), line
     assert _unpriced(caplog) == [
         "cost unpriced provider=openai model=gpt-image-9 charge=image reason=unknown_model"
     ]

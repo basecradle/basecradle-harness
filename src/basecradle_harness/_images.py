@@ -213,7 +213,7 @@ class _ImageTool(PlatformTool):
 
     #: The image model this tool calls. Named by each subclass rather than shared, because
     #: OpenAI ships one 2.5 variant per operation at the identical price — Flare generates,
-    #: Sunburst edits. The run's ``tool`` line (``model=…``, recorded through `metered`) follows it.
+    #: Sunburst edits. The run's ``tool end`` line (``model=…``, recorded through `metered`) follows it.
     MODEL: str
 
     def __init__(
@@ -255,7 +255,7 @@ class _ImageTool(PlatformTool):
         OpenAI states no price on an Images response, only its token usage, so the figure is
         computed (`_openai_rates.image_cost`) and the tool line tags it ``cost_basis=computed``.
         A call that cannot be priced is a counted gap, never a silent one or a sentence (issue
-        #880): its reason rides its own ``tool`` line as ``cost_gap=``, and one ``cost unpriced
+        #880): its reason rides its own ``tool end`` line as ``cost_gap=``, and one ``cost unpriced
         charge=image`` line per wake per gap names it — ``unpriced_host`` for any host but OpenAI's
         own, ``unknown_model`` for a model the table lacks, ``not_reported`` for a usage block that
         does not state what the figure needs (absent, no input split, or text output on a model the

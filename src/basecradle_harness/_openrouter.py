@@ -82,6 +82,7 @@ from basecradle_harness._observability import (
     finish_reason,
     generation_id,
     generation_id_header,
+    llm_attempt,
     log_answered_call,
     log_server_tools,
     read_answer,
@@ -456,59 +457,63 @@ class OpenRouterProvider:
             payload["tools"] = wire_tools
         # Never set ``stream``: this adapter is non-streaming by contract, and a truthy ``stream``
         # would change ``chat.send``'s return type from ``ChatResult`` to an event stream.
-        started = time.monotonic()
-        with self._mapped_errors():
-            response = self._client.chat.send(http_headers=ROUTING_METADATA_HEADER, **payload)
-        data = response.model_dump()
-        usage = data.get("usage")
-        # Remember what we just logged: the context budget triggers on the *provider's* count, so
-        # the same usage read that writes the log line feeds the compaction decision (issue #276).
-        self.last_tokens_in = token_counts(usage).get("tokens_in")
-        reason = finish_reason(data)
-        # And why it stopped, for the one reader that judges whether the turn *finished*
-        # (issue #490): the same `finish_reason` this line already hands `log_llm_call`, kept where
-        # the engine can reach it without a `capture_llm_call` around every brain call.
-        self.last_finish_reason = reason
-        seconds = time.monotonic() - started
-        self._restore_annotations(data)
-        # Read the turn before the line is written, so the one billed line says whether it could be
-        # read (issue #782): an unreadable answer is `outcome=fallback reason=invalid_response`.
-        reply, unreadable = read_answer(
-            lambda: message_from_chat(data), data, usage=usage, cap=output_cap(self._default_params)
-        )
-        log_answered_call(
-            unreadable,
-            provider=self.provider,
-            model=self.model,
-            seconds=seconds,
-            usage=usage,
-            # OpenRouter is a router, so ``provider=openrouter`` names who *dispatched* the call,
-            # never who *served* it — and the two matter differently (a model id fans out to
-            # endpoints spanning 10× in context ceiling and 5.4× in price). The serving endpoint is
-            # read from the routing metadata this call asked for, which the typed ``ChatResult``
-            # *does* model — so, unlike the citations, it needs no raw body (issue #280).
-            endpoint=serving_endpoint(data),
-            # The dollar figure is OpenRouter's own (``usage.cost``), not harness arithmetic.
-            cost=reported_cost(usage),
-            # Not for the line — recorded for a `capture_llm_call` caller judging whether the answer
-            # it got back is whole (issue #488).
-            finish_reason=reason,
-            # OpenRouter's generation id (``gen-…``), the id its feedback and refund path asks for
-            # (issue #634). The body's ``id`` equals the ``X-Generation-Id`` header on a success.
-            generation_id=generation_id(data),
-        )
-        # The web searches OpenRouter ran for the call (its ``openrouter:web_search`` server tool),
-        # one `tool` line beside the call's `llm` line (issue #758). OpenRouter names no call and
-        # states the searches' fee only inside ``usage.cost``, so the line carries the count alone.
-        searches = routed_web_searches(usage)
-        log_server_tools(
-            {"web_search": ServerToolTally(count=searches)} if searches else {},
-            provider=self.provider,
-            model=self.model,
-            generation_id=generation_id(data),
-        )
-        if unreadable is not None:
-            raise unreadable
+        with llm_attempt(provider=self.provider, model=self.model):
+            started = time.monotonic()
+            with self._mapped_errors():
+                response = self._client.chat.send(http_headers=ROUTING_METADATA_HEADER, **payload)
+            data = response.model_dump()
+            usage = data.get("usage")
+            # Remember what we just logged: the context budget triggers on the *provider's* count, so
+            # the same usage read that writes the log line feeds the compaction decision (issue #276).
+            self.last_tokens_in = token_counts(usage).get("tokens_in")
+            reason = finish_reason(data)
+            # And why it stopped, for the one reader that judges whether the turn *finished*
+            # (issue #490): the same `finish_reason` this line already hands `log_llm_call`, kept where
+            # the engine can reach it without a `capture_llm_call` around every brain call.
+            self.last_finish_reason = reason
+            seconds = time.monotonic() - started
+            self._restore_annotations(data)
+            # Read the turn before the line is written, so the one billed line says whether it could be
+            # read (issue #782): an unreadable answer is `outcome=fallback reason=invalid_response`.
+            reply, unreadable = read_answer(
+                lambda: message_from_chat(data),
+                data,
+                usage=usage,
+                cap=output_cap(self._default_params),
+            )
+            log_answered_call(
+                unreadable,
+                provider=self.provider,
+                model=self.model,
+                seconds=seconds,
+                usage=usage,
+                # OpenRouter is a router, so ``provider=openrouter`` names who *dispatched* the call,
+                # never who *served* it — and the two matter differently (a model id fans out to
+                # endpoints spanning 10× in context ceiling and 5.4× in price). The serving endpoint is
+                # read from the routing metadata this call asked for, which the typed ``ChatResult``
+                # *does* model — so, unlike the citations, it needs no raw body (issue #280).
+                endpoint=serving_endpoint(data),
+                # The dollar figure is OpenRouter's own (``usage.cost``), not harness arithmetic.
+                cost=reported_cost(usage),
+                # Not for the line — recorded for a `capture_llm_call` caller judging whether the answer
+                # it got back is whole (issue #488).
+                finish_reason=reason,
+                # OpenRouter's generation id (``gen-…``), the id its feedback and refund path asks for
+                # (issue #634). The body's ``id`` equals the ``X-Generation-Id`` header on a success.
+                generation_id=generation_id(data),
+            )
+            # The web searches OpenRouter ran for the call (its ``openrouter:web_search`` server tool),
+            # one `tool end` line beside the call's `llm end` line (issue #758). OpenRouter names no call and
+            # states the searches' fee only inside ``usage.cost``, so the line carries the count alone.
+            searches = routed_web_searches(usage)
+            log_server_tools(
+                {"web_search": ServerToolTally(count=searches)} if searches else {},
+                provider=self.provider,
+                model=self.model,
+                generation_id=generation_id(data),
+            )
+            if unreadable is not None:
+                raise unreadable
         if reply.tool_calls:  # type: ignore[union-attr]
             reply.reasoning = self._reasoning_to_keep(data)  # type: ignore[union-attr]
         return reply  # type: ignore[return-value]

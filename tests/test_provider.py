@@ -883,7 +883,7 @@ def test_a_handwritten_provider_works_through_the_interface():
 
 
 def _llm_line(caplog) -> str:
-    return next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm "))
+    return next(m for m in (r.getMessage() for r in caplog.records) if m.startswith("llm end "))
 
 
 def test_a_responses_call_logs_one_line_with_the_provider_model_and_tokens(
@@ -1025,7 +1025,7 @@ def test_a_call_that_never_returned_logs_no_llm_line(router, provider, caplog):
     ):
         provider.chat([Message.user("hello")])
 
-    assert not any(m.startswith("llm ") for m in (r.getMessage() for r in caplog.records))
+    assert not any(m.startswith("llm end ") for m in (r.getMessage() for r in caplog.records))
 
 
 # === The context-limit capability + the wall (issue #276) ====================

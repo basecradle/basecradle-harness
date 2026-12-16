@@ -965,7 +965,7 @@ def test_the_providers_own_input_count_feeds_the_context_budget(router, provider
 
 
 def _llm_line(caplog) -> str:
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert len(lines) == 1, lines
     return lines[0]
 
@@ -980,9 +980,9 @@ def test_the_llm_line_shape(router, provider, caplog):
         provider.chat([Message.user("go")])
     line = _llm_line(caplog)
     assert re.fullmatch(
-        r"llm provider=google purpose=main residency=us model=gemini-3\.8-flash "
+        r"llm end provider=google purpose=main residency=us model=gemini-3\.8-flash "
         r"duration=\d+\.\d\ds tokens_in=1200 tokens_out=100 tokens_total=1300 cached_tokens=1000 "
-        r"tokens_reasoning=70 cost=\S+ cost_basis=computed outcome=ok "
+        r"tokens_reasoning=70 cost=\S+ cost_basis=computed outcome=ok call=\d+ "
         r"generation_id=resp-0123456789abcdef",
         plain(line),
     ), line
@@ -1015,7 +1015,7 @@ def test_a_model_without_a_rate_gets_no_cost_and_one_warning(router, key_file, c
     ):
         p.chat([Message.user("go")])
         p.chat([Message.user("go again")])
-    llm = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    llm = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert len(llm) == 2 and all("cost=" not in line for line in llm)
     warnings = [r for r in caplog.records if r.getMessage().startswith("cost unpriced ")]
     assert len(warnings) == 1 and warnings[0].levelno == logging.WARNING
@@ -1029,7 +1029,7 @@ def _gaps(caplog) -> list[str | None]:
     """Each ``llm`` line's ``cost_gap``, ``None`` where the line names none, in call order."""
     return [
         (match.group(1) if (match := re.search(r" cost_gap=(\S+)", plain(line))) else None)
-        for line in _lines_starting(caplog, "llm ")
+        for line in _lines_starting(caplog, "llm end ")
     ]
 
 
@@ -1062,7 +1062,7 @@ def test_every_call_the_table_cannot_price_carries_its_own_gap(
         for prompt in "abcd":
             provider.chat([Message.user(prompt)])
     assert _gaps(caplog) == ["unpriced_tier", None, "unpriced_tier", None]
-    lines = _lines_starting(caplog, "llm ")
+    lines = _lines_starting(caplog, "llm end ")
     assert " cost=" in lines[1] and all(" cost=" not in lines[i] for i in (0, 2, 3))
     assert _lines_starting(caplog, "cost unpriced ") == [
         "cost unpriced provider=google model=gemini-3.8-flash charge=tokens reason=unpriced_tier"
@@ -1099,7 +1099,7 @@ def test_a_grounded_search_names_its_token_gap_on_its_own_helper_line(router, ke
         p.search("weather")
         p.search("weather again")
     assert _gaps(caplog) == ["unknown_model", "unknown_model"]
-    assert all(" purpose=helper " in line for line in _lines_starting(caplog, "llm "))
+    assert all(" purpose=helper " in line for line in _lines_starting(caplog, "llm end "))
 
 
 def test_a_location_class_the_table_has_no_row_for_is_an_unpriced_tier(
@@ -1539,11 +1539,11 @@ def test_a_search_writes_a_helper_llm_line_and_meters_its_grounding_fee(router, 
     router.post(GENERATE).mock(return_value=grounded(text("Sunny.")))
     with caplog.at_level(logging.INFO, logger="basecradle_harness"), tool_meter() as meter:
         provider.search("weather in chicago")
-    (llm,) = _lines_starting(caplog, "llm ")
+    (llm,) = _lines_starting(caplog, "llm end ")
     assert re.fullmatch(
-        r"llm provider=google purpose=helper kind=search\.grounding residency=us "
+        r"llm end provider=google purpose=helper kind=search\.grounding residency=us "
         r"model=gemini-3\.8-flash duration=\d+\.\d\ds tokens_in=20 tokens_out=120 "
-        r"tokens_total=140 cost=\S+ cost_basis=computed \S*outcome=ok\S* "
+        r"tokens_total=140 cost=\S+ cost_basis=computed \S*outcome=ok\S* call=\d+ "
         r"generation_id=resp-0123456789abcdef",
         llm,
     ), llm
@@ -1567,7 +1567,7 @@ def test_a_search_writes_a_helper_llm_line_and_meters_its_grounding_fee(router, 
     }
     assert isinstance(fields["cost"], ComputedCost)
     assert_priced_fee(fields, provider="google", kind="search.grounding")
-    assert not _lines_starting(caplog, "tool ")  # the line is the engine's, never the adapter's
+    assert not _lines_starting(caplog, "tool end ")  # the line is the engine's, never the adapter's
 
 
 def test_grounding_tokens_are_not_charged_on_a_gemini_3_search(
@@ -1577,7 +1577,7 @@ def test_grounding_tokens_are_not_charged_on_a_gemini_3_search(
     router.post(GENERATE).mock(return_value=grounded(text("Sunny.")))
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         provider.search("weather")
-    cost = float(re.search(r" cost=([0-9.]+) ", _lines_starting(caplog, "llm ")[0]).group(1))
+    cost = float(re.search(r" cost=([0-9.]+) ", _lines_starting(caplog, "llm end ")[0]).group(1))
     # 20 in × $0.825/M + 120 out × $4.125/M, non-global, introductory rate; the 4,000 grounding
     # tokens nowhere.
     assert cost == pytest.approx((20 * 0.825 + 120 * 4.125) / 1e6, abs=1e-8)
@@ -1697,9 +1697,9 @@ def test_a_search_run_is_one_tool_line_carrying_its_grounding_fee(
         assert run_through_engine(GoogleSearchTool(), query="weather").startswith("Sunny.")
     (line,) = tool_lines(caplog)
     assert re.fullmatch(
-        r"tool name=web_search executor=harness provider=google kind=search\.grounding "
+        r"tool end name=web_search executor=harness provider=google kind=search\.grounding "
         r"model=gemini-3\.8-flash count=2 duration=\d+\.\d\ds outcome=ok cost=0\.028 "
-        r"cost_basis=computed",
+        r"cost_basis=computed call=\d+",
         line,
     ), line
 
@@ -1718,11 +1718,11 @@ def test_a_search_that_failed_is_an_error_line_though_the_model_reads_text(
     assert answer.startswith("Error searching the web:")
     line, warning = tool_lines(caplog)
     assert re.fullmatch(
-        r"tool name=web_search executor=harness provider=google kind=search\.grounding "
-        r"model=gemini-3\.8-flash duration=\d+\.\d\ds outcome=error reason=provider_error",
+        r"tool end name=web_search executor=harness provider=google kind=search\.grounding "
+        r"model=gemini-3\.8-flash duration=\d+\.\d\ds outcome=error reason=provider_error call=\d+",
         line,
     ), line
-    assert warning.startswith("tool name=web_search error=")
+    assert warning.startswith("tool end name=web_search error=")
 
 
 def test_a_per_prompt_model_bills_one_grounding_unit_however_many_queries(router, key_file, caplog):
@@ -1830,7 +1830,7 @@ def test_a_search_that_fails_ends_on_its_own_failed_helper_line(router, provider
     router.post(GENERATE).mock(return_value=httpx.Response(503, json=body))
     with caplog.at_level(logging.INFO, logger="basecradle_harness"), pytest.raises(ProviderError):
         provider.search("weather")
-    (llm,) = [plain(m) for m in _lines_starting(caplog, "llm ")]
+    (llm,) = [plain(m) for m in _lines_starting(caplog, "llm end ")]
     assert " purpose=helper kind=search.grounding " in llm
     assert " outcome=failed reason=server_error " in llm and "tokens_in=" not in llm
 
@@ -1848,5 +1848,5 @@ def test_a_search_config_fault_pages_once_per_wake_then_drops_to_debug(router, p
         for _ in range(2):
             with pytest.raises(ProviderError):
                 provider.search("weather")
-    levels = [r.levelno for r in caplog.records if plain(r.getMessage()).startswith("llm ")]
+    levels = [r.levelno for r in caplog.records if plain(r.getMessage()).startswith("llm end ")]
     assert levels == [logging.ERROR, logging.DEBUG]

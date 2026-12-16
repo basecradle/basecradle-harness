@@ -426,7 +426,7 @@ def test_the_tally_is_read_off_the_line_and_changes_nothing_outside_its_block(ca
             "generation_id": "gen-0001",
         }
     ]
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm ")]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end ")]
     assert len(lines) == 2 and "cost=0.000123" in lines[0]
 
 

@@ -227,6 +227,13 @@ def test_only_a_literal_true_reads_as_byok():
 # --- the serving endpoint: a capability, not a vendor branch ------------------
 
 
+def _call(record) -> str:
+    """The `call` a line carries: minted per process, so a test reads it off the line it checks."""
+    match = re.search(r" call=(\d+)(?: |$)", record.getMessage())
+    assert match, record.getMessage()
+    return match[1]
+
+
 def _routed(selected: str, *considered: str, provider: str | None = None) -> dict:
     """A response carrying OpenRouter's routing metadata — the endpoints it weighed, and its pick.
 
@@ -299,20 +306,21 @@ def test_the_llm_line_names_the_provider_model_duration_and_tokens(caplog):
             model="grok-4.3",
             seconds=2.5,
             usage={"prompt_tokens": 90, "completion_tokens": 10, "total_tokens": 100},
+            call="7",
         )
 
     assert unstyled(caplog.records[0].getMessage()) == (
-        "llm provider=xai purpose=main model=grok-4.3 duration=2.50s tokens_in=90 tokens_out=10 "
-        "tokens_total=100 outcome=ok"
+        "llm end provider=xai purpose=main model=grok-4.3 duration=2.50s tokens_in=90 tokens_out=10 "
+        "tokens_total=100 outcome=ok call=7"
     )
 
 
 def test_the_llm_line_still_lands_when_the_sdk_reports_no_usage(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        log_llm_call(provider="openai", model="gpt-5.4-mini", seconds=0.4)
+        log_llm_call(provider="openai", model="gpt-5.4-mini", seconds=0.4, call="7")
 
     assert unstyled(caplog.records[0].getMessage()) == (
-        "llm provider=openai purpose=main model=gpt-5.4-mini duration=0.40s outcome=ok"
+        "llm end provider=openai purpose=main model=gpt-5.4-mini duration=0.40s outcome=ok call=7"
     )
 
 
@@ -333,12 +341,13 @@ def test_the_llm_line_names_the_serving_endpoint_the_cache_hit_and_the_cost(capl
             },
             endpoint="StreamLake",
             cost=0.0445,
+            call="7",
         )
 
     assert unstyled(caplog.records[0].getMessage()) == (
-        "llm provider=openrouter purpose=main endpoint=StreamLake model=z-ai/glm-5.2 duration=42.96s "
+        "llm end provider=openrouter purpose=main endpoint=StreamLake model=z-ai/glm-5.2 duration=42.96s "
         "tokens_in=764942 tokens_out=236 tokens_total=765178 cached_tokens=238277 cost=0.0445 "
-        "outcome=ok"
+        "outcome=ok call=7"
     )
 
 
@@ -357,12 +366,13 @@ def test_a_byok_line_carries_the_upstream_cost_and_names_the_biller_last(caplog)
             cost=reported_cost(BYOK_USAGE),
             extra={"subject": "cat.png"},
             generation_id="gen-1791300000-AbCdEfGhIjKlMnOpQrSt",
+            call="7",
         )
 
     assert unstyled(caplog.records[0].getMessage()) == (
-        "llm provider=openrouter purpose=helper kind=image.describe endpoint=Google "
+        "llm end provider=openrouter purpose=helper kind=image.describe endpoint=Google "
         "model=google/gemini-3.6-flash duration=1.50s tokens_in=42 tokens_out=111 tokens_total=153 "
-        "cost=0.000288 outcome=ok subject=cat.png "
+        "cost=0.000288 outcome=ok subject=cat.png call=7 "
         "generation_id=gen-1791300000-AbCdEfGhIjKlMnOpQrSt billing=byok"
     )
 
@@ -395,11 +405,12 @@ def test_a_non_byok_line_is_byte_identical_and_carries_no_billing(caplog):
             usage=usage,
             cost=reported_cost(usage),
             generation_id="gen-1",
+            call="7",
         )
 
     assert unstyled(caplog.records[0].getMessage()) == (
-        "llm provider=openrouter purpose=main model=z-ai/glm-5.2 duration=2.50s "
-        "tokens_in=90 tokens_out=10 tokens_total=100 cost=0.0445 outcome=ok generation_id=gen-1"
+        "llm end provider=openrouter purpose=main model=z-ai/glm-5.2 duration=2.50s "
+        "tokens_in=90 tokens_out=10 tokens_total=100 cost=0.0445 outcome=ok call=7 generation_id=gen-1"
     )
 
 
@@ -418,7 +429,7 @@ def test_billing_is_read_off_usage_and_one_carried_in_extra_is_replaced(caplog):
             provider="openrouter", model="m", seconds=1, usage=BYOK_USAGE, extra={"billing": "x"}
         )
 
-    assert caplog.records[0].getMessage().endswith(" surface=tool")
+    assert re.search(r" surface=tool call=\d+$", caplog.records[0].getMessage())
     assert caplog.records[1].getMessage().endswith(" billing=byok")
 
 
@@ -480,20 +491,21 @@ def test_a_harness_tool_line_carries_its_vendor_work_in_the_contracts_order(capl
             kind="video.generate",
             model="grok-imagine-video-1.5",
             cost=2.1,  # one 15s 720p clip ≈ $2.10 — real dollars, stated by xAI
+            call="7",
         )
 
     assert caplog.records[0].getMessage() == (
-        "tool name=grok_generate_video executor=harness provider=xai kind=video.generate "
-        "model=grok-imagine-video-1.5 duration=61.00s outcome=ok cost=2.1"
+        "tool end name=grok_generate_video executor=harness provider=xai kind=video.generate "
+        "model=grok-imagine-video-1.5 duration=61.00s outcome=ok cost=2.1 call=7"
     )
 
 
 def test_a_platform_tool_line_names_only_what_it_knows(caplog, plain):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        log_tool(name="messages", executor="harness", outcome="ok", seconds=0.12)
+        log_tool(name="messages", executor="harness", outcome="ok", seconds=0.12, call="7")
 
     assert caplog.records[0].getMessage() == (
-        "tool name=messages executor=harness duration=0.12s outcome=ok"
+        "tool end name=messages executor=harness duration=0.12s outcome=ok call=7"
     )
 
 
@@ -506,15 +518,17 @@ def test_a_failed_run_names_its_reason_and_writes_the_error_on_a_warning(caplog,
             seconds=0.5,
             reason="exception",
             error="the platform said no",
+            call="7",
         )
 
     info, warning = caplog.records
     assert info.levelno == logging.INFO
     assert info.getMessage() == (
-        "tool name=messages executor=harness duration=0.50s outcome=error reason=exception"
+        "tool end name=messages executor=harness duration=0.50s outcome=error reason=exception call=7"
     )
     assert warning.levelno == logging.WARNING
-    assert warning.getMessage() == 'tool name=messages error="the platform said no"'
+    # The companion carries the use's `call`, so the failure's text joins to its step (#1102).
+    assert warning.getMessage() == 'tool end name=messages error="the platform said no" call=7'
 
 
 def test_a_server_tool_line_has_a_count_the_calls_id_and_no_duration(caplog, plain):
@@ -532,9 +546,9 @@ def test_a_server_tool_line_has_a_count_the_calls_id_and_no_duration(caplog, pla
     (record,) = caplog.records
     assert record.levelno == logging.INFO
     assert record.getMessage() == (
-        "tool name=web_search executor=server provider=anthropic kind=search.web "
+        "tool end name=web_search executor=server provider=anthropic kind=search.web "
         "model=claude-haiku-5-5 count=2 outcome=ok cost=0.02 cost_basis=computed "
-        "generation_id=msg_01ContractSearch"
+        f"call={_call(record)} generation_id=msg_01ContractSearch"
     )
 
 
@@ -553,8 +567,8 @@ def test_a_server_tool_the_vendor_reports_failed_is_a_warning_with_its_code(capl
     (record,) = caplog.records
     assert record.levelno == logging.WARNING
     assert record.getMessage() == (
-        "tool name=web_fetch executor=server provider=anthropic model=claude-haiku-5-5 count=1 "
-        "outcome=error reason=max_uses_exceeded generation_id=msg_01ContractFetch"
+        "tool end name=web_fetch executor=server provider=anthropic model=claude-haiku-5-5 count=1 "
+        f"outcome=error reason=max_uses_exceeded call={_call(record)} generation_id=msg_01ContractFetch"
     )
 
 
@@ -737,7 +751,7 @@ def test_a_bad_figure_from_an_overlay_tool_never_raises_into_the_wake(caplog):
         assert engine._run_tool("sloppy_media", {}) == "Generated and posted."
 
     (line,) = tool_lines(caplog)
-    assert line.startswith("tool name=sloppy_media executor=harness provider=xai ")
+    assert line.startswith("tool end name=sloppy_media executor=harness provider=xai ")
     assert " outcome=ok" in line and "cost=" not in line and "count=" not in line
 
 
@@ -757,7 +771,7 @@ def test_a_non_numeric_tool_cost_is_dropped_rather_than_crashing_the_wake(caplog
 
 def test_tool_and_llm_cost_render_in_the_same_plain_decimal_shape(caplog):
     """`cost=` must stay `cost=([0-9.]+)`-matchable — the same shape — on every line kind, and the
-    ` llm provider=` head must never appear on a non-LLM line."""
+    ` llm end provider=` head must never appear on a non-LLM line."""
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         log_llm_call(provider="xai", model="grok-4.3", seconds=1, cost=0.0038)
         log_tool(name="grok_generate_image", executor="harness", outcome="ok", cost=0.0038)
@@ -766,7 +780,7 @@ def test_tool_and_llm_cost_render_in_the_same_plain_decimal_shape(caplog):
     assert _COST_RE.search(llm).group(1) == "0.0038"
     assert _COST_RE.search(tool).group(1) == "0.0038"  # identical, plain decimal, on both kinds
     # The head split the dashboard keys on: a tool line is never mistaken for an LLM line.
-    assert tool.startswith("tool ") and not tool.startswith("llm ")
+    assert tool.startswith("tool end ") and not tool.startswith("llm end ")
 
 
 # --- a computed cost names its basis (issues #655, #656, #657) --------------
@@ -778,11 +792,13 @@ def test_tool_and_llm_cost_render_in_the_same_plain_decimal_shape(caplog):
 
 def test_a_computed_cost_is_followed_by_its_basis_on_the_llm_line(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        log_llm_call(provider="openai", model="gpt-6-sol", seconds=1, cost=ComputedCost(0.0147))
+        log_llm_call(
+            provider="openai", model="gpt-6-sol", seconds=1, cost=ComputedCost(0.0147), call="7"
+        )
 
     assert unstyled(caplog.records[0].getMessage()) == (
-        "llm provider=openai purpose=main model=gpt-6-sol duration=1.00s cost=0.0147 "
-        "cost_basis=computed outcome=ok"
+        "llm end provider=openai purpose=main model=gpt-6-sol duration=1.00s cost=0.0147 "
+        "cost_basis=computed outcome=ok call=7"
     )
 
 
@@ -1074,7 +1090,7 @@ def test_the_color_setting_is_read_per_line_not_frozen_at_import(monkeypatch):
 
 def test_the_fact_heads_stay_plain_so_the_dashboards_extraction_anchors_survive(caplog):
     # `llm` and `unspoken` name a *fact*, not a verdict — and the fleet dashboard extracts on their
-    # heads with the following field attached (` llm provider=`, ` unspoken timeline=`). A head span
+    # heads with the following field attached (` llm end provider=`, ` unspoken timeline=`). A head span
     # would sit exactly in that gap. (`tool` is the same, and is the next test: its line carries a
     # verdict field too.)
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
@@ -1085,12 +1101,12 @@ def test_the_fact_heads_stay_plain_so_the_dashboards_extraction_anchors_survive(
     # The heads are plain; the one colored span is the `outcome=` verdict, wrapped whole, which
     # every `llm` line carries since issue #782.
     assert "\x1b" not in "".join(m.replace(f"{GREEN}outcome=ok{RESET}", "") for m in lines)
-    assert any(m.startswith("llm provider=") for m in lines)
+    assert any(m.startswith("llm end provider=") for m in lines)
     assert any(m.startswith("unspoken timeline=") for m in lines)
 
 
 def test_the_tool_lines_outcome_is_colored_but_its_head_is_not(caplog):
-    # The one line carrying both halves of the split: ` tool name=` is a dashboard anchor and stays
+    # The one line carrying both halves of the split: ` tool end name=` is a dashboard anchor and stays
     # plain, while its `outcome=` is a verdict and does not.
     started = datetime(2026, 8, 17, tzinfo=UTC)
     engine = Engine(provider=None, tools=ToolRegistry(), clock=lambda: started)
@@ -1100,11 +1116,11 @@ def test_the_tool_lines_outcome_is_colored_but_its_head_is_not(caplog):
         engine._log_tool("memory", started, reason="exception", error="boom")
 
     lines = [r.getMessage() for r in caplog.records]
-    assert all(m.startswith("tool name=memory") for m in lines)
+    assert all(m.startswith("tool end name=memory") for m in lines)
     assert any(f"{GREEN}outcome=ok{RESET}" in m for m in lines)
     assert any(f"{RED}outcome=error{RESET}" in m for m in lines)
     # …and the dashboard's own two-token pattern still spans the line.
-    assert any(re.search(r"tool name=.*outcome=error", m) for m in lines)
+    assert any(re.search(r"tool end name=.*outcome=error", m) for m in lines)
 
 
 def test_a_colored_head_is_followed_by_the_reset_and_not_by_its_separator():
@@ -1132,7 +1148,7 @@ def test_a_colored_head_is_followed_by_the_reset_and_not_by_its_separator():
 
 
 def _line(caplog):
-    return next(r.getMessage() for r in caplog.records if r.getMessage().startswith("llm "))
+    return next(r.getMessage() for r in caplog.records if r.getMessage().startswith("llm end "))
 
 
 def test_a_usage_block_of_nothing_but_zeros_is_not_usage():
@@ -1264,7 +1280,7 @@ def test_a_captured_call_carries_the_finish_reason_but_the_line_never_prints_it(
         log_llm_call(provider="openrouter", model="m", seconds=1.0, finish_reason="length")
 
     assert call.finish_reason == "length"
-    assert not [r for r in caplog.records if r.getMessage().startswith("llm ")]
+    assert not [r for r in caplog.records if r.getMessage().startswith("llm end ")]
 
 
 # === issue #759: one meaning per token field, and the refusal head ==============================
@@ -1319,6 +1335,7 @@ def test_a_refusal_is_the_calls_own_outcome_and_a_capture_keeps_it_for_its_calle
             outcome="refused",
             category="Cyber Risk",
             level=logging.WARNING,
+            call="7",
         )
         with capture_llm_call(HELPER) as call:
             log_llm_call(
@@ -1326,8 +1343,8 @@ def test_a_refusal_is_the_calls_own_outcome_and_a_capture_keeps_it_for_its_calle
             )
     (line,) = [unstyled(r.getMessage()) for r in caplog.records]
     assert line == (
-        "llm provider=anthropic purpose=main model=claude-haiku-5-5 duration=1.00s "
-        "outcome=refused category=cyber_risk"
+        "llm end provider=anthropic purpose=main model=claude-haiku-5-5 duration=1.00s "
+        "outcome=refused category=cyber_risk call=7"
     )
     assert caplog.records[0].levelno == logging.WARNING
     assert (call.outcome, call.category) == ("refused", None)
@@ -1367,7 +1384,7 @@ def test_a_billed_answer_the_parser_trips_on_is_still_billed_once(router, provid
     ):
         provider.chat([Message.user("hi")])
     (line,) = [
-        unstyled(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm ")
+        unstyled(r.getMessage()) for r in caplog.records if r.getMessage().startswith("llm end ")
     ]
     assert " tokens_in=90 " in line
     assert " outcome=fallback reason=invalid_response " in line

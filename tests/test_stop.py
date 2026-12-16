@@ -804,15 +804,7 @@ def test_a_real_wake_sigtermed_inside_the_model_call_logs_stopped_and_dies_by_th
     finally:
         child.kill()  # a regressed stop must not leave the child running past the test
 
-    assert child.returncode == -signal.SIGTERM, err
-    lines = err.splitlines()
-    assert any(line.startswith("INFO context attribution") for line in lines), err
-    assert not any(line.startswith("INFO llm ") or " outcome=ok" in line for line in lines), err
-    end = next(line for line in lines if "wake end" in line)
-    assert "outcome=stopped" in end and "signal=TERM" in end
-    assert any("wake stopped" in line and "reason=signal" in line for line in lines)
-    claim = ClaimStore(tmp_path).read(TIMELINE_UUID, M0, kind="messages")
-    assert claim is not None and claim.phase == "abandoned"
+    _assert_stopped_inside_the_model_call(child, err, tmp_path)
 
 
 def test_a_stop_taken_while_the_main_thread_is_already_blocked_in_a_read_still_stops_it(
@@ -906,7 +898,13 @@ def _assert_stopped_inside_the_model_call(child: subprocess.Popen, err: str, hom
     assert child.returncode == -signal.SIGTERM, err
     lines = err.splitlines()
     assert any(line.startswith("INFO context attribution") for line in lines), err
-    assert not any(line.startswith("INFO llm ") or " outcome=ok" in line for line in lines), err
+    assert not any(" outcome=ok" in line for line in lines), err
+    # The attempt the stop cut off started, and the stop ends it under the same `call`: a start
+    # left open would read as a call still running (issue #1102).
+    (started,) = [line for line in lines if line.startswith("INFO llm start ")]
+    (ended,) = [line for line in lines if " llm end " in f" {line}"]
+    assert ended.startswith("WARNING llm end ") and " outcome=failed reason=stopped " in ended, err
+    assert re.search(r" call=(\d+)", started)[1] == re.search(r" call=(\d+)", ended)[1], err
     end = next(line for line in lines if "wake end" in line)
     assert "outcome=stopped" in end and "signal=TERM" in end
     assert any("wake stopped" in line and "reason=signal" in line for line in lines)

@@ -66,7 +66,7 @@ The wire translation, and the three places Gemini differs
 
 Cost — computed, never vendor-stated
 ------------------------------------
-Vertex reports tokens and no dollars, so ``cost=`` on this adapter's ``llm`` line is **computed**
+Vertex reports tokens and no dollars, so ``cost=`` on this adapter's ``llm end`` line is **computed**
 from Google's published rates (`basecradle_harness._google_rates`), by the capital's ruling on #655 —
 one of the two vendors (OpenAI is the other, #657) whose cost is harness arithmetic, tagged
 ``cost_basis=computed`` on the line. A model, a location class, or a traffic tier the
@@ -89,11 +89,11 @@ in ``us`` on 2026-10-07, issue #660), but an undocumented acceptance is not some
 every turn. So Search is a harness-run tool instead (`basecradle_harness._google_search`): the agent
 calls ``web_search``, and the harness makes **one grounded call** (`GoogleProvider.search`) with
 ``google_search`` as its only tool — the shape Vertex documents — and hands back the answer with a
-``Sources:`` footer built from the grounding metadata. That call writes its own ``llm`` line
+``Sources:`` footer built from the grounding metadata. That call writes its own ``llm end`` line
 (``purpose=helper kind=search.grounding``), and its grounding fee, which is not tokens, rides the
-``web_search`` tool's own ``tool`` line (`_google_rates.grounding_cost`, recorded on the tool's
-meter). The built-ins Gemini runs on a main turn (code execution, URL context) write one ``tool`` line
-each beside the turn's ``llm`` line (``executor=server``; issue #758).
+``web_search`` tool's own ``tool end`` line (`_google_rates.grounding_cost`, recorded on the tool's
+meter). The built-ins Gemini runs on a main turn (code execution, URL context) write one ``tool end`` line
+each beside the turn's ``llm end`` line (``executor=server``; issue #758).
 
 Stateless per turn: the full conversation is sent every call and the harness owns history. This
 adapter never streams.
@@ -160,6 +160,7 @@ from basecradle_harness._observability import (
     bounded,
     finish_reason,
     generation_id,
+    llm_attempt,
     log_answered_call,
     log_cost_unpriced,
     log_llm_call,
@@ -204,8 +205,8 @@ SDK = "google-genai"
 #: Vertex does not support it beside function calling (see the module docstring), so it is `search`.
 BUILTINS = {"code_execution": "code_execution", "url_context": "url_context"}
 
-#: The ``kind`` the grounded search call and its fee are logged under — one name for the ``llm``
-#: line and the ``tool`` line, so the two halves of one search are one grep apart.
+#: The ``kind`` the grounded search call and its fee are logged under — one name for the ``llm end``
+#: line and the ``tool end`` line, so the two halves of one search are one grep apart.
 SEARCH_KIND = "search.grounding"
 
 #: The variables the brain's Vertex configuration is read from, when the caller passes none.
@@ -754,56 +755,59 @@ class GoogleProvider:
         # The operator's tuning as the SDK's own typed config, so every nested field (a
         # `thinking_config`, a `safety_settings` list) is serialized the way the SDK serializes it.
         config = self._config.model_copy(update=update)
-        started = time.monotonic()
-        with _mapped_errors(self._genai):
-            self._refresh_token(budget)
-            response = self._client.models.generate_content(
-                model=self.model, contents=contents, config=config
+        with llm_attempt(provider=self.provider, model=self.model):
+            started = time.monotonic()
+            with _mapped_errors(self._genai):
+                self._refresh_token(budget)
+                response = self._client.models.generate_content(
+                    model=self.model, contents=contents, config=config
+                )
+            meta = getattr(response, "usage_metadata", None)
+            usage = _wire_usage(meta)
+            # The compaction trigger measures the context the transcript replays, so it reads the prompt
+            # alone: a built-in's tool-use tokens (a fetched page) are billed input on the line, but
+            # nothing persists them, and counting them would compact a small conversation (#759).
+            self.last_tokens_in = token_counts(_wire_usage(meta, tool_prompt=False)).get(
+                "tokens_in"
             )
-        meta = getattr(response, "usage_metadata", None)
-        usage = _wire_usage(meta)
-        # The compaction trigger measures the context the transcript replays, so it reads the prompt
-        # alone: a built-in's tool-use tokens (a fetched page) are billed input on the line, but
-        # nothing persists them, and counting them would compact a small conversation (#759).
-        self.last_tokens_in = token_counts(_wire_usage(meta, tool_prompt=False)).get("tokens_in")
-        candidate = _first_candidate(response)
-        reason = _finish_name(candidate)
-        self.last_finish_reason = finish_reason({"finish_reason": reason})
-        response_id = generation_id({"id": getattr(response, "response_id", None)})
-        seconds = time.monotonic() - started
-        used = _server_uses(candidate)
-        # Read before the line is written, so the one billed line says whether it could be (#782).
-        reply, unreadable = read_answer(
-            lambda: self._from_wire(response, candidate, reason, used),
-            {"id": response_id},
-            finish=self.last_finish_reason,
-            usage=usage,
-            cap=output_cap(self._default_params),
-        )
-        cost, gap = self._cost(meta, usage)
-        log_answered_call(
-            unreadable,
-            provider=self.provider,
-            model=self.model,
-            seconds=seconds,
-            usage=usage,
-            # A direct-to-vendor SDK has no upstream to name, so there is no `endpoint=`; where the
-            # call ran — the residency fact an operator chose this provider for — is `residency=`.
-            residency=self.location,
-            cost=cost,
-            cost_gap=gap,
-            finish_reason=self.last_finish_reason,
-            generation_id=response_id,
-        )
-        # The built-ins Gemini ran on this call, one `tool` line each beside its `llm` line (#758).
-        log_server_tools(
-            tally_server_tools((use.name, use.failed) for use in used),
-            provider=self.provider,
-            model=self.model,
-            generation_id=response_id,
-        )
-        if unreadable is not None:
-            raise unreadable
+            candidate = _first_candidate(response)
+            reason = _finish_name(candidate)
+            self.last_finish_reason = finish_reason({"finish_reason": reason})
+            response_id = generation_id({"id": getattr(response, "response_id", None)})
+            seconds = time.monotonic() - started
+            used = _server_uses(candidate)
+            # Read before the line is written, so the one billed line says whether it could be (#782).
+            reply, unreadable = read_answer(
+                lambda: self._from_wire(response, candidate, reason, used),
+                {"id": response_id},
+                finish=self.last_finish_reason,
+                usage=usage,
+                cap=output_cap(self._default_params),
+            )
+            cost, gap = self._cost(meta, usage)
+            log_answered_call(
+                unreadable,
+                provider=self.provider,
+                model=self.model,
+                seconds=seconds,
+                usage=usage,
+                # A direct-to-vendor SDK has no upstream to name, so there is no `endpoint=`; where the
+                # call ran — the residency fact an operator chose this provider for — is `residency=`.
+                residency=self.location,
+                cost=cost,
+                cost_gap=gap,
+                finish_reason=self.last_finish_reason,
+                generation_id=response_id,
+            )
+            # The built-ins Gemini ran on this call, one `tool end` line each beside its `llm end` line (#758).
+            log_server_tools(
+                tally_server_tools((use.name, use.failed) for use in used),
+                provider=self.provider,
+                model=self.model,
+                generation_id=response_id,
+            )
+            if unreadable is not None:
+                raise unreadable
         return reply  # type: ignore[return-value]
 
     def search(self, query: str) -> str:
@@ -813,11 +817,11 @@ class GoogleProvider:
         support beside a search tool — and its only content is the query, so nothing of the agent's
         conversation leaves for it. Returns the grounded answer with a ``Sources:`` footer.
 
-        Two lines, both ``kind=search.grounding``: the call's ``llm`` line as ``purpose=helper`` —
+        Two lines, both ``kind=search.grounding``: the call's ``llm end`` line as ``purpose=helper`` —
         it is a model call the brain made on the agent's behalf, never the brain's own turn — with
         its tokens priced from the table (grounding's own input tokens exempt where Google says so),
         and the grounding fee, which is not tokens and is the fleet's tool spend, recorded on the
-        running tool's meter (`meter_tool`) so it rides the ``web_search`` tool's own ``tool`` line.
+        running tool's meter (`meter_tool`) so it rides the ``web_search`` tool's own ``tool end`` line.
         A fee the table cannot state is recorded without a cost and stated in one WARNING. Raises
         the same typed `ProviderError`s as `chat`; the tool hands the model their text.
         """
@@ -837,59 +841,63 @@ class GoogleProvider:
             }
         )
         contents = [types.Content(role="user", parts=[types.Part(text=query)])]
-        started = time.monotonic()
-        try:
-            with _mapped_errors(self._genai):
-                self._refresh_token(budget)
-                response = self._client.models.generate_content(
-                    model=self.model, contents=contents, config=config
+        with llm_attempt(
+            provider=self.provider, model=self.model, purpose=HELPER, kind=SEARCH_KIND
+        ):
+            started = time.monotonic()
+            try:
+                with _mapped_errors(self._genai):
+                    self._refresh_token(budget)
+                    response = self._client.models.generate_content(
+                        model=self.model, contents=contents, config=config
+                    )
+            except Exception as exc:
+                # The tool hands the model the text; its `tool end` line still says the search failed, and
+                # the model call that ended with no answer says so on its own line (issue #782): any
+                # exception, so no request that started leaves without its end (issue #1102).
+                meter_failure(exc, provider=self.provider, kind=SEARCH_KIND, model=self.model)
+                fault = fault_slug(exc)
+                # Severity is the taxonomy, as on every non-brain line: a `config:` cause is dead until
+                # a human acts, so it is ERROR (it pages) once in this adapter's life, which is one
+                # wake, and DEBUG after; everything else can succeed next time and is WARNING.
+                level = logging.WARNING
+                if fault.startswith("config:"):
+                    level = logging.DEBUG if self._search_config_reported else logging.ERROR
+                    self._search_config_reported = True
+                log_llm_call(
+                    provider=self.provider,
+                    purpose=HELPER,
+                    kind=SEARCH_KIND,
+                    residency=self.location,
+                    model=self.model,
+                    seconds=time.monotonic() - started,
+                    outcome=FAILED,
+                    reason=fault,
+                    detail=str(exc),
+                    extra=diagnostics(exc),
+                    level=level,
                 )
-        except ProviderError as exc:
-            # The tool hands the model the text; its `tool` line still says the search failed, and
-            # the model call that ended with no answer says so on its own line (issue #782).
-            meter_failure(exc, provider=self.provider, kind=SEARCH_KIND, model=self.model)
-            fault = fault_slug(exc)
-            # Severity is the taxonomy, as on every non-brain line: a `config:` cause is dead until
-            # a human acts, so it is ERROR (it pages) once in this adapter's life, which is one
-            # wake, and DEBUG after; everything else can succeed next time and is WARNING.
-            level = logging.WARNING
-            if fault.startswith("config:"):
-                level = logging.DEBUG if self._search_config_reported else logging.ERROR
-                self._search_config_reported = True
+                raise
+            seconds = time.monotonic() - started
+            meta = getattr(response, "usage_metadata", None)
+            candidate = _first_candidate(response)
+            # Grounding's own input tokens are not charged on Gemini 3, so they are not billed input on
+            # its line either — the count and the computed cost read one rule (issue #759).
+            usage = _wire_usage(meta, tool_prompt=not grounding_tokens_free(self.model))
+            cost, gap = self._cost(meta, usage, grounded=True)
             log_llm_call(
                 provider=self.provider,
                 purpose=HELPER,
                 kind=SEARCH_KIND,
                 residency=self.location,
                 model=self.model,
-                seconds=time.monotonic() - started,
-                outcome=FAILED,
-                reason=fault,
-                detail=str(exc),
-                extra=diagnostics(exc),
-                level=level,
+                seconds=seconds,
+                usage=usage,
+                cost=cost,
+                cost_gap=gap,
+                outcome="ok",
+                generation_id=generation_id({"id": getattr(response, "response_id", None)}),
             )
-            raise
-        seconds = time.monotonic() - started
-        meta = getattr(response, "usage_metadata", None)
-        candidate = _first_candidate(response)
-        # Grounding's own input tokens are not charged on Gemini 3, so they are not billed input on
-        # its line either — the count and the computed cost read one rule (issue #759).
-        usage = _wire_usage(meta, tool_prompt=not grounding_tokens_free(self.model))
-        cost, gap = self._cost(meta, usage, grounded=True)
-        log_llm_call(
-            provider=self.provider,
-            purpose=HELPER,
-            kind=SEARCH_KIND,
-            residency=self.location,
-            model=self.model,
-            seconds=seconds,
-            usage=usage,
-            cost=cost,
-            cost_gap=gap,
-            outcome="ok",
-            generation_id=generation_id({"id": getattr(response, "response_id", None)}),
-        )
         grounding = getattr(candidate, "grounding_metadata", None)
         sources = _grounding_sources(grounding)
         queries = _grounding_queries(grounding)
@@ -899,7 +907,7 @@ class GoogleProvider:
             if fee is None:
                 # No published scheme for the model, or a per-query scheme whose queries the
                 # response did not list to count — once per wake here, and on this search's own
-                # `tool` line every time (issue #880).
+                # `tool end` line every time (issue #880).
                 fee_gap = UNKNOWN_MODEL if not grounding_known(self.model) else NOT_REPORTED
                 self._state_gap(GROUNDING_CHARGE, fee_gap)
             meter_tool(
@@ -1239,7 +1247,7 @@ def _server_uses(candidate: Any) -> list[ServerToolUse]:
     An ``executable_code`` part is a ``code_execution`` use with its code (its
     ``code_execution_result`` part, when not ``OUTCOME_OK``, marks it failed), and each page in the
     candidate's ``url_context_metadata`` is a ``url_context`` use with its URL. Read once per call,
-    for both the reply's record (issue #727) and the call's ``tool`` lines (issue #758), so the two
+    for both the reply's record (issue #727) and the call's ``tool end`` lines (issue #758), so the two
     can never count differently. Thought parts are skipped, as the reply skips them.
     """
     parts = getattr(getattr(candidate, "content", None), "parts", None) or []

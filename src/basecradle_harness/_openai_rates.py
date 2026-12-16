@@ -1,7 +1,7 @@
 """What an OpenAI call cost, priced from OpenAI's published rates (issue #657).
 
 OpenAI's API returns token usage and **no price**: no field on a Responses or Chat Completions body,
-an Images response, or a transcription says what the call cost. So every ``llm provider=openai``
+an Images response, or a transcription says what the call cost. So every ``llm end provider=openai``
 line the fleet wrote carried no ``cost=`` (206 brain calls in 30 days, none with a cost —
 basecradle#645), and an agent brained on GPT-6 Sol was invisible on *Total Spend by Provider* and
 *Spend by Agent* alike. The capital's ruling on #657 is the one it made for Google on #655: price the
@@ -39,7 +39,7 @@ What is priced, and what is not
   Images endpoint the harness calls reports no cached count, so none is applied.
 - **Transcription** (`transcription_cost`): per minute of audio where the response reports a duration
   (``gpt-transcribe``), by tokens where it reports tokens (``gpt-4o-transcribe``).
-- **Web search** (`web_search_cost`): $10 per 1,000 search calls, on the call's ``web_search`` ``tool``
+- **Web search** (`web_search_cost`): $10 per 1,000 search calls, on the call's ``web_search`` ``tool end``
   line — the search content tokens it feeds back are already in the call's input tokens ("billed at
   model rates").
 - **Not priced: code-interpreter containers.** The page bills a container per 20-minute session by

@@ -299,7 +299,7 @@ class DirectMessageTool(PlatformTool):
 
 
 #: The most of ntfy's refusal body quoted back. Its text reaches the model as the tool's result and
-#: the journal as the ``tool`` line's ``error``, so it is cut by `bounded`, never inside a word.
+#: the journal as the ``tool end`` line's ``error``, so it is cut by `bounded`, never inside a word.
 _REFUSAL_CAP = 200
 
 
