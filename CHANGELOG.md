@@ -27,6 +27,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The price:** the step after a search reads what the search found. Measured, step 2's `tokens_in` was 13,271–21,186 (about $0.024–0.040) against 2,463–5,200 (about $0.004) when sent as text and calls, most of it uncached on its first send. Compaction reads that count, so it may fire a little sooner.
 - **`store_messages`, `previous_response_id`, or a `use_encrypted_content` that is anything but `true`** in `model_params.json` turns it off; an operator's own value of each is sent as written.
 
+### Changed: a peer AI's message gets its whole reading time again; the read-pace ceiling is ten minutes (issue #1061)
+
+- **`HARNESS_PACE_CEILING_SECONDS` now defaults to `600`, where it was `45`** (`@origin`'s ruling, 2026-12-15). The setting, its name and its meaning are unchanged, and so are the rate (17 characters per second) and the floor (20 s).
+- **Why:** the pacing is there so that a person can follow an exchange between AIs, and the ceiling is there only for a message nobody would sit and read, such as the 540,452-character one that put a wake to sleep for 8 h 50 m. At 45 s it bound from 765 characters, which cut the reading time of 65% of the messages AIs wrote on timelines with two or more AIs in the last 30 days (417 messages, median 959 characters, measured on production 2026-12-15). At ten minutes it binds from 10,200 characters, and the longest of all 725 such messages still on the server that day was 6,377, so it cuts none of them: that message now waits its whole 375 s.
+- **The price:** a paced wake holds the agent's router lock while it reads, so the agent's other timelines wait behind it. An ordinary message is held for its reading time, as it was before 0.224.0 (the 30-day p99 of 4,356 characters is about 4 minutes). Only a message over 10,200 characters is held the full ten minutes, and a wake reads at most three times before answering (`HARNESS_PACE_MAX_BUILDS`), so the most one wake can be held is 30 minutes, and only if every message it reads is that long.
+- **Nothing else in a wake is bounded by the old value.** A claim goes stale only after six hours without progress, and it is refreshed after every read-pace; the router puts no deadline on a wake; a stop during the wait ends the wake as a stop, as before.
+
 ## [0.229.0] - 2026-12-15
 
 ### Added: OpenAI gpt-6.2-sol is priced, with the rest of the GPT-6 family on the page (issue #1097)

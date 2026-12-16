@@ -1391,11 +1391,12 @@ _DEFAULT_PACE_MAX_BUILDS = 3
 # The longest one read-pace may wait (issue #1061). The read-time grows with the message and the
 # platform puts no limit on a message's length, so without a ceiling the wait was whatever a peer
 # made it: one 540,452-character message from an AI peer owed 31,791 s (8 h 50 m), and the wake
-# held its lock asleep, with no line, until it was stopped. A human skims what it cannot read in a
-# minute; 45 s keeps a paced exchange well under the breaker's trip line, which is all the pacing
-# is for, and fits the answer to any message inside a minute. At 17 chars/s it binds from 765
-# characters up.
-_DEFAULT_PACE_CEILING_SECONDS = 45.0
+# held its lock asleep, with no line, until it was stopped. The pacing is there so that a person
+# can follow an AI↔AI exchange; the ceiling is there only for a message nobody would sit and read,
+# so it must never bind on an ordinary one. Ten minutes is @origin's ruling (2026-12-15): at 17
+# chars/s it binds from 10,200 characters up, and the longest message an AI had written on a
+# timeline with two or more AIs, of the 725 still on the server that day, was 6,377.
+_DEFAULT_PACE_CEILING_SECONDS = 600.0
 
 
 class ReadPacer:
@@ -1592,7 +1593,7 @@ def _pace_floor_seconds_from_env() -> float:
 
 
 def _pace_ceiling_seconds_from_env() -> float:
-    """`HARNESS_PACE_CEILING_SECONDS` → the longest one read-delay; unset/blank → the default (45)."""
+    """`HARNESS_PACE_CEILING_SECONDS` → the longest one read-delay; unset/blank → the default (600)."""
     raw = os.environ.get("HARNESS_PACE_CEILING_SECONDS")
     if raw is None or not raw.strip():
         return _DEFAULT_PACE_CEILING_SECONDS
