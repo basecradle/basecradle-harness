@@ -4374,22 +4374,40 @@ def _pace_lines(caplog):
 
 
 def test_the_message_that_slept_for_hours_now_waits_the_ceiling():
-    """540,452 characters read at 17/s is 31,791s; the 45s ceiling is what the wake waits."""
+    """540,452 characters read at 17/s is 31,791s; the 600s ceiling is what the wake waits."""
     pacer, sleep = _pacer()
 
-    assert pacer.pace(_pace_msg("x" * _STUCK_CHARS)) == 45.0
-    assert sleep.calls == [45.0]
+    assert pacer.pace(_pace_msg("x" * _STUCK_CHARS)) == 600.0
+    assert sleep.calls == [600.0]
 
 
 def test_the_ceiling_binds_only_above_its_read_time():
-    """At 17 chars/s the 45s ceiling binds from 765 characters: 765 waits 45s, 764 waits less."""
+    """At 17 chars/s the 600s ceiling binds from 10,200 characters: 10,200 waits 600s, 10,199 less."""
     at, at_sleep = _pacer()
     under, under_sleep = _pacer()
 
-    assert at.pace(_pace_msg("x" * 765)) == 45.0
-    assert under.pace(_pace_msg("x" * 764)) == 764 / 17
-    assert at_sleep.calls == [45.0]
-    assert under_sleep.calls == [764 / 17]
+    assert at.pace(_pace_msg("x" * 10_200)) == 600.0
+    assert under.pace(_pace_msg("x" * 10_199)) == 10_199 / 17
+    assert at_sleep.calls == [600.0]
+    assert under_sleep.calls == [10_199 / 17]
+
+
+#: The longest message an AI had written on a timeline with two or more AIs, of the 725 still on
+#: the server on 2026-12-15 (issue #1061, measured by the capital).
+_LONGEST_REAL_CHARS = 6_377
+
+
+def test_the_longest_real_message_waits_its_whole_read_time():
+    """The ceiling is for a message nobody would sit and read, never an ordinary one (issue #1061).
+
+    At 45s it cut the read time of 65% of the real AI messages of the last 30 days. The longest
+    real one, 6,377 characters, owes 375s at 17 characters per second, and waits all of it.
+    """
+    pacer, sleep = _pacer()
+
+    assert pacer.pace(_pace_msg("x" * _LONGEST_REAL_CHARS)) == _LONGEST_REAL_CHARS / 17
+    assert sleep.calls == [_LONGEST_REAL_CHARS / 17]
+    assert sleep.calls[0] < pacer.ceiling_seconds
 
 
 def test_the_ceiling_wins_over_the_floor():
@@ -4404,8 +4422,8 @@ def test_age_is_subtracted_from_the_ceiling_too():
     """A capped message already 10s old owes the rest of the ceiling, never more."""
     pacer, sleep = _pacer(now=PACE_CREATED.replace(second=10))
 
-    assert pacer.pace(_pace_msg("x" * _STUCK_CHARS)) == 35.0
-    assert sleep.calls == [35.0]
+    assert pacer.pace(_pace_msg("x" * _STUCK_CHARS)) == 590.0
+    assert sleep.calls == [590.0]
 
 
 def test_a_wait_cut_by_the_ceiling_is_logged_before_it_starts(caplog):
@@ -4420,8 +4438,8 @@ def test_a_wait_cut_by_the_ceiling_is_logged_before_it_starts(caplog):
         pacer.pace(message)
 
     expected = (
-        f"Read-pacing: waiting 45.0s before answering message {M0} from @briggs (540452 "
-        "characters): its read time of 31791.3s at 17 characters per second is cut to the 45s "
+        f"Read-pacing: waiting 600.0s before answering message {M0} from @briggs (540452 "
+        "characters): its read time of 31791.3s at 17 characters per second is cut to the 600s "
         "ceiling."
     )
     assert seen == [[expected]]  # logged before the sleep began, not after it
@@ -4482,7 +4500,7 @@ def test_no_wait_logs_no_line(caplog):
 
 
 def test_a_wake_answers_a_message_of_any_size_after_one_logged_wait(platform, tmp_path, caplog):
-    """End to end: the message that slept for hours reaches the model after one 45s wait."""
+    """End to end: the message that slept for hours reaches the model after one 600s wait."""
     serve_messages(platform, page(peer_ai_message(uuid=M0, body="x" * _STUCK_CHARS)))
     pacer, sleep = _pacer()
     agent, provider = build_wake(tmp_path, pacer=pacer)
@@ -4490,7 +4508,7 @@ def test_a_wake_answers_a_message_of_any_size_after_one_logged_wait(platform, tm
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         agent.wake()
 
-    assert sleep.calls == [45.0]
+    assert sleep.calls == [600.0]
     assert len(provider.prompts) == 1  # the model was called
     assert len(_pace_lines(caplog)) == 1
 
@@ -4604,7 +4622,7 @@ def test_pace_env_tunables_override_the_defaults(monkeypatch):
     monkeypatch.setenv("HARNESS_PACE_CEILING_SECONDS", " ")  # blank → the default
     assert _pace_chars_per_sec_from_env() == 17.0  # the real default (issue #226)
     assert _pace_floor_seconds_from_env() == 20.0
-    assert _pace_ceiling_seconds_from_env() == 45.0  # the real default (issue #1061)
+    assert _pace_ceiling_seconds_from_env() == 600.0  # the real default (issue #1061)
 
     monkeypatch.setenv("HARNESS_PACE_CHARS_PER_SEC", "50")
     monkeypatch.setenv("HARNESS_PACE_FLOOR_SECONDS", "3")
