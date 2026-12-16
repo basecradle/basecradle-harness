@@ -87,13 +87,16 @@ xAI documents two ways to continue a conversation that mixed server-side and cli
 ``store_messages=True`` with ``previous_response_id``, which stores the conversation at xAI, and
 ``use_encrypted_content=True`` with the whole response appended, which stores nothing. This adapter
 takes the second. Every call asks for ``use_encrypted_content``, and each reply's raw ``Response`` is
-kept for the adapter's life (one wake), never written down. A later call sends a kept reply back
-with the SDK's own ``chat.append(response)`` (carrying its encrypted reasoning and tool output) when
-everything before it renders exactly as the input that reply was produced on, and the reply itself
-renders as it did; otherwise it is rendered as text and calls, as before, and so is every kept reply
-after it. So compaction, an edited turn, a renamed call id, a new turn (whose brief is spliced in
-afresh) or a later wake all fall back to the rendering. An operator's own ``store_messages``,
-``previous_response_id`` or ``use_encrypted_content: false`` in ``model_params.json`` turns it off.
+kept, never written down, until the conversation no longer holds that reply; the adapter lives one
+wake, so nothing outlives it. A later call sends a kept reply back with the SDK's own
+``chat.append(response)`` (carrying its encrypted reasoning and tool output) exactly when
+everything before it renders as the input that reply was produced on and the reply itself renders
+as it did; otherwise it is rendered as text and calls, as before. Both are compared as rendered,
+because the rendering is what the harness can reproduce: a raw reply is sent only after the very
+bytes its own call rendered before it. So compaction, an edited turn, a renamed call id, a new turn
+(whose brief is spliced in afresh) or a later wake all fall back to the rendering. An operator's own
+``store_messages`` or ``previous_response_id``, or a ``use_encrypted_content`` that is anything but
+``true``, in ``model_params.json`` turns it off.
 """
 
 from __future__ import annotations
@@ -356,10 +359,10 @@ class XaiSdkProvider:
         self._default_params = default_params
         #: Whether replies go back as xAI returned them (issue #1099): unless the operator chose
         #: another continuation (``store_messages``, ``previous_response_id``) or turned encrypted
-        #: content off, in which case a raw reply would carry no tool output to send.
+        #: content off (anything but ``True``), in which case a raw reply would carry no tool output.
         self._replays = (
             not any(key in default_params for key in ("store_messages", "previous_response_id"))
-            and default_params.get("use_encrypted_content", True) is not False
+            and default_params.get("use_encrypted_content", True) is True
         )
         #: Each reply this adapter returned, by identity: the `Message`, the raw ``Response``, a
         #: digest of the rendered input it was produced on, and a digest of the reply as rendered.
@@ -492,11 +495,10 @@ class XaiSdkProvider:
     def _replayed(self, messages: Sequence[Message], rendered: list[Any]) -> list[Any]:
         """`rendered`, with each kept reply whose input is unchanged swapped for its raw response.
 
-        A kept reply goes back raw only while everything before it renders exactly as the input it
-        was produced on and it renders as it did. A change anywhere before a reply is inside the
-        prefix of every reply after it, so once one is rendered, every later one is too, and a raw
-        reply is never sent after a prefix that changed. Replies the conversation no longer holds
-        are forgotten here; the dict holds each kept `Message`, so its `id` names only it.
+        A kept reply goes back raw exactly when everything before it renders as the input its own
+        call rendered before it and it renders as it did (`_replies`). Replies the conversation no
+        longer holds are forgotten here; the dict holds each kept `Message`, so its `id` names only
+        it.
         """
         if not self._replays:
             return rendered

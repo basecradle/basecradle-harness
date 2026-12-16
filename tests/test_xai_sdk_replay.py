@@ -27,7 +27,7 @@ SEARCH_ID = "ws_0193a8e2c47d7b1f9e2a61c4d58f0b3a"
 CALL_ID = "call_0193a8e2d10f7c29a4b85e3f61d27c90"
 
 
-def _searched_then_called():
+def _searched_then_called(encrypted=ENCRYPTED, call_id=CALL_ID):
     """Step 1: grok searched (server side) and asks the harness to run ``record``."""
     return chat_pb2.GetChatCompletionResponse(
         id="0193a8e2-c47d-7b1f-9e2a-61c4d58f0b3a",
@@ -38,7 +38,7 @@ def _searched_then_called():
                 message=chat_pb2.CompletionMessage(
                     role=chat_pb2.MessageRole.ROLE_ASSISTANT,
                     content="",
-                    encrypted_content=ENCRYPTED,
+                    encrypted_content=encrypted,
                     tool_calls=[
                         chat_pb2.ToolCall(
                             id=SEARCH_ID,
@@ -49,7 +49,7 @@ def _searched_then_called():
                             ),
                         ),
                         chat_pb2.ToolCall(
-                            id=CALL_ID,
+                            id=call_id,
                             type=chat_pb2.ToolCallType.TOOL_CALL_TYPE_CLIENT_SIDE_TOOL,
                             function=chat_pb2.FunctionCall(
                                 name="record", arguments='{"version":"3.65.0"}'
@@ -86,7 +86,10 @@ class _Scripted(chat_pb2_grpc.ChatServicer):
 
     def GetCompletion(self, request, context):  # the gRPC method name, PascalCase by protocol
         self.requests.append(request)
-        return self.answers[min(len(self.requests), len(self.answers)) - 1]
+        answer = self.answers[min(len(self.requests), len(self.answers)) - 1]
+        if isinstance(answer, str):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, answer)
+        return answer
 
 
 @pytest.fixture
@@ -249,35 +252,129 @@ def test_a_new_adapter_renders_the_reply(xai_server):
     assert not _carrying(servicer.requests[1])
 
 
-def test_a_reply_after_one_that_was_rendered_is_rendered_too(xai_server):
-    """A raw reply is never sent after a kept reply that had to be rendered."""
+def test_a_reply_after_a_renamed_one_goes_back_whole_when_its_own_input_is_unchanged(xai_server):
+    """In the engine's order: a call id renamed on arrival renders that reply from then on, and the
+    reply after it, produced on the renamed rendering, still goes back whole on the next call."""
     host, servicer = xai_server
-    servicer.answers = [_searched_then_called(), _searched_then_called(), _answered()]
+    second_encrypted = "c2Vjb25kLXN0ZXAtZW5jcnlwdGVk"
+    servicer.answers = [
+        _searched_then_called(),
+        _searched_then_called(second_encrypted, f"{CALL_ID}-b"),
+        _answered(),
+    ]
     provider = _provider(host)
     try:
         messages = _conversation()
         first = provider.chat(messages)
+        first.tool_calls[0].id = f"{CALL_ID}-2"  # what `_engine._unique_call_ids` does on arrival
         second = provider.chat(_continue_after(messages, first))
-        first.tool_calls[0].id = f"{CALL_ID}-2"
-        messages[messages.index(first) + 1] = Message.tool(
-            tool_call_id=f"{CALL_ID}-2", content="recorded"
-        )
         provider.chat(_continue_after(messages, second))
     finally:
         provider.close()
 
+    assert not _carrying(servicer.requests[1])
+    (sent,) = _carrying(servicer.requests[2])
+    assert sent.encrypted_content == second_encrypted
+    # The renamed reply went back rendered, under the id its tool result answers.
+    calls = [
+        c.id for m in servicer.requests[2].messages if not m.encrypted_content for c in m.tool_calls
+    ]
+    assert calls == [f"{CALL_ID}-2"]
+
+
+def test_a_tool_xai_refuses_is_dropped_and_the_reply_goes_back_whole_again(xai_server):
+    """A refused tool schema re-issues the turn (issue #496); the re-issue appends the raw reply too."""
+    from basecradle_harness import ToolSpec
+
+    host, servicer = xai_server
+    refusal = (
+        "workmail__send_email: tool parameter root must be an object type "
+        "(root schema is an anyOf/oneOf union with a non-object branch)"
+    )
+    servicer.answers = [_searched_then_called(), refusal, _answered()]
+    tools = [
+        ToolSpec(name="workmail__send_email", description="Send.", parameters={"type": "object"}),
+        ToolSpec(name="record", description="Record.", parameters={"type": "object"}),
+    ]
+    provider = _provider(host)
+    try:
+        messages = _conversation()
+        reply = provider.chat(messages, tools=tools)
+        provider.chat(_continue_after(messages, reply), tools=tools)
+    finally:
+        provider.close()
+
+    assert len(servicer.requests) == 3
+    for request in servicer.requests[1:]:
+        (sent,) = _carrying(request)
+        assert sent.encrypted_content == ENCRYPTED
+    offered = [
+        t.function.name for t in servicer.requests[2].tools if t.WhichOneof("tool") == "function"
+    ]
+    assert offered == ["record"]
+
+
+def test_a_reply_of_several_outputs_goes_back_as_every_one_of_them(xai_server):
+    """A response of several outputs is appended output by output, each tool output with its id."""
+    host, servicer = xai_server
+    first = _searched_then_called()
+    first.outputs.insert(
+        0,
+        chat_pb2.CompletionOutput(
+            index=0,
+            message=chat_pb2.CompletionMessage(
+                role=chat_pb2.MessageRole.ROLE_TOOL,
+                content="search results",
+                tool_calls=[chat_pb2.ToolCall(id=SEARCH_ID)],
+            ),
+        ),
+    )
+    servicer.answers = [first, _answered()]
+    # With a server-side tool offered, the SDK reads every output of the response (`index=None`).
+    provider = _provider(host, builtin_tools=["web_search"])
+    try:
+        messages = _conversation()
+        reply = provider.chat(messages)
+        provider.chat(_continue_after(messages, reply))
+    finally:
+        provider.close()
+
+    roles = [m.role for m in servicer.requests[1].messages]
+    assert roles[2:4] == [chat_pb2.MessageRole.ROLE_TOOL, chat_pb2.MessageRole.ROLE_ASSISTANT]
+    assert servicer.requests[1].messages[2].tool_call_id == SEARCH_ID
+    assert servicer.requests[1].messages[3].encrypted_content == ENCRYPTED
+
+
+def test_an_operators_own_true_keeps_it_on(xai_server):
+    host, servicer = xai_server
+    provider = _provider(host, use_encrypted_content=True)
+    try:
+        messages = _conversation()
+        reply = provider.chat(messages)
+        provider.chat(_continue_after(messages, reply))
+    finally:
+        provider.close()
+
+    assert [r.use_encrypted_content for r in servicer.requests] == [True, True]
     assert len(_carrying(servicer.requests[1])) == 1
-    assert not _carrying(servicer.requests[2])
 
 
 @pytest.mark.parametrize(
     "params",
     [
         {"use_encrypted_content": False},
+        {"use_encrypted_content": None},
+        {"use_encrypted_content": 0},
         {"store_messages": True},
         {"previous_response_id": "0193a8e2-0000-7000-8000-000000000000"},
     ],
-    ids=["encrypted_off", "store_messages", "previous_response_id"],
+    ids=[
+        "encrypted_off",
+        "encrypted_null",
+        "encrypted_zero",
+        "store_messages",
+        "previous_response_id",
+    ],
 )
 def test_an_operators_own_continuation_turns_it_off(xai_server, params):
     host, servicer = xai_server

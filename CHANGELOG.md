@@ -21,11 +21,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed: an xAI agent's later steps get its last reply back whole, so it stops re-running its tools (issue #1099)
 
-- **On the native `xai-sdk` path, inside one wake, a reply goes back as xAI returned it.** Every call asks for `use_encrypted_content`, and a later call sends a kept reply through the SDK's own `chat.append(response)`, with its encrypted reasoning and server-side tool output, while everything before it renders exactly as the input it was produced on and the reply renders as it did. Otherwise it is sent as text and calls, as before, and so is every reply after it.
+- **On the native `xai-sdk` path, inside one wake, a reply goes back as xAI returned it.** Every call asks for `use_encrypted_content`, and a later call sends a kept reply through the SDK's own `chat.append(response)`, with its encrypted reasoning and server-side tool output, exactly when everything before it renders as the input its own call rendered before it and the reply renders as it did. Otherwise it is sent as text and calls, as before.
 - **Why:** grok runs web search and code execution inside one call and returns only their invocations. Measured on `grok-4.7`, one harness step 1 then step 2 sent two ways from it, 8 times: sent as text and calls, step 2 re-ran the code in 5, searched again in 1 and called the agent's own tool a second time in 1; sent back whole, none. Through the harness after the change, 6 of 6 on `grok-4.7` and 6 of 6 on `grok-4.3` ran no server tool after step 1. The new live test (`tests/test_xai_sdk_live.py`) was red in 3 of 4 runs with the replay disabled and green in 4 of 4 with it.
 - **Nothing is stored at xAI** (`store_messages` stays off; xAI's other continuation, which stores the conversation, is not used) and nothing new is written down: the raw replies are held for the adapter's life, one wake, and forgotten when the conversation no longer holds them.
 - **The price:** the step after a search reads what the search found. Measured, step 2's `tokens_in` was 13,271–21,186 (about $0.024–0.040) against 2,463–5,200 (about $0.004) when sent as text and calls, most of it uncached on its first send. Compaction reads that count, so it may fire a little sooner.
-- **`"use_encrypted_content": false`, `store_messages` or `previous_response_id`** in `model_params.json` turns it off; an operator's own value of each is sent as written.
+- **`store_messages`, `previous_response_id`, or a `use_encrypted_content` that is anything but `true`** in `model_params.json` turns it off; an operator's own value of each is sent as written.
 
 ## [0.229.0] - 2026-12-15
 
