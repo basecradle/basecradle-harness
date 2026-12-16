@@ -941,12 +941,12 @@ def test_a_bare_token_value_stays_unquoted_so_the_common_line_greps_cleanly():
 
 # --- a control character in a value is a space (issue #806) ---------------------------------------
 
-#: The fleet's shared witness: basecradle-router ``tests/vector/ai_otel_llm.yaml``, the case "a detail
-#: renders by the fleet's one value rule, byte for byte with the router's log_fields" (router
-#: ``307bcc9``, basecradle-router#396). Its input holds a ``"``, a ``'``, two backslashes, a newline,
-#: an ESC and a C1 control character (``\x85``); the router's ``log_fields`` and its ``detail=``
-#: remap both render it to `ROUTER_WITNESS_RENDERED`, and so must the harness, or the fleet has two
-#: dialects of one grammar.
+#: The case that was the fleet's shared witness, "a detail renders by the fleet's one value rule, byte
+#: for byte with the router's log_fields" (router ``307bcc9``, basecradle-router#396); the router's
+#: copy retired with its ``ai_otel_llm`` remap (basecradle-router#486). Its input holds a ``"``, a
+#: ``'``, two backslashes, a newline, an ESC and a C1 control character (``\x85``); the router's
+#: ``log_fields`` renders it to `ROUTER_WITNESS_RENDERED`, and so must the harness, or the fleet has
+#: two dialects of one grammar.
 ROUTER_WITNESS_INPUT = "upstream said \" stage=wake outcome=failed duration=99999.0s\nit's C:\\path\\x\x1b[31m red\x85end"
 ROUTER_WITNESS_RENDERED = (
     "\"upstream said ' stage=wake outcome=failed duration=99999.0s it's C:\\path\\x [31m red end\""

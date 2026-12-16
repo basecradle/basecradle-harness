@@ -106,7 +106,7 @@ Three consequences that look like details and are not
   probe a human would read as a real failure.
 - **The synthetic carries no ``provider=``, and the reason is a *neighbouring* instrument.** The
   real billing lines carry it, but ``provider`` is the declared witness **parent** for two other
-  columns (``llm_missing_tokens``, ``tool_cost``, both parented on the model-call head, ``llm (?:end )?provider=``). A probe
+  columns (``llm_missing_tokens``, ``tool_cost``, both parented on the model-call head, ``llm end provider=``). A probe
   line carrying ``provider=`` would let that parent reach its line gate in hours when no real
   ``llm end`` line arrived at all — at which point the guard asks whether that head
   extracted anything, gets no, and calls two healthy columns deaf. A monitor that manufactures

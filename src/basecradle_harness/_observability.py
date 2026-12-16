@@ -390,8 +390,7 @@ def bounded(text: str, cap: int, *, marker: str = "…") -> str:
     **The cut never falls inside a ``[A-Za-z0-9_-]`` run** (issue #787): it backs up to the last
     character outside one, so a token (a uuid, a model slug, a file name) is either whole or absent,
     never a fragment that reads as another token. A text that is one such run past the bound is
-    returned **empty**, which `kv` omits. The router's ``ai_otel_llm`` remap cuts by the same rule
-    (basecradle-router#385), so the fleet's lines are cut the same way whoever writes them.
+    returned **empty**, which `kv` omits.
 
     The result, marker included, is at most `cap` characters. This is the one cut for any free-text
     value bound for a log line; a site that slices one by hand is the defect it exists to retire.
@@ -673,7 +672,7 @@ def head(text: str, color: str) -> Rendered:
     and left plain when it names a *fact*: ``llm start``, ``llm end``, ``tool start``,
     ``tool end``, ``unspoken``, ``posted``, ``step``, ``memory``, ``context …``. Color everything
     and the signal is gone; and those fact-heads are also the anchors the fleet dashboard extracts
-    on (``llm (?:end )?provider=``, ``tool (?:end )?name=``, `` unspoken timeline=``), which a head
+    on (``llm end provider=``, ``tool end name=``, `` unspoken timeline=``), which a head
     span would sit inside.
     """
     return Rendered(f"{color}{text}{RESET}" if color_enabled() else text)
@@ -784,8 +783,8 @@ def _full_value(value: str) -> Rendered:
 
 
 #: One C0 or C1 control character, or DEL: Unicode's ``Cc`` category exactly, which is what the
-#: router's ``logfmt._CONTROL`` and the ``\p{Cc}`` of its ``ai_otel_llm`` remap match, so the fleet's
-#: three renderers flatten the same bytes (issue #806).
+#: router's ``logfmt._CONTROL`` matches, so the fleet's two renderers flatten the same bytes
+#: (issue #806).
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
@@ -1245,7 +1244,7 @@ def log_llm_call(
     every line made inside a wake.
 
     **The head is** ``llm end``, **and** ``provider=`` **is always its first field** (issue #1102).
-    The NOC's columns and alarms and Better Stack's queries match ``llm (?:end )?provider=``, the
+    The NOC's columns and alarms and Better Stack's queries anchor on ``llm end provider=``, the
     fleet's anchor for every model call, so a purpose is added *inside* the line and never spelled as
     a new head, and no field is ever put before ``provider``. The attempt's start is its own line,
     `llm_attempt`'s ``llm start``, which no reader counts.
