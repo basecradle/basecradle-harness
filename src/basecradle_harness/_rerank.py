@@ -523,8 +523,15 @@ class MemPalaceReranker:
             # callers happen to be guarded anyway (`_wake._memory_context` catches, and the engine
             # turns a tool exception into a tool result), which is exactly why this must not be
             # left to them: a reranker fault would then read as *memory itself* failing.
+            # An exception that left an attempt carries that attempt's ``call``, so this one line
+            # is its end (issue #1102); one raised before any attempt has none and stands alone.
             self._report(
-                surface, reason="internal", is_config=False, pool=len(hits), detail=str(exc)
+                surface,
+                reason="internal",
+                is_config=False,
+                pool=len(hits),
+                detail=str(exc),
+                diagnostics=diagnostics(exc),
             )
             _log.debug("Memory rerank failed unexpectedly.", exc_info=True)
             picks = []
@@ -636,21 +643,6 @@ class MemPalaceReranker:
                         uncertain_attempts=uncertain,
                     )
                     return []
-                except Exception as exc:
-                    # Outside the taxonomy (a defect, by definition): it propagates as it always
-                    # did, and the attempt still ends on its own line first (issue #1102).
-                    retry.again(exc, reason="provider_error")  # counts it; never retried
-                    self._report(
-                        surface,
-                        reason="provider_error",
-                        is_config=False,
-                        seconds=time.monotonic() - started,
-                        pool=len(hits),
-                        detail=f"{type(exc).__name__}: {exc}",
-                        attempt=retry.label,
-                        uncertain_attempts=uncertain,
-                    )
-                    raise
                 data = response.model_dump()
                 picks = validated_picks(_reply_text(data), len(hits), k)
                 self._report(

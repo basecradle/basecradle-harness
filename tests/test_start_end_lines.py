@@ -197,6 +197,30 @@ def test_a_memory_call_starts_and_ends_under_its_own_purpose(router, caplog):
     assert " purpose=memory kind=rerank " in start and " purpose=memory kind=rerank " in end
 
 
+def test_a_memory_call_that_raises_outside_the_taxonomy_ends_once(router, caplog, monkeypatch):
+    """A defect inside a rerank attempt is ended by the reranker's one ``internal`` line.
+
+    The boundary that keeps the fault out of the wake writes the line, and it takes the call the
+    exception carried out of the attempt, so one attempt has one end and none stands alone.
+    """
+    from basecradle_harness import _rerank
+
+    router.post(RERANK_CHAT).mock(
+        return_value=httpx.Response(200, json=rerank_completion(picks(1, 2)))
+    )
+
+    def defect(_data):
+        raise RuntimeError("defect")
+
+    monkeypatch.setattr(_rerank, "_require_an_answer", defect)
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        assert reranker().rerank("q", hits(3), 2, surface="turn0") == hits(3)[:2]
+    journal = _journal(caplog)
+    ((_start, end),) = _pairs(journal, "llm")
+    assert " outcome=failed " in end and " reason=internal " in end
+    assert not _alone(journal, "llm")
+
+
 def test_a_call_cut_off_by_a_stop_is_ended_by_the_stop(caplog):
     """The stop is a `BaseException`, so nothing above reads it as a fault, and the scope writes
     the end on the way out; the real-process proof is `test_stop.py`'s."""
