@@ -9,7 +9,7 @@ The invariants live in `CLAUDE.md` → "MemPalace Rerank and the Blind-Model Des
 
 A text-only brain (@glm-5.2, `input_modalities: ["text"]`) reaches the honest "described above, not
 shown" tier on every picture and every clip. Honest is not working. **`HARNESS_DESCRIBER_MODEL`** —
-a model id on the agent's own provider, or on the describer's own stack — makes the harness send the pixels to that model and hand
+a model id on the agent's own provider, or on the describer's own stack — makes the BaseCradle Harness send the pixels to that model and hand
 the brain its words, across all three perception paths (`view`, `watch`, and a peer's image on
 arrival at the asset wake) through **one** seam (`Engine.describer`, memoized per wake), so they can
 never diverge on which model describes or how.

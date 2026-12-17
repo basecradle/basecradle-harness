@@ -1,6 +1,6 @@
 # Deploy Units
 
-systemd units authored by the **harness captain** and deployed by the **NOC** (the fleet's
+systemd units authored by the **`basecradle-harness` captain** and deployed by the **NOC** (the fleet's
 sole software deployer). The captain owns the unit *files*; the NOC owns the *install* — final
 paths, hardening, and cadence are the NOC's to tune for each box.
 
@@ -14,7 +14,7 @@ measurement rather than this repo's guess.
 ## Orphan-Artifact Sweep (`basecradle-harness-cleanup`)
 
 GCs the on-box artifacts of timelines that no longer exist on the platform. When a Timeline is
-destroyed, nothing on the fleet server is cleaned up by itself; the harness persists
+destroyed, nothing on the fleet server is cleaned up by itself; the BaseCradle Harness persists
 per-timeline state under `$HARNESS_HOME` (chiefly the session transcript, which holds the full
 conversation). The sweep enumerates those artifacts, asks the platform about each timeline once
 (one cheap `timelines.get`, **no model call**), and purges only those it 404s (confirmed
@@ -39,7 +39,7 @@ its own visibility — exactly the timelines whose artifacts it holds.
 The founder's boundary on the cleanup rule: *we clean what **we** created; an agent's own property
 in its home — its workspace, the scripts it wrote, the repositories it cloned, its wallets and
 vaults — is never ours to touch, whatever its age.* The sweep's **code** has always honored that
-(it removes only the harness's own filenames, in the places the harness stages writes), but a
+(it removes only the BaseCradle Harness's own filenames, in the places the BaseCradle Harness stages writes), but a
 periodic root-launched unit whose one job is deleting files is where that argument bites hardest,
 so the **OS** enforces it too. The write sandbox is exactly the places
 `basecradle_harness._cleanup` writes:

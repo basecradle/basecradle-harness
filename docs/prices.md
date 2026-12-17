@@ -1,8 +1,8 @@
 # The Prices File
 
-The harness prices every call to a vendor that returns tokens but no dollars (Anthropic, OpenAI, and Google on Vertex AI) from its own transcription of that vendor's published price page, and logs the result as `cost=… cost_basis=computed`. Those transcriptions are **public data**, shipped in every release as one JSON file. A product that wants to price an account the way the harness does reads the file. It never imports a harness module, because the harness's modules are private and change without notice (issue [#997](https://github.com/basecradle/basecradle-harness/issues/997)).
+The BaseCradle Harness prices every call to a vendor that returns tokens but no dollars (Anthropic, OpenAI, and Google on Vertex AI) from its own transcription of that vendor's published price page, and logs the result as `cost=… cost_basis=computed`. Those transcriptions are **public data**, shipped in every release as one JSON file. A product that wants to price an account the way the BaseCradle Harness does reads the file. It never imports a BaseCradle Harness module, because the BaseCradle Harness's modules are private and change without notice (issue [#997](https://github.com/basecradle/basecradle-harness/issues/997)).
 
-The harness reads the same file: its rate modules build their tables from it, so the file is the only place a price lives.
+The BaseCradle Harness reads the same file: its rate modules build their tables from it, so the file is the only place a price lives.
 
 ## Where It Is
 
@@ -12,7 +12,7 @@ Inside the wheel, and inside an installed package, the file is at:
 basecradle_harness/data/prices.json
 ```
 
-You can read it without importing the harness. From an installed package (an editable install included):
+You can read it without importing the BaseCradle Harness. From an installed package (an editable install included):
 
 ```python
 import importlib.util
@@ -31,8 +31,8 @@ You can also read it straight out of the wheel PyPI publishes for a version, as 
 
 - **`format` is `basecradle-harness-prices`, and `format_version` is `1`.** Check both before you trust a field.
 - **A field is added, but never renamed, removed or repurposed, without a `format_version` change.** A reader must ignore fields it does not know. A new field does not change the version, so it never breaks a reader that ignores it.
-- **The numbers change without a format change.** When a vendor moves a price, the file is edited from the vendor's page in a reviewed PR, with the new `read_on` date, and ships in the next release. The file a release carries holds the prices the harness at that version logs.
-- **Models come and go.** A model id that one release carries may be missing from a later one, and a model a table does not carry is a call the harness does not price.
+- **The numbers change without a format change.** When a vendor moves a price, the file is edited from the vendor's page in a reviewed PR, with the new `read_on` date, and ships in the next release. The file a release carries holds the prices the BaseCradle Harness at that version logs.
+- **Models come and go.** A model id that one release carries may be missing from a later one, and a model a table does not carry is a call the BaseCradle Harness does not price.
 - **`null` means the page states no rate there.** It never means zero. A call that needs that rate is not priced, and a reader should not price it either.
 
 ## Shape
@@ -49,7 +49,7 @@ You can also read it straight out of the wheel PyPI publishes for a version, as 
 
 - `documentation` is the URL of this page.
 - `currency` is the currency of every price in the file.
-- `vendors` holds one section per vendor, keyed by the harness's `AI_PROVIDER` slug.
+- `vendors` holds one section per vendor, keyed by the BaseCradle Harness's `AI_PROVIDER` slug.
 
 Every rate in a row is in **US dollars per million tokens**, unless its field name says otherwise (`per_minute`, `…_usd_per_1000`).
 
@@ -114,7 +114,7 @@ Google prices by model, by billing day, by endpoint class and by prompt size.
 The file holds every number, and every rule for choosing a row. Some things a reader still has to bring:
 
 - **Reading a vendor's usage block.** Mapping a response's fields onto the token categories above is the vendor's API shape, not price data. This page names the fields that matter, and the vendor's API reference names the rest.
-- **One gap is the harness's own choice.** When an Anthropic response reports a cache write with no TTL breakdown, the harness prices it at the TTL it asked for, which is 5 minutes. A reader pricing someone else's calls has to know what TTL those calls asked for.
+- **One gap is the BaseCradle Harness's own choice.** When an Anthropic response reports a cache write with no TTL breakdown, the BaseCradle Harness prices it at the TTL it asked for, which is 5 minutes. A reader pricing someone else's calls has to know what TTL those calls asked for.
 - **Per-request rules need per-request usage.** A long-prompt threshold applies to one request. Usage that is already summed into buckets, such as an hourly usage report, cannot be held against it, so a reader pricing buckets uses the `short` row and reconciles against the bill.
 - **Charges no response states.** Code-execution container time (Anthropic and OpenAI) is not priced anywhere, because no response reports how long a container lived. Google's free grounding allowance is not netted out, because no caller can see where the account stands against it.
 - **Vendors that state their own price** (OpenRouter, xAI) and **refuseless**, whose price list is read live from its own API, are not in the file: there is nothing to transcribe.

@@ -1,6 +1,6 @@
 ---
 name: config-home-install
-description: Step-by-step procedure for scaffolding and upgrading a Harness config home with basecradle-harness-install — the installer's per-file conffile-upgrade logic, granting powerful tools with --opt-in, retiring one with --revoke-opt-in, proving the result with basecradle-harness-verify, the loud grandfather report, and the per-agent fleet rollout. Use when installing or upgrading a config home, running or debugging basecradle-harness-install or basecradle-harness-verify, deciding how a shipped default reconciles against an operator's edits, granting/retiring an agent's powerful tools, or changing what the installer declares (.declared.json) or what basecradle-harness-verify / basecradle-harness-claims prove and emit. The config-home layout, resolution order, and the security invariants live in CLAUDE.md → Config Home; this skill carries the procedure.
+description: Step-by-step procedure for scaffolding and upgrading a BaseCradle Harness config home with basecradle-harness-install — the installer's per-file conffile-upgrade logic, granting powerful tools with --opt-in, retiring one with --revoke-opt-in, proving the result with basecradle-harness-verify, the loud grandfather report, and the per-agent fleet rollout. Use when installing or upgrading a config home, running or debugging basecradle-harness-install or basecradle-harness-verify, deciding how a shipped default reconciles against an operator's edits, granting/retiring an agent's powerful tools, or changing what the installer declares (.declared.json) or what basecradle-harness-verify / basecradle-harness-claims prove and emit. The config-home layout, resolution order, and the security invariants live in CLAUDE.md → Config Home; this skill carries the procedure.
 ---
 
 # Config Home — Install / Upgrade Procedure
@@ -126,7 +126,7 @@ The invariants live in `CLAUDE.md` → Config Home → "Green-While-Absent" and 
 The whole install/upgrade layer is written in **observations** — a file is present, a hash
 matches — and an observation cannot tell an operator's deliberate deletion from a capability
 something **stripped**. That is not a gap in a check; it is the absence of one, and it is the
-harness's instance of a fleet-wide failure shape (basecradle#460, five independent instances the
+BaseCradle Harness's instance of a fleet-wide failure shape (basecradle#460, five independent instances the
 night of 2026-07-26→27): *fleet observability catches failures that happen; none of these
 happened.* An overlay tool gone, a config home never reconciled after `pip install -U`, a vendor
 tranche pruned by a converge that ran the installer without the agent's `AI_PROVIDER` — none
