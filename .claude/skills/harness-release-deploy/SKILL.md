@@ -3,7 +3,7 @@ name: harness-release-deploy
 description: Step-by-step procedure for releasing and deploying basecradle-harness — the OIDC Trusted-Publishing pipeline (v* tag → TestPyPI rehearsal → capital-approved pypi env-gate → PyPI), the contractual workflow/environment names, the four-owner build→tag+publish→deploy→verify flow, the capital's derived-tag command, the @jt verify (the token-free plumbing check, then the real model wake on a temporary timeline that proves the release), and a builder's local proof wake as its own account `@basecradle-harness-ai` (no integration, so one wake, and the builder deletes its timeline once that wake has ended). Use when bumping the version for a release, handing a release to the capital, cutting a tag (the capital's), proving a change with a local wake before it ships, waiting on or reasoning about the pypi env-gate, or confirming a release reached and converged the fleet. The standing invariants (released ≠ deployed; no closing keyword on release PRs; the captain's part ends at the bump + changelog and the capital cuts the tag; the capital not @origin actuates publish) live in CLAUDE.md → Releasing.
 ---
 
-# Harness Release + Deploy Procedure
+# BaseCradle Harness Release + Deploy Procedure
 
 The invariants live in `CLAUDE.md` → "Releasing" and govern at all times:
 - **A release is not done at PyPI — not done until the fleet is deployed AND verified live** (the
@@ -61,7 +61,7 @@ is out of the publish loop.
 Constitution baselines: **basecradle#362** (one deployer for the fleet's machines: the NOC) and
 **basecradle#363** (a captain *builds* software but never *deploys* it).
 
-1. **Build — the harness captain (you).** Implement the change, bump the version, update the
+1. **Build — the `basecradle-harness` captain (you).** Implement the change, bump the version, update the
    changelog — and leave `[Unreleased]` **empty**, its content promoted into the version's own
    section (`## [x.y.z] - <date>`). Never fold a change into an already-dated section: that is the
    move that erased v0.43.0 and v0.47.0 from the changelog. `python3 scripts/check_release.py repo`
@@ -192,11 +192,11 @@ Constitution baselines: **basecradle#362** (one deployer for the fleet's machine
    /home/jt/venv/bin/basecradle-harness-wake --version   # reports the new version
    ```
 
-   plus a token-free synthetic-probe wake still acking sub-second (the router's own `probe-ack` on its synthetic route; the harness acks no `BCNOC1`, issue #955) (the duration check from the box
+   plus a token-free synthetic-probe wake still acking sub-second (the router's own `probe-ack` on its synthetic route; the BaseCradle Harness acks no `BCNOC1`, issue #955) (the duration check from the box
    docs). `--version` is the cheap, model-free, credential-free probe added for exactly this — it
    is also what the NOC's standing release-drift detection runs on a cadence to fail loud when
    @jt's running version drifts from PyPI latest. **This proves the right bytes are installed and
-   the wake path answers. It proves nothing a model turn does**, and a harness release has been
+   the wake path answers. It proves nothing a model turn does**, and a BaseCradle Harness release has been
    called verified without a single one.
 
    **b. Proof (a real wake).** The capital drives **one real model wake** of @jt that exercises

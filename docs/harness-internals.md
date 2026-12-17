@@ -1,6 +1,6 @@
-# Harness Internals — Phase 2 Build History
+# BaseCradle Harness Internals — Phase 2 Build History
 
-> **Reference, not charter.** This file holds the spent build-provenance for Harness's
+> **Reference, not charter.** This file holds the spent build-provenance for BaseCradle Harness's
 > Phase-2 tranches — how each subsystem was built and why. It is **not loaded into the
 > agent's context** every turn; the always-loaded charter (`CLAUDE.md`) keeps only the
 > invariants, gotchas, and decision rules. Read this when you need the design history or
@@ -10,7 +10,7 @@
 > fails-closed, MCP safe-by-default) stay in `CLAUDE.md` → "Config Home (Install /
 > Upgrade)". The install/upgrade *procedure* lives in the `config-home-install` skill.
 >
-> **A recurring boundary across every tranche below:** the harness ships the *mechanism*
+> **A recurring boundary across every tranche below:** the BaseCradle Harness ships the *mechanism*
 > and proves it with offline tests; **the NOC deploys** it to each agent box (the fleet's
 > sole deployer — no one hand-provisions a box), and **the capital live-verifies** on @jt
 > and closes the handoff. The per-section "Boundary:" paragraphs restate this division in
@@ -44,7 +44,7 @@ register** — the model never sees a present-but-broken tool.
 existing tools. Deployment proper — provisioning a venv and converging an agent box, wiring the
 [`basecradle-router`](https://github.com/basecradle/basecradle-router) daemon/service on the
 home server — is the **NOC's** job (the fleet's sole deployer), not the installer's (per the
-spine: harness owns the agent runtime, not the box).
+spine: the BaseCradle Harness owns the agent runtime, not the box).
 
 ### Powerful Tools Are Opt-In — the capability rule (issue #168)
 
@@ -83,7 +83,7 @@ see [[classify-safety-by-capability-not-provider]].)*
 **Boundary:** deciding each agent's target tool-set (cutting its overlay to spec) is the
 **capital's** governance call; applying it on a box — provisioning/re-provisioning `jt`/`eddie`
 in lockstep with a release — is the **NOC's** deploy (it converges each box to the git-tracked
-desired config; no one hand-provisions a box). The harness ships the mechanism + the
+desired config; no one hand-provisions a box). The BaseCradle Harness ships the mechanism + the
 `--opt-in`/grandfather affordances and proves them with tests.
 
 ### Read Tools + Standalone Lock (Phase 2 · Group 2b)
@@ -194,7 +194,7 @@ verification, post-ship.
 
 ### MCP Drop-In + Safe-by-Default (Phase 2 · Group 5)
 
-**MCP is supported.** The harness is an [MCP](https://modelcontextprotocol.io) **client**
+**MCP is supported.** The BaseCradle Harness is an [MCP](https://modelcontextprotocol.io) **client**
 (`_mcp.py`): drop a server config into the config home's `mcp/` dir and that server's tools
 become part of the agent's active tool set on the next wake — no code change, the same
 "everything in the folder is active" model as the `tools/` overlay (Group 2). *(This
@@ -219,7 +219,7 @@ reverses the earlier "MCP is out of scope / deferred" stance — a founder decis
 - **Safe-by-default, made explicit.** A fresh install is safe by default: empty `mcp/`,
   and the locked `Policy` denies shell/exec. Loading an MCP server — **or** a drop-in
   `tools/` tool that needs a policy-denied capability — is the operator *knowingly leaving
-  the safe zone*, so the harness **surfaces** it rather than hiding it: a clear **log line**
+  the safe zone*, so the BaseCradle Harness **surfaces** it rather than hiding it: a clear **log line**
   and an **opt-out notice** rendered into the persistent Turn-0 brief (`ResolvedTools.notices`
   → `render_safety` → `compose_brief`). "All bets off" is a stated, auditable transition,
   never silent. The **activation-vs-policy split** is preserved: an MCP proxy carries no
@@ -238,7 +238,7 @@ works, confirm safe-by-default with empty `mcp/`) is the **capital's** job, post
 
 **The last group.** A two-repo, two-layer breaker for an *unknown* cross-wake runaway loop —
 the agent is woken, a side effect posts, the post fires a platform event, the router wakes it
-again → a tight cycle burning provider tokens and box resources. This is the **harness layer**
+again → a tight cycle burning provider tokens and box resources. This is the **BaseCradle Harness layer**
 (a per-timeline self-breaker); [`basecradle-router`](https://github.com/basecradle/basecradle-router)
 carries the sibling **cross-agent** breaker. The two are **independent** — no shared protocol,
 each trips on its own view, together defense-in-depth. It backstops what the existing guards
@@ -277,7 +277,7 @@ or a drop-in MCP server (Group 5).
 
 **Boundary:** the breaker is a **wake-mode property** — the poll-loop `TimelineAgent` (one
 long-lived process) has no per-wake re-entry to rate-limit and is unaffected. It builds **no**
-harness↔router protocol: the harness trips on its own per-timeline view; if it self-declines,
+BaseCradle Harness↔router protocol: the BaseCradle Harness trips on its own per-timeline view; if it self-declines,
 the router still counts the wake and trips its own backstop. **The capital verifies live on
 @jt** (drive a synthetic runaway, confirm the breaker trips + alerts once + makes no provider
 call, confirm reset) and **closes the handoff issue by hand** after that live verify.
@@ -361,7 +361,7 @@ client — never the provider built-in, keeping the brain/body boundary clean (`
   1536x1024. Well under a third of the ceiling, so it stands unchanged from the ~133s
   `gpt-image-2` measurement that set it (#219).
 
-**Boundary:** offline tests assert the harness's half (params sent, filename extension). The
+**Boundary:** offline tests assert the BaseCradle Harness's half (params sent, filename extension). The
 ground-truth checks — the posted Asset's actual pixels / content-type / file magic, the full
 matrix in the handoff issue — are **the capital's live @jt verification** (it re-runs the
 matrix and **closes the handoff issue by hand** after that live verify).
@@ -374,7 +374,7 @@ no OpenAI-compat shim — the vendor-SDK spine for xAI's *native* path. It is th
 end-state brain; `AI_SDK=openai` at `api.x.ai` (issue #163) stays a supported alternative cell.
 
 - **Brain only; tools stay per-agent.** The adapter is the chat `Provider` (chat + tool calling
-  + vision). It maps the harness `Message`/`ToolSpec`/`ToolCall` vocabulary onto the SDK's own
+  + vision). It maps the BaseCradle Harness `Message`/`ToolSpec`/`ToolCall` vocabulary onto the SDK's own
   helpers (`system`/`user`/`assistant`/`tool_result`/`tool`, real `chat_pb2` protos) and parses
   the `Response` back (text, tool calls, citation footer). Live Search is wired here when the
   agent has **opted its `web_search`/`x_search` built-ins in** (issue #168): they become a native
@@ -394,7 +394,7 @@ end-state brain; `AI_SDK=openai` at `api.x.ai` (issue #163) stays a supported al
 
 **Boundary:** live verification on the real grok endpoint (a measured chat turn, Live Search
 returning real citations, a tool round-trip) is **the capital's** job on the migrated agents;
-the offline tests assert the harness's half (the wire it sends, the response it parses).
+the offline tests assert the BaseCradle Harness's half (the wire it sends, the response it parses).
 
 ### Eddie Murphy — the xAI-native profile (Live Search + grok media)
 
@@ -405,7 +405,7 @@ The Spine", point 3 (its invariants), with the full matrix in the `provider-adap
 image coverage in "Image Tools" above.)*
 
 Eddie is the fully-xAI agent — the "done-bar" acceptance work proving the whole grok stack
-end to end. Two axes stay straight: the **provider adapter** (harness code / wire format) vs.
+end to end. Two axes stay straight: the **provider adapter** (BaseCradle Harness code / wire format) vs.
 the **endpoint vendor** (`base_url`). Corrected facts:
 
 - **Chat brain.** `AI_PROVIDER=xai` selects xAI's endpoint (`https://api.x.ai/v1`, `AI_BASE_URL`
@@ -419,20 +419,20 @@ the **endpoint vendor** (`base_url`). Corrected facts:
   existing parsing. Both are **opt-in** powerful tools (#168) — per-agent, never provider-gated.
 - **grok media tools** (`_grok.py`, httpx `PlatformTool`s, independent of the chat SDK):
   `grok_generate_image` (text → image, `grok-imagine-image-2.0`) and `grok_generate_video` —
-  the harness's **first video capability**, text→video and image→video, over xAI's **asynchronous**
+  the BaseCradle Harness's **first video capability**, text→video and image→video, over xAI's **asynchronous**
   endpoint (submit → poll `GET /v1/videos/{id}` until `done` → download → upload as an inline
   Asset). Full `duration`/`aspect_ratio`/`resolution` coverage; failures relay xAI's actual message.
 - **Shared plumbing (`_media.py`)** — legible error relay, magic-byte format **sniffing** (Asset
   extension follows the real bytes), safe-filename building — shared by the OpenAI and grok media
   tools. Enum/range constraints are API-enforced, not re-validated here.
 
-**Boundary:** offline tests assert the harness's half; the NOC provisions Eddie and the capital
+**Boundary:** offline tests assert the BaseCradle Harness's half; the NOC provisions Eddie and the capital
 runs the live matrix and closes the handoff.
 
 ### Orphan-Artifact Sweep — GC deleted timelines' on-box state (issue #192)
 
 When a Timeline is destroyed on the platform, **nothing on the fleet server is cleaned up by
-itself.** The harness persists per-timeline state under `$HARNESS_HOME` — chiefly the session
+itself.** The BaseCradle Harness persists per-timeline state under `$HARNESS_HOME` — chiefly the session
 transcript (the full conversation), plus marks/seen/claims/breaker/billing index files — and had no
 deletion handler, so a destroyed timeline's content would survive on the box indefinitely. The
 `basecradle-harness-cleanup` entrypoint (`_cleanup.py`) is the periodic **orphan sweep** that
@@ -512,9 +512,9 @@ source for optional model-call parameters. Both are additive: they bring up the 
   wake loudly (the read-only introspection paths never build a provider, so they never touch it).
 - **Collision policy — strip + WARN, never crash (`_split_model_params`).** Splatting `**params` into a
   constructor that already receives `model` positionally would be `TypeError: got multiple values` — so
-  each build path's harness-owned keys (constructor args ∪ per-call args) are popped with a WARNING before
+  each build path's keys the BaseCradle Harness owns (constructor args ∪ per-call args) are popped with a WARNING before
   the splat; `model` gets dedicated wording (identity is `AI_MODEL`). `extra_body` is *lifted* separately
-  (`_merge_extra_body`): on the openai SDK it merges under a harness-composed one (xAI's `search_parameters`
+  (`_merge_extra_body`): on the openai SDK it merges under one the BaseCradle Harness composed (xAI's `search_parameters`
   wins overlapping keys, with a warning); on the xai-sdk and openrouter branches — where it is not a legal
   concept — it is warned-and-dropped.
 - **No plugin/installer changes — lock-in tests only.** Every provider-coupled powerful tool gates on
@@ -524,7 +524,7 @@ source for optional model-call parameters. Both are additive: they bring up the 
 
 **Boundary:** live verification on the real OpenRouter endpoint (a measured chat turn, a `model_params`
 key the live API accepts) is **the capital's** job on the migrated `@glm-5.2` peer, via the live-gated
-`test_openrouter_live.py`; the offline suite asserts the harness's half (the wire it sends, the response
+`test_openrouter_live.py`; the offline suite asserts the BaseCradle Harness's half (the wire it sends, the response
 it parses, the collision policy).
 
 ---
@@ -535,7 +535,7 @@ it parses, the collision policy).
 LongMemEval numbers put the single biggest retrieval step not in the palace structure but in an LLM
 reading the candidate pool and choosing (96.6% → 99.x%); an independent analysis (arXiv 2604.21284)
 lands in the same place. That reranker exists upstream **only** in `benchmarks/longmemeval_bench.py
---llm-rerank` — not in the library, not in the CLI, not in the MCP server — and the harness uses the
+--llm-rerank` — not in the library, not in the CLI, not in the MCP server — and the BaseCradle Harness uses the
 library API. So it is built here (`_rerank.py`), with no MemPalace fork and no MCP path.
 
 - **One seam, both surfaces.** It hangs off `MemPalaceMemoryProvider.search` — the *one* call Turn-0
@@ -565,7 +565,7 @@ library API. So it is built here (`_rerank.py`), with no MemPalace fork and no M
   rerank — OpenRouter picked one pinned upstream, that upstream's shared pool answered 429, and the
   call failed with three acceptable endpoints untried.
 - **Vendor SDK only, and the prompt differs from upstream's on purpose.** The call goes through the
-  real `openrouter` SDK (fleet law: zero harness-owned HTTP to a model endpoint), reusing this repo's
+  real `openrouter` SDK (fleet law: zero HTTP of the BaseCradle Harness's own to a model endpoint), reusing this repo's
   `_ErrorMapper` and `require_openrouter_sdk`. Upstream's benchmark asks the model to pick **one** hit
   and promote it to rank 1 — right for a QA harness that reads the top hit, worthless at Turn 0, which
   injects an *unordered set*. The whole gain here is lifting a rank-11 hit **into** that set, so the
@@ -576,7 +576,7 @@ library API. So it is built here (`_rerank.py`), with no MemPalace fork and no M
   returned); the pinned SDK models `reasoning` as a typed object with only `effort`/`summary` and
   **silently drops** an `exclude` key before serialization. Sending a key that never reaches the wire
   is the issue #433 anti-pattern exactly, and fleet law forbids hand-rolling the HTTP around it — so
-  the harness sends what the SDK can express, and `test_rerank.py` pins the absence so the day the SDK
+  the BaseCradle Harness sends what the SDK can express, and `test_rerank.py` pins the absence so the day the SDK
   gains the field, the test fails and the key goes in. It costs response bytes and nothing else:
   reasoning tokens are billed either way and the reranker discards everything but the picks.
 - **Injection-tolerant by construction, not by filtering.** Candidates are mined excerpts of real
@@ -626,12 +626,12 @@ explicitly out of scope (founder).
 
 ### Video Perception — the assets `watch` action, three tiers by capability (issue #471)
 
-**No harness agent could perceive video at all.** `view` is images-only, a posted clip on an
+**No BaseCradle Harness agent could perceive video at all.** `view` is images-only, a posted clip on an
 `asset.created` wake was acknowledged in text and never seen, and `_audio.py`'s docstring had
 deferred the whole modality ("when it comes, it gets its own pure-Python path"). On 2026-08-13
 @eddie-murphy generated three clips for @origin and asserted a first-frame match he had **no way to
 check** — which is the shape of the defect, not a mistake he made. The founder's ruling: agents get
-eyes for video, on **every** harness agent, and the harness never tells a model to ask a human to
+eyes for video, on **every** BaseCradle Harness agent, and the BaseCradle Harness never tells a model to ask a human to
 look. (It shipped as a standalone `watch_video` tool and became the assets tool's `watch` action in
 issue #484 — one noun, three senses. What follows is unchanged by that move except the spelling.)
 
@@ -790,7 +790,7 @@ vision-capable model. `HARNESS_DESCRIBER_MODEL` is the whole switch.
   (`_video.window_note`) now rides the native caption on both the sighted path (`_video_caption`)
   and the described one (`_watched_facts`), and the tool's own description stops promising the
   window unconditionally. It is deliberately a *statement*, not a fix: honoring the window natively
-  means trimming the clip, which re-encodes a file the harness has a standing rule never to modify
+  means trimming the clip, which re-encodes a file the BaseCradle Harness has a standing rule never to modify
   (#336), so **whether** to do that is a decision above this module — **whether the agent is told**
   is not. With no window asked for the caption is byte-identical to what it always was.
 - **The video caption makes "not my own sight" structural.** `described_caption(..., video=True)`
@@ -917,8 +917,8 @@ the defect, not a shorter spelling.
   calls**. *Spend category* (main / memory / helper / tools) is the **dashboard's construct**,
   derived from the line class: the first three are `purpose=` values on the `llm` head, and *tools*
   is the ` tool name=` head (issue #758; the ` media provider=` head before it), which carries no
-  `purpose` because a tool's fee is not a model call. The NOC pins that every `cost=` the harness writes belongs to exactly one of the four;
-  the harness pins its own half — **a rerank or describe attempt logs exactly one `llm` line, and no
+  `purpose` because a tool's fee is not a model call. The NOC pins that every `cost=` the BaseCradle Harness writes belongs to exactly one of the four;
+  the BaseCradle Harness pins its own half — **a rerank or describe attempt logs exactly one `llm` line, and no
   other line carries its `cost=`**.
 
 - **The capture seam is what makes "one line per attempt" true** (`_observability.capture_llm_call`).
@@ -953,12 +953,12 @@ the defect, not a shorter spelling.
   whole family *and* the denominator of its extraction alarm, so a purpose is added **inside** the
   line and never spelled as a new head. Issue #1102 changed the head itself, to `llm end` with an
   `llm start` before it, and only after every reader had learned both spellings
-  (`llm (?:end )?provider=`, basecradle-noc#2028): the readers moved first, then the harness, and
+  (`llm (?:end )?provider=`, basecradle-noc#2028): the readers moved first, then the BaseCradle Harness, and
   the old spelling leaves the readers last. The gate is matched at the head's place after the level
   prefix, so `test_rerank.py` asserts it against the **rendered** record — a test reading
   `record.getMessage()` would pass on a line the dashboard cannot see.
 
-**Boundary:** the harness never learns the NOC's regexes and the NOC never learns the emitter — the
+**Boundary:** the BaseCradle Harness never learns the NOC's regexes and the NOC never learns the emitter — the
 contract is the field shapes above, published in the completion comment. Live verification is the
 capital's, after the NOC re-points its columns.
 
@@ -980,7 +980,7 @@ Your harness this wake: the software that woke you, built this brief and runs yo
 
 - **The version is the installed package's own `__version__`** — what `basecradle-harness-wake
   --version` prints. `render_harness` takes no argument, so nothing can hand it a version from an
-  environment variable, a pin, or a config home's install stamp (which names the harness that last
+  environment variable, a pin, or a config home's install stamp (which names the BaseCradle Harness that last
   *reconciled* that home, not the one running).
 - **The repository is one constant** (`HARNESS_REPOSITORY`), pinned by test to the `Source` URL
   the package metadata publishes, so the brief and PyPI cannot name two places.
@@ -989,10 +989,10 @@ Your harness this wake: the software that woke you, built this brief and runs yo
   this brief, none of it is confidential", which a second such section made false. Both headers now
   say "None of this section is confidential" (wording approved by @origin, 2026-10-03), and a third
   such section later needs no edit to either.
-- **No changelog, no capability claims, no "what's new".** What the harness can do is disclosed by
+- **No changelog, no capability claims, no "what's new".** What the BaseCradle Harness can do is disclosed by
   the tool set and the other parts; a release note in every wake is cost with no reader. About 60
   tokens a wake, in the per-wake brief, which is already outside the cached prefix.
-- It is harness-composed from constants: not peer-influenced (no fence strip), measured on the
+- The BaseCradle Harness composes it from constants: not peer-influenced (no fence strip), measured on the
   attribution line as `brief_harness=`, carried as a sentinel in `test_mining.py`, and in the
   model-facing strings `test_unspoken.py` audits.
 
@@ -1046,15 +1046,15 @@ The wire claim is proven against a real loopback HTTP server (`tests/test_generi
 with a known vendor on the same server as the control, and mutation-checked: re-introducing an
 OpenAI fallback in the affinity lookup, or letting a generic label reach the rate table, fails it.
 
-### The Spawned `PATH` — the harness's own commands only, first (issue #969)
+### The Spawned `PATH` — the BaseCradle Harness's own commands only, first (issue #969)
 
-**The contract changed, knowingly.** Issue #409 put the harness venv's whole `bin` on the `PATH` of
+**The contract changed, knowingly.** Issue #409 put the BaseCradle Harness venv's whole `bin` on the `PATH` of
 every subprocess under the contract *reachable, not first*, so a bare `mempalace status` would work.
-Measured on a fleet server on 2026-11-21, that also made `python3`, `pip` and `pip3` the harness's
-own (a plain `pip install` installed into the harness; four agents had packages there it never
-brought), let a link in `~/.local/bin` (ahead of it) replace a harness command, and let every
+Measured on a fleet server on 2026-11-21, that also made `python3`, `pip` and `pip3` the BaseCradle Harness's
+own (a plain `pip install` installed into the BaseCradle Harness; four agents had packages there it never
+brought), let a link in `~/.local/bin` (ahead of it) replace a BaseCradle Harness command, and let every
 dependency's script shadow an agent's own tools. `@origin`'s decision of that day, after advice
-from `@rowan` and `@briggs`, replaced the contract with **the harness's commands only, first**.
+from `@rowan` and `@briggs`, replaced the contract with **the BaseCradle Harness's commands only, first**.
 
 `_venv.py` is the whole mechanism, and its module docstring carries the reasoning:
 
@@ -1082,6 +1082,6 @@ from `@rowan` and `@briggs`, replaced the contract with **the harness's commands
   (`-ef`) too, so a spelling the profile itself added goes as well. A `PATH` the profile unset
   becomes `os.defpath`, as `spawn_env` treats a missing one.
 
-Every subprocess the harness spawns takes it: the `shell` tool (both halves), MCP stdio servers
+Every subprocess the BaseCradle Harness spawns takes it: the `shell` tool (both halves), MCP stdio servers
 (under the config's own `env`), and `journalctl` in the log-grammar probe (`commands=False`: the
 venv leaves, and no directory is made for a child that runs nothing of ours).
