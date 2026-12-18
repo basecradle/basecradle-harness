@@ -997,7 +997,7 @@ def reasons(monkeypatch):
     ],
 )
 def test_a_failed_status_is_named_by_the_fault_slug_table(tool, reasons, status, slug):
-    """`docs/telemetry.md` → Fault Slugs: a fault known by its status alone has one name."""
+    """`telemetry/contract.md` → Fault Slugs: a fault known by its status alone has one name."""
     with respx.mock(assert_all_called=True) as mock:
         _mock(mock, httpx.Response(status))
         assert "unavailable" in tool.run()

@@ -38,7 +38,7 @@ Counted per turn (one `Engine.run`), because the turn is the unit the step cap b
 incident was a turn burning to that cap; a new turn arrives with new input, and is judged fresh.
 The recovery's re-issue (`Engine.run_tool`) never reads or writes a streak: it repairs a dead
 wake's transcript, it is not a turn. A refused repeat writes the ordinary ``tool end`` line with
-``reason=repeated_refusal`` (`docs/telemetry.md` → `tool end`), one per call refused, so the fleet
+``reason=repeated_refusal`` (`telemetry/contract.md` → `tool end`), one per call refused, so the fleet
 counts both that the guard fired and how long a model kept at it.
 """
 
@@ -56,7 +56,7 @@ from basecradle_harness._retry import RETRYABLE_REASONS
 #: sooner the model reads words that name the loop, the more of its step budget is left when it does.
 LIMIT = 3
 
-#: The ``reason=`` slug of the `tool end` line for a call refused here (`docs/telemetry.md` → `tool end`).
+#: The ``reason=`` slug of the `tool end` line for a call refused here (`telemetry/contract.md` → `tool end`).
 REASON = "repeated_refusal"
 
 

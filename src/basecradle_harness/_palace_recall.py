@@ -99,6 +99,7 @@ from basecradle_harness._mempalace import (
     candidate_pool,
     palace_metric,
 )
+from basecradle_harness._observability import health_check
 from basecradle_harness._rerank import (
     RERANK_OUTPUT_TOKENS,
     MemPalaceReranker,
@@ -552,7 +553,9 @@ def _one_probe(
         pool, width, fetch_seconds = pools[arm.name]
         started = time.monotonic()
         try:
-            final = reranker.rerank(probe.query, pool, KEEP, surface=SURFACE)
+            # A real call on the agent's own rerank key, made to measure it: its lines say so.
+            with health_check():
+                final = reranker.rerank(probe.query, pool, KEEP, surface=SURFACE)
         except BaseException:
             # An interrupt mid-request (`rerank` absorbs every `Exception` itself): the vendor may
             # still bill the call, so it is charged its estimate before the run stops.

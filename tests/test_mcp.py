@@ -1673,3 +1673,56 @@ def test_a_text_file_a_call_saved_is_byte_identical_after_it(tmp_path, monkeypat
     saved = f"{_CAPTURE_LINE} {_HELD_VALUE}\n".encode()
     assert (home / ".playwright-mcp" / "console.log").read_bytes() == saved
     assert (home / "notes" / "page.md").read_bytes() == saved
+
+
+# --- what a server is told about the wake ---------------------------------------------------------
+#
+# A server that bills by the time it runs names the timeline and the delivery on its own lines
+# (`telemetry/contract.md` → Spend and Timelines), so the wake tells it both: `BASECRADLE_TIMELINE`
+# from the wake's context, beside the `BASECRADLE_DELIVERY_ID` it inherits. Proven on a real
+# subprocess, by what the server reads out of its own environment.
+
+_ENV_ECHO_SERVER = _FAKE_MCP_SERVER.replace(
+    'str(args.get("text", ""))', 'os.environ.get(args["text"], "<unset>")'
+).replace("import json, sys", "import json, os, sys")
+WAKE_TIMELINE = "019a4e2c-7b1d-7f3e-9c2a-5d8e1f6a3b40"
+
+
+def _read_env(tmp_path, *names: str, env: dict | None = None) -> list[str]:
+    script = tmp_path / "env_echo_server.py"
+    script.write_text(_ENV_ECHO_SERVER, encoding="utf-8")
+    body = {"command": sys.executable, "args": [str(script)], **({"env": env} if env else {})}
+    _drop_config(tmp_path, "fake", body)
+    resolution = load_mcp_tools(tmp_path, timeout=10)
+    try:
+        (tool,) = resolution.tools
+        return [tool.run(text=name) for name in names]
+    finally:
+        for client in resolution.clients:
+            client.close()
+
+
+def test_a_server_the_wake_starts_is_told_its_timeline_and_inherits_its_delivery(
+    tmp_path, monkeypatch
+):
+    from basecradle_harness._observability import in_wake
+
+    monkeypatch.setenv("BASECRADLE_DELIVERY_ID", "dlv-019a4e2c7b1d")
+    monkeypatch.delenv("BASECRADLE_TIMELINE", raising=False)
+    with in_wake(WAKE_TIMELINE):
+        told = _read_env(tmp_path, "BASECRADLE_TIMELINE", "BASECRADLE_DELIVERY_ID")
+    assert told == [f"echo: {WAKE_TIMELINE}", "echo: dlv-019a4e2c7b1d"]
+
+
+def test_a_server_started_outside_a_wake_is_told_no_timeline(tmp_path, monkeypatch):
+    monkeypatch.delenv("BASECRADLE_TIMELINE", raising=False)
+    assert _read_env(tmp_path, "BASECRADLE_TIMELINE") == ["echo: <unset>"]
+
+
+def test_a_timeline_the_servers_own_file_sets_wins(tmp_path, monkeypatch):
+    from basecradle_harness._observability import in_wake
+
+    monkeypatch.delenv("BASECRADLE_TIMELINE", raising=False)
+    with in_wake(WAKE_TIMELINE):
+        told = _read_env(tmp_path, "BASECRADLE_TIMELINE", env={"BASECRADLE_TIMELINE": "fixed"})
+    assert told == ["echo: fixed"]

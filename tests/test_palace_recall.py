@@ -21,6 +21,7 @@ and answers the two private helpers the drop count asks.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sys
 import types
@@ -839,3 +840,33 @@ def test_the_run_header_names_the_routing_the_reranker_sends(routing, words):
         model="z-ai/glm-5.3-flash", api_key="sk-or-v1-0123456789abcdef0123456789abcdef", **routing
     )
     assert _palace_recall._routing_words(reranker) == words
+
+
+# --- its rerank calls are logged as a wake logs them, marked a health check ------------------------
+
+
+def test_each_rerank_calls_lines_reach_stderr_at_info_marked_a_health_check(
+    palace, router, capsys, monkeypatch
+):
+    """basecradle-noc#1930: the check spends on the agent's own key, so each call's `llm start` and
+    `llm end` are written to stderr severity first at INFO, with `source=health_check`, while the
+    rest of a sample keeps its WARNING floor (`telemetry/contract.md` → Health Checks)."""
+    # `basicConfig` acts only on a root logger with no handler, as at a real command line.
+    monkeypatch.setattr(logging.root, "handlers", [])
+    monkeypatch.setattr(logging.root, "level", logging.root.level)
+    router.post(CHAT_URL).mock(side_effect=oracle())
+    try:
+        code, _, err = _run(
+            capsys, palace, "--sample", 1, "--end-to-end", "--token-ceiling", 5_000_000
+        )
+    finally:
+        for handler in logging.root.handlers:
+            handler.close()
+
+    assert code == 0
+    calls = [line for line in err.splitlines() if " llm " in f" {line}"]
+    assert calls, err
+    assert all(line.startswith("INFO llm ") for line in calls), calls
+    assert all(" source=health_check" in line for line in calls), calls
+    assert any(line.startswith("INFO llm end provider=") for line in calls), calls
+    assert not [line for line in err.splitlines() if line.startswith("INFO memory recall")]

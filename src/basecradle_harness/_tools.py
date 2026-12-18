@@ -51,7 +51,7 @@ class Tool(ABC):
     `executor` says who runs it, for its ``tool end`` log line: ``harness`` (this process, the
     default) or ``mcp`` (an MCP server the tool proxies to). A tool that buys vendor work records
     it with `basecradle_harness._observability.metered`, and its line carries that work's vendor,
-    model and fee (`docs/telemetry.md` → Tools).
+    model and fee (`telemetry/contract.md` → Tools).
     """
 
     name: str

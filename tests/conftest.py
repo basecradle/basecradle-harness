@@ -113,7 +113,7 @@ _CALL_TAIL = re.compile(r"(?: timeline=\S+)?(?: delivery=\S+)?(?: step=\S+)? cal
 
 def before_call(line: str) -> str:
     """`line` up to its wake context and `call=`: what an assertion about the line's own trailing
-    fields reads, since the id is minted per process and sits after them (`docs/telemetry.md`)."""
+    fields reads, since the id is minted per process and sits after them (`telemetry/contract.md` → Order)."""
     assert _CALL_TAIL.search(line), f"no call= field: {line}"
     return _CALL_TAIL.sub("", line)
 

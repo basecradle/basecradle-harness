@@ -96,8 +96,9 @@ from basecradle_harness._tools import ToolRegistry
 _log = logging.getLogger("basecradle_harness")
 
 #: The ``reason=`` slugs this module's lines carry, and the wake's for the same facts
-#: (`docs/telemetry.md`; issue #759): a reply the vendor stopped at the output budget; a model that
-#: takes no image input; a clip whose frames would not decode — the describer's word for that too.
+#: (`docs/telemetry.md` → Lines Only It Uses; issue #759): a reply the vendor stopped at the output
+#: budget; a model that takes no image input; a clip whose frames would not decode — the describer's
+#: word for that too.
 OUTPUT_BUDGET = "output_budget"
 NO_IMAGE_INPUT = "no_image_input"
 UNDECODABLE_VIDEO = "undecodable_video"

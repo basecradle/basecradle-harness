@@ -48,7 +48,7 @@ Everything fails **soft**: no key, a rejected key, the rate limit (60 balance re
 key), the vendor's ``gateway_down`` (its billing service unreachable), any other non-2xx, an
 unreachable host, an unusable ``AI_BASE_URL`` or an unexpected shape each return a clear
 ``"unavailable — <reason>"`` and record the failure on the ``tool end`` line (`tool_failed`), a status
-named by `docs/telemetry.md` → Fault Slugs. A transport error is named by its type, and a key that
+named by `telemetry/contract.md` → Fault Slugs. A transport error is named by its type, and a key that
 cannot be sent as a header is refused before any request. No attribute holds the key in plain view
 (the figure cache is keyed on a digest of it), and no response *body* is surfaced: the error
 envelope's ``message`` is the vendor's prose about the account, so only the error ``code`` is read,
@@ -352,7 +352,7 @@ def _get(client: httpx.Client, url: str) -> dict[str, Any]:
     return data
 
 
-#: The statuses `docs/telemetry.md` → Fault Slugs names by the status alone, beyond the two this
+#: The statuses `telemetry/contract.md` → Fault Slugs names by the status alone, beyond the two this
 #: tool words for itself (``401``/``403`` and ``429``). Any other ``5xx`` is ``server_error`` and
 #: any other status (a ``3xx`` httpx did not follow included) is ``api_error``, as that table rules.
 _STATUS_SLUGS = {

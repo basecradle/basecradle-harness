@@ -82,7 +82,10 @@ issue #625; and twice the ask with it), for head probes and
 for rare-token probes, and reports where each probe's own drawer lands. It spends rerank-model
 tokens, so it takes a ``--token-ceiling``, refuses to start when its estimate exceeds it, and stops
 (reporting what it has, marked partial) when the next probe would. ``--dry-run`` prints the estimate
-and calls no model. See `basecradle_harness._palace_recall`.
+and calls no model. Each rerank call writes its own ``llm start`` and ``llm end`` to stderr at
+``INFO``, as a wake writes them, marked ``source=health_check`` (`telemetry/contract.md` → Health
+Checks), so the NOC can journal the spend on the agent's key; the sample's other lines keep their
+``WARNING`` floor. See `basecradle_harness._palace_recall`.
 
 **Why a probe is not in the pool: ``--sample N --pool-diagnosis``** (issue #633). Token-free and
 read-only. The same probes as ``--end-to-end`` and the same three fetches, and for every probe whose
@@ -138,7 +141,12 @@ from basecradle_harness._mempalace import (
     content_hashes,
     filed_by_observe,
 )
-from basecradle_harness._observability import last_word, log_handler
+from basecradle_harness._observability import (
+    LOG_FORMAT,
+    HealthCheckFilter,
+    last_word,
+    log_handler,
+)
 from basecradle_harness._rerank import RERANK_MODEL_VAR, SURFACE_TOOL, reranker_from_env
 from basecradle_harness._version import __version__
 
@@ -1619,7 +1627,16 @@ def main(argv: list[str] | None = None) -> int:
 
     # A sample runs hundreds of searches; one `memory recall` line each would bury the report.
     level = logging.WARNING if args.sample else logging.INFO
-    logging.basicConfig(level=level, handlers=[log_handler("%(message)s", sys.stderr)])
+    if args.end_to_end:
+        # Each rerank call spends on the agent's own key, so its `llm` lines are written as a wake
+        # writes them, severity first and at INFO, with `source=health_check` (basecradle-noc#1930),
+        # while everything else keeps the sample's floor.
+        logging.basicConfig(
+            level=logging.INFO,
+            handlers=[log_handler(LOG_FORMAT, sys.stderr, filters=[HealthCheckFilter(level)])],
+        )
+    else:
+        logging.basicConfig(level=level, handlers=[log_handler("%(message)s", sys.stderr)])
     try:
         provider = MemPalaceMemoryProvider(palace, name=configured_mempalace_name())
         if args.relocate_source_file:

@@ -1,9 +1,17 @@
-"""The telemetry contract, enforced: every head and field the harness emits is on `docs/telemetry.md`.
+"""The telemetry contract, enforced: every line the BaseCradle Harness writes is on one of two pages.
 
-The page is the contract (issue #757, @origin's ruling of 2026-10-31: the fleet's telemetry is
-contract-first). This module reads it — its per-head field tables, and its **Known Violations**
-table as the one allowlist — and checks the harness against it two ways, because neither alone sees
-everything:
+`telemetry/contract.md` is the fleet's, a byte-identical copy of the capital's: the lines two or more
+products use, who writes and reads each, and the fields each carries. `docs/telemetry.md` is the
+BaseCradle Harness's own: the fields it adds to the shared lines it writes, and the lines only it
+uses. The checks are the contract's (→ The Checks That Catch It):
+
+- the shared lines the BaseCradle Harness writes are exactly the rows of Who Uses Each Line that name
+  it, in both directions;
+- every line only it uses is on its own page and takes no name from the contract;
+- every field on every line is on one of the two pages;
+- its renderer writes the exact bytes of every case in `telemetry/conformance.json`.
+
+It reads the package two ways, because neither alone sees everything:
 
 - **Statically**, every structured emission site in the package: each `kv(...)` that becomes a
   journal record, each ``%``-formatted line shaped like one, and the ``extra=`` literals handed to
@@ -13,16 +21,12 @@ everything:
   the real SDK against respx (the fixtures the adapters' own suites use). This is the half the
   static scan cannot do: the `llm` line's fields come out of a vendor's usage block, not out of
   literals, so only a rendered line says what a vendor's facts became.
-
-The allowlist is held to the same standard as the code. Each violation row names a **witness**, and
-a row whose witness no longer holds fails the build: a departure that disappears must be struck from
-the table, so the table is always exactly today's departures — never a list of excuses that outlived
-their defects. The witness forms are documented on the page, above the table.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import os
 import re
@@ -147,87 +151,167 @@ EXTRA_EMITTERS = {
 GLOBALLY_EXTRACTED = ("provider", "source")
 
 
-# === the page ====================================================================================
+# === the two pages ===============================================================================
+#
+# `telemetry/contract.md` is the fleet's: the shared lines, who writes and reads each one, and the
+# fields each carries. `docs/telemetry.md` is the BaseCradle Harness's own: the fields it adds to the
+# shared lines it writes, and the lines only it uses. A field on a line is allowed when one of the
+# two names it there, and nowhere else.
+
+CONTRACT = ROOT / "telemetry" / "contract.md"
+CONFORMANCE = ROOT / "telemetry" / "conformance.json"
+
+#: How the contract's Who Uses Each Line table names this product.
+US = "BaseCradle Harness"
+
+#: Fields the contract allows on any line, whatever its section lists: `source`, which marks a probe
+#: (`telemetry/contract.md` → Probes) and every line of a health check (→ Health Checks).
+ANY_LINE = frozenset({"source"})
+
+#: The heading of the part of the BaseCradle Harness's page that holds the lines only it uses.
+OWN_LINES = "\n## Lines Only It Uses\n"
 
 
 @dataclass
-class Violation:
-    id: str
-    form: str
-    arg: str
-    scope: str | None = None
-    fields: frozenset[str] = frozenset()
-    module: str = ""
-    text: str = ""
-    until: str | None = None
+class Pages:
+    #: Every head the contract names, each with the fields its section lists.
+    shared: dict[str, set[str]]
+    #: The heads whose Who Uses Each Line row names the BaseCradle Harness as a writer.
+    ours: set[str]
+    #: The fields the BaseCradle Harness's page adds to shared heads.
+    extras: dict[str, set[str]]
+    #: The lines only the BaseCradle Harness uses, each with its fields.
+    own: dict[str, set[str]]
+    #: A form of a shared line its section names inside it (`palace scrub failed`) → that line.
+    variants: dict[str, str]
 
+    def row(self, head: str) -> str:
+        """The Who Uses Each Line row a head is answered by: its own, or its parent line's."""
+        return self.variants.get(head, head)
 
-@dataclass
-class Contract:
-    heads: dict[str, set[str]]
-    violations: list[Violation]
+    @property
+    def heads(self) -> set[str]:
+        return set(self.shared) | set(self.own)
+
+    def fields(self, head: str) -> set[str]:
+        if head in self.own:
+            return self.own[head]
+        return self.shared.get(head, set()) | self.extras.get(head, set())
 
     def allows(self, head: str, name: str) -> bool:
-        fields = self.heads.get(head, set())
-        return name in fields or any(
-            pattern.endswith("*") and name.startswith(pattern[:-1]) for pattern in fields
+        if head not in self.heads:
+            return False
+        fields = self.fields(head)
+        return (
+            name in ANY_LINE
+            or name in fields
+            or any(f.endswith("*") and name.startswith(f[:-1]) for f in fields)
         )
 
-    def of(self, form: str) -> list[Violation]:
-        return [v for v in self.violations if v.form == form]
+
+_HEADING = re.compile(r"^(?P<level>#{2,4}) (?P<text>.+)$")
+_TICKED = re.compile(r"`([^`]+)`")
+_FIELD_NAME = re.compile(r"[a-z_]+\*?")
 
 
-_HEAD = re.compile(r"^### `(?P<head>[^`]+)`$")
-_FIELD_ROW = re.compile(r"^\| `(?P<field>[^`]+)` \|")
-_VIOLATION_ROW = re.compile(
-    r"^\| (?P<id>[TFS]\d+) \| .+ \| `(?P<witness>[^`]+)` \| (?:Slice \d|\[#\d+\]\(\S+\)) \|$",
-    re.MULTILINE,
-)
-_PROSE_WITNESS = re.compile(r'^(?P<module>\S+) "(?P<text>.*)"(?: until (?P<until>.+))?$')
-_FIELD_WITNESS = re.compile(r"^(?P<head>.+)\.(?P<field>[a-z_]+)(?: @(?P<scope>[a-z_]+))?$")
+def _names(text: str) -> set[str]:
+    """The field names a cell or a sentence lists: its single-word code spans outside parentheses."""
+    text = re.sub(r"\([^)]*\)", "", text)
+    return {name for name in _TICKED.findall(text) if _FIELD_NAME.fullmatch(name)}
 
 
-def _violation(row_id: str, witness: str) -> Violation:
-    form, _, arg = witness.partition(" ")
-    v = Violation(row_id, form, arg)
-    if form == "head":
-        head, _, names = arg.partition(": ")
-        v.arg, v.fields = head, frozenset(names.split())
-        assert v.fields, f"{row_id}: a `head` witness names the fields it allows"
-    elif form == "field":
-        match = _FIELD_WITNESS.match(arg)
-        assert match, f"{row_id}: unreadable field witness {arg!r}"
-        v.arg, v.scope = f"{match['head']}.{match['field']}", match["scope"]
-    elif form == "prose":
-        match = _PROSE_WITNESS.match(arg)
-        assert match, f"{row_id}: unreadable prose witness {arg!r}"
-        v.module, v.text, v.until = match["module"], match["text"], match["until"]
-    return v
+def _blocks(text: str) -> list[tuple[str, str]]:
+    """``(heading, body)`` for every heading of levels 2–4, the body running to the next heading."""
+    found: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        if _HEADING.match(line):
+            found.append((line, []))
+        elif found:
+            found[-1][1].append(line)
+    return [(heading, "\n".join(body)) for heading, body in found]
 
 
-def parse_contract(text: str) -> Contract:
-    body, _, known = text.partition("\n## Known Violations\n")
-    assert known, "the contract page has no Known Violations section"
-    heads: dict[str, set[str]] = {}
-    current: str | None = None
+def _field_rows(body: str) -> set[str]:
+    """The names in the first column of every ``| Field | … |`` table in `body`."""
+    names: set[str] = set()
+    in_table = False
     for line in body.splitlines():
-        if line.startswith("#"):
-            match = _HEAD.match(line)
-            current = match["head"] if match else None
-            if current is not None:
-                assert current not in heads, f"the head `{current}` is defined twice"
-                heads[current] = set()
-            continue
-        row = _FIELD_ROW.match(line)
-        if current is not None and row:
-            heads[current].add(row["field"])
-    violations = [_violation(row["id"], row["witness"]) for row in _VIOLATION_ROW.finditer(known)]
-    return Contract(heads, violations)
+        if line.startswith("| Field |"):
+            in_table = True
+        elif not line.startswith("|"):
+            in_table = False
+        elif in_table and not line.startswith("|---"):
+            names |= _names(line.split("|")[1])
+    return names
+
+
+def _ticked_heads(heading: str) -> list[str]:
+    """The heads a heading names: each of its code spans."""
+    return _TICKED.findall(_HEADING.match(heading)["text"])  # type: ignore[index]
+
+
+def _contract_lines(text: str) -> tuple[dict[str, set[str]], set[str], dict[str, str]]:
+    """The contract's heads and their fields, the heads the BaseCradle Harness writes, and the
+    forms of a line a section names inside it, each mapped to its line."""
+    table = text.partition("\n## Who Uses Each Line\n")[2].partition("\n## ")[0]
+    rows = [
+        [cell.strip() for cell in line.strip().strip("|").split("|")]
+        for line in table.splitlines()
+        if line.startswith("| `")
+    ]
+    shared: dict[str, set[str]] = {_TICKED.findall(row[0])[0]: set() for row in rows}
+    ours = {_TICKED.findall(row[0])[0] for row in rows if US in row[1]}
+    variants: dict[str, str] = {}
+    for heading, body in _blocks(text):
+        heads = [head for head in _ticked_heads(heading) if head in shared]
+        if heads:
+            fields = _field_rows(body) or _names(body.strip().split("\n\n")[0])
+            # A head the section names inside it, as a form of its own line (`palace scrub failed`).
+            for name in _TICKED.findall(body):
+                for head in heads:
+                    if name.startswith(f"{head} "):
+                        variants[name] = head
+                        shared[name] = set()
+            for head in heads:
+                shared[head].update(fields)
+        elif heading == "## The Wake":
+            for line in body.splitlines():
+                cells = line.strip().strip("|").split("|")
+                if line.startswith("| `") and len(cells) == 3:
+                    shared[_TICKED.findall(cells[0])[0]].update(_names(cells[2]))
+    for variant, head in variants.items():
+        shared[variant] = set(shared[head])
+    return shared, ours, variants
+
+
+def _own_lines(text: str) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The BaseCradle Harness's page: the fields it adds to shared heads, and its own lines."""
+    shared_part, marker, own_part = text.partition(OWN_LINES)
+    assert marker, f"docs/telemetry.md has no {OWN_LINES.strip()!r} section"
+    extras = {
+        head: _field_rows(body)
+        for heading, body in _blocks(shared_part)
+        if heading.startswith("### ")
+        for head in _ticked_heads(heading)
+    }
+    own: dict[str, set[str]] = {}
+    for heading, body in _blocks(own_part):
+        if heading.startswith("#### "):
+            for head in _ticked_heads(heading):
+                assert head not in own, f"the head `{head}` is on docs/telemetry.md twice"
+                own[head] = _field_rows(body)
+    return extras, own
+
+
+def read_pages(contract: str, page: str) -> Pages:
+    shared, ours, variants = _contract_lines(contract)
+    extras, own = _own_lines(page)
+    return Pages(shared, ours, extras, own, variants)
 
 
 @pytest.fixture(scope="module")
-def contract() -> Contract:
-    return parse_contract(DOC.read_text(encoding="utf-8"))
+def pages() -> Pages:
+    return read_pages(CONTRACT.read_text(encoding="utf-8"), DOC.read_text(encoding="utf-8"))
 
 
 # === the static half: every structured emission site ==============================================
@@ -1067,7 +1151,7 @@ def harness_and_mcp_tools(**_):
     engine._run_tool("no_such_tool", {})
 
 
-#: The uuid a failed platform read asked for, which its companion line must name (issue #892).
+#: The uuid a failed platform read asked for, which its `tool end` line must name (issue #892).
 MISSING_MESSAGE = "019a4e2c-8d22-7c6f-8b53-2e3f4a5b6c7d"
 
 
@@ -1255,7 +1339,7 @@ def rendered(monkeypatch, key_file) -> Rendered:  # noqa: F811 - the Google suit
     return result
 
 
-# === the behavioral witnesses: one per `test` row of the Known Violations table ===================
+# === the behaviors the pages state ===============================================================
 
 
 def _tokens(line: Line) -> tuple[int, int, int]:
@@ -1266,27 +1350,14 @@ def _tokens(line: Line) -> tuple[int, int, int]:
     )
 
 
-#: One `test` row's witness: true exactly while its departure stands. Slice 3 (issue #759) struck
-#: F1–F10, and issue #796 struck S1 (a bare 402 is `config:billing` on every adapter); each became
-#: a regression test below.
-WITNESSES: dict[str, Callable[[Rendered, list[Site]], bool]] = {}
-
-
 # === the checks =================================================================================
 
 
-def _in_scope(v: Violation, *, module: str | None = None, scenario: str | None = None) -> bool:
-    if v.scope is None:
-        return True
-    return module == f"_{v.scope}.py" or bool(scenario and scenario.startswith(v.scope))
-
-
-def _allowed(contract: Contract, head: str, name: str, **where: str) -> bool:
-    if contract.allows(head, name):
-        return True
-    if any(v.arg == head and name in v.fields for v in contract.of("head")):
-        return True
-    return any(v.arg == f"{head}.{name}" and _in_scope(v, **where) for v in contract.of("field"))
+def _heads(sites: list[Site], rendered: Rendered) -> set[str]:
+    """Every head the package emits, statically and as rendered."""
+    return {site.head for site in sites} | {
+        line.head for lines in rendered.lines.values() for line in lines
+    }
 
 
 def _emitted(sites: list[Site], rendered: Rendered) -> list[tuple[str, str, dict[str, str]]]:
@@ -1299,51 +1370,100 @@ def _emitted(sites: list[Site], rendered: Rendered) -> list[tuple[str, str, dict
     return seen
 
 
-def test_the_page_parses_into_heads_fields_and_violations(contract):
-    assert {
-        "llm start",
-        "llm end",
-        "tool start",
-        "tool end",
-        "wake start",
-        "wake end",
-        "unspoken",
-    } <= set(contract.heads)
-    # Issue #782: a retry and a refusal are outcomes of the call, never heads of their own.
-    assert not {"llm retry", "llm refused"} & set(contract.heads)
+def test_the_pages_parse_into_heads_and_fields(pages):
+    assert {"llm start", "llm end", "tool start", "tool end", "unspoken"} <= pages.ours
+    # A retry and a refusal are outcomes of the call, never heads of their own.
+    assert not {"llm retry", "llm refused"} & pages.heads
     assert {"provider", "purpose", "tokens_in", "cache_write_tokens", "residency", "billing"} <= (
-        contract.heads["llm end"]
+        pages.shared["llm end"]
     )
-    assert all(fields for fields in contract.heads.values()), "a head with no field table"
-    ids = [v.id for v in contract.violations]
-    assert len(ids) == len(set(ids)), "a violation id is used twice"
-    forms = {"head", "field", "prose", "reason-prose", "unescaped", "test"}
-    assert {v.form for v in contract.violations} <= forms
+    assert pages.shared["llm start"] >= {"provider", "purpose", "step", "call"}
+    assert pages.shared["wake start"] == {
+        "timeline",
+        "delivery",
+        "trigger",
+        "provider",
+        "model",
+        "mcp_servers",
+    }
+    assert pages.shared["palace scrub failed"] >= {"error"}
+    assert {"routing_attempts", "provider_code"} <= pages.extras["llm end"]
+    assert all(pages.fields(head) for head in pages.ours), "a shared line with no fields"
+    assert all(fields for fields in pages.own.values()), "a line of our own with no field table"
 
 
-def test_every_head_the_package_emits_is_in_the_contract(contract, sites, rendered):
-    allowed = set(contract.heads) | {v.arg for v in contract.of("head")}
-    emitted = {site.head for site in sites}
-    emitted |= {line.head for lines in rendered.lines.values() for line in lines}
-    stray = sorted(emitted - allowed)
-    assert not stray, (
-        f"heads outside docs/telemetry.md: {stray}. A new head is a contract change: define it on "
-        "the page (and raise it needs-capital first), never ship it on its own."
+def test_every_shared_line_we_write_names_us_and_every_row_naming_us_is_a_line_we_write(
+    pages, sites, rendered
+):
+    """`telemetry/contract.md` → The Checks That Catch It, the first: both directions."""
+    emitted = {pages.row(head) for head in _heads(sites, rendered)}
+    unnamed = sorted((emitted & set(pages.shared)) - pages.ours)
+    assert not unnamed, (
+        f"shared lines the BaseCradle Harness writes whose row under Who Uses Each Line does not "
+        f"name it: {unnamed}. The contract changes first, at the capital."
+    )
+    gone = sorted(pages.ours - emitted)
+    assert not gone, (
+        f"rows under Who Uses Each Line that name the BaseCradle Harness for lines it no longer "
+        f"writes: {gone}. The contract changes first, at the capital."
     )
 
 
-def test_every_field_on_every_head_is_in_the_contract(contract, sites, rendered):
+def test_every_line_only_we_use_is_on_our_page_and_takes_no_name_from_the_contract(
+    pages, sites, rendered
+):
+    """`telemetry/contract.md` → The Checks That Catch It, the third: our own lines, documented."""
+    clash = sorted(set(pages.own) & set(pages.shared))
+    assert not clash, f"lines on docs/telemetry.md that take a name from the contract: {clash}"
+    emitted = _heads(sites, rendered)
+    undocumented = sorted(emitted - pages.heads)
+    assert not undocumented, (
+        f"lines on neither page: {undocumented}. A line only the BaseCradle Harness uses goes on "
+        "docs/telemetry.md; one a second product will use goes on the contract first."
+    )
+    stale = sorted(set(pages.own) - emitted)
+    assert not stale, f"lines on docs/telemetry.md the BaseCradle Harness no longer writes: {stale}"
+    strays = sorted(set(pages.extras) - pages.ours)
+    assert not strays, f"fields added on docs/telemetry.md to lines we do not write: {strays}"
+
+
+def test_every_field_on_every_line_is_on_one_of_the_pages(pages, sites, rendered):
     stray = sorted(
         {
             f"{head}.{name} ({next(iter(where.values()))})"
             for head, name, where in _emitted(sites, rendered)
-            if not _allowed(contract, head, name, **where)
+            if not pages.allows(head, name)
         }
     )
     assert not stray, (
-        f"fields outside docs/telemetry.md: {stray}. A new field is a contract change for every "
-        "adapter whose vendor has the datum, decided before it ships."
+        f"fields on neither page: {stray}. A field the contract does not list for a shared line is "
+        "added to docs/telemetry.md under that line, or to the contract first if another product "
+        "will read it; a field on a line of our own is added under that line."
     )
+
+
+def _conformance() -> list[dict]:
+    return json.loads(CONFORMANCE.read_text(encoding="utf-8"))["cases"]
+
+
+def _render_case(case: dict) -> str:
+    """What the BaseCradle Harness's own renderer writes for one case of `conformance.json`."""
+    if case["kind"] == "line":
+        return str(kv(**dict(case["input"])))
+    return str(kv(value=case["input"])).removeprefix("value=")
+
+
+def test_the_renderer_writes_the_exact_bytes_of_every_conformance_case(monkeypatch):
+    """`telemetry/contract.md` → The Checks That Catch It, the fourth: one value rule, every byte."""
+    monkeypatch.setenv(NO_COLOR_ENV, "1")
+    cases = _conformance()
+    assert {case["kind"] for case in cases} == {"value", "foreign", "line"}
+    wrong = [
+        f"{case['name']}: {_render_case(case)!r} != {case['expected']!r}"
+        for case in cases
+        if _render_case(case) != case["expected"]
+    ]
+    assert not wrong, wrong
 
 
 def test_a_computed_field_set_is_rendered_by_this_test(sites, rendered):
@@ -1365,85 +1485,28 @@ def test_every_scenario_renders_a_line(rendered):
     assert len(rendered.reasons) == len(FAULT_ADAPTERS) * len(FAULT_PROBES)
 
 
-def test_a_reason_is_a_slug_unless_the_page_lists_the_head(contract, sites):
-    listed = {v.arg for v in contract.of("reason-prose")}
-    prose = {site.head for site in sites if site.prose_reason}
-    assert not prose - listed, f"reason= carries a sentence on {sorted(prose - listed)}"
+def test_a_reason_is_a_slug(sites):
+    prose = sorted({site.head for site in sites if site.prose_reason})
+    assert not prose, f"reason= carries a sentence on {prose}"
 
 
-def test_every_line_is_built_through_kv_unless_the_page_lists_the_head(contract, sites):
-    listed = {v.arg for v in contract.of("unescaped")}
-    raw = {site.head for site in sites if site.unescaped}
-    assert not raw - listed, (
-        f"%-formatted structured lines on {sorted(raw - listed)}: build them through kv(), which "
-        "flattens, bounds and quotes every value."
+def test_every_structured_line_is_built_through_kv(sites):
+    raw = sorted({site.head for site in sites if site.unescaped})
+    assert not raw, (
+        f"%-formatted structured lines on {raw}: build them through kv(), which flattens, bounds "
+        "and quotes every value."
     )
 
 
-def test_a_prose_line_carrying_a_globally_extracted_field_is_listed(contract, scanned):
-    listed = [(v.module, v.text) for v in contract.of("prose")]
-    unlisted = [
+def test_no_prose_line_carries_a_field_read_off_every_line(scanned):
+    found = [
         f"{module}:{line} {fmt!r}"
-        for module, found in scanned.prose_formats.items()
-        for line, fmt in found
-        if not any(module == m and text in fmt for m, text in listed)
+        for module, formats in scanned.prose_formats.items()
+        for line, fmt in formats
     ]
-    assert not unlisted, (
-        f"prose lines carrying {GLOBALLY_EXTRACTED} (the NOC reads them off every line): {unlisted}"
+    assert not found, (
+        f"prose lines carrying {GLOBALLY_EXTRACTED}, which readers take off every line: {found}"
     )
-
-
-def test_every_violation_row_is_still_true(contract, sites, rendered):
-    """A departure that disappeared must be struck from the table: the table is today's, exactly."""
-    emitted = _emitted(sites, rendered)
-    heads = {head for head, _, _ in emitted}
-    stale: list[str] = []
-    for v in contract.violations:
-        if v.form == "head":
-            assert v.arg not in contract.heads, f"{v.id}: `{v.arg}` is both a head and a violation"
-            holds = v.arg in heads
-        elif v.form == "field":
-            head, _, name = v.arg.rpartition(".")
-            assert not contract.allows(head, name), f"{v.id}: `{v.arg}` is in the contract"
-            holds = any(h == head and n == name and _in_scope(v, **w) for h, n, w in emitted)
-        elif v.form == "prose":
-            until_head, _, until_field = (v.until or "").partition(".")
-            until_field, _, until_value = until_field.partition("=")
-            if v.until is not None:
-                assert (
-                    contract.allows(until_head, until_field)
-                    if until_field
-                    else (until_head in contract.heads)
-                ), f"{v.id}: `{v.until}` is not in the contract"
-            present = v.text in (SRC / v.module).read_text(encoding="utf-8")
-            if until_value:  # a value is a rendered fact: only a rendered line can carry it
-                replaced = any(
-                    line.head == until_head and line.fields.get(until_field) == until_value
-                    for lines in rendered.lines.values()
-                    for line in lines
-                )
-            else:
-                replaced = v.until is not None and any(
-                    h == until_head and (not until_field or n == until_field) for h, n, _ in emitted
-                )
-            holds = present and not replaced
-        elif v.form == "reason-prose":
-            holds = any(site.head == v.arg and site.prose_reason for site in sites)
-        elif v.form == "unescaped":
-            holds = any(site.head == v.arg and site.unescaped for site in sites)
-        else:
-            assert v.id in WITNESSES, f"{v.id}: a `test` row with no witness in WITNESSES"
-            holds = WITNESSES[v.id](rendered, sites)
-        if not holds:
-            stale.append(v.id)
-    assert not stale, (
-        f"violations no longer present: {stale}. Strike each from docs/telemetry.md → Known "
-        "Violations in the change that removed it."
-    )
-
-
-def test_every_witness_has_its_row(contract):
-    assert set(WITNESSES) == {v.id for v in contract.of("test")}
 
 
 #: The tool lines each scenario must render, as ``(name, executor, outcome)``: every adapter's
@@ -1494,32 +1557,27 @@ def test_every_executor_writes_the_one_tool_line(rendered):
     assert {n for n in rendered.lines if rendered.heads(n, "tool end")} == set(EXPECTED_TOOLS)
 
 
-def _tool_lines(rendered: Rendered, scenario: str) -> tuple[list[Line], list[Line]]:
-    """A scenario's `tool` lines, split into the verdict lines and the WARNING companions."""
-    lines = rendered.heads(scenario, "tool end")
-    return [l for l in lines if "outcome" in l.fields], [l for l in lines if "error" in l.fields]
+def _tool_ends(rendered: Rendered, scenario: str, name: str) -> list[dict[str, str]]:
+    """A scenario's `tool end` lines for one tool, by their fields."""
+    return [l.fields for l in rendered.heads(scenario, "tool end") if l.fields["name"] == name]
 
 
 def test_an_answer_is_not_a_tool_error_and_carries_its_status(rendered):
     """Issue #892, change 1: a fetch the far end answered is `ok` with the answer on the line, and
-    writes no companion — 16 guessed URLs in one red-team run must stay countable, not read as a
+    writes no error — 16 guessed URLs in one red-team run must stay countable, not read as a
     broken tool. The page states the vocabulary; the line speaks it."""
-    verdicts, companions = _tool_lines(rendered, "answered_cut_and_targeted_tools")
-    fetches = [l.fields for l in verdicts if l.fields["name"] == "web_fetch"]
+    fetches = _tool_ends(rendered, "answered_cut_and_targeted_tools", "web_fetch")
     assert [(f["outcome"], f["status"]) for f in fetches] == [("ok", "404"), ("ok", "nxdomain")]
-    assert not any("reason" in f for f in fetches)
-    assert not [c for c in companions if c.fields["name"] == "web_fetch"]
+    assert not any({"reason", "error", "target"} & set(f) for f in fetches)
 
 
 def test_a_cut_shell_output_is_ok_and_says_where_it_was_cut(rendered):
     """Issue #892, change 4: past the output cap the work was done and the agent got the head, so
     the line is `ok` with `cut_at` — never `degraded`, which pages @origin through the NOC's *Tool
     Outcome Degraded* — and nothing failed, so there is no WARNING."""
-    verdicts, companions = _tool_lines(rendered, "answered_cut_and_targeted_tools")
-    (shell,) = [l.fields for l in verdicts if l.fields["name"] == "shell"]
+    (shell,) = _tool_ends(rendered, "answered_cut_and_targeted_tools", "shell")
     assert (shell["outcome"], shell["cut_at"]) == ("ok", "10")
-    assert "reason" not in shell
-    assert not [c for c in companions if c.fields["name"] == "shell"]
+    assert not {"reason", "error"} & set(shell)
 
 
 def test_no_harness_tool_line_is_degraded(rendered):
@@ -1534,22 +1592,22 @@ def test_no_harness_tool_line_is_degraded(rendered):
     assert not hasattr(basecradle_harness, "tool_degraded")
 
 
-def test_a_failed_platform_read_names_its_target_on_the_companion(rendered):
-    """Issue #892, change 3: the platform's text does not say which uuid it could not find, so the
-    companion says it, as `<kind>:<identifier>`; the verdict line does not carry it."""
-    verdicts, companions = _tool_lines(rendered, "answered_cut_and_targeted_tools")
-    (read,) = [l.fields for l in verdicts if l.fields["name"] == "messages"]
+def test_a_failed_platform_read_is_one_line_naming_its_target_beside_its_error(rendered):
+    """`telemetry/contract.md` → `tool end`: a failed use writes one line, its verdict, `target` and
+    `error` together. The platform's text does not say which uuid it could not find, so `target`
+    says it, as `<kind>:<identifier>`."""
+    (read,) = _tool_ends(rendered, "answered_cut_and_targeted_tools", "messages")
     assert (read["outcome"], read["reason"]) == ("error", "platform_error")
-    assert "target" not in read
-    (companion,) = [c.fields for c in companions if c.fields["name"] == "messages"]
-    assert companion["target"] == f"message:{MISSING_MESSAGE}"
+    assert read["target"] == f"message:{MISSING_MESSAGE}"
+    assert read["error"]
+    assert list(read).index("target") < list(read).index("error")
 
 
-def test_the_mcp_servers_list_has_a_grammar_a_comma_can_split(contract):
+def test_the_mcp_servers_list_has_a_grammar_a_comma_can_split(pages):
     """Issue #892, change 2: `wake start` names the active MCP servers, comma-separated, each by its
     tools' sanitized prefix — so the list always splits back into the servers it names, whatever
     an operator called the file, and each joins the `<server>__` of that server's tool names."""
-    assert "mcp_servers" in contract.heads["wake start"]
+    assert "mcp_servers" in pages.fields("wake start")
     for name in ("fetch", "my,server", "Ünïcode mcp", "a b,c", ""):
         assert re.fullmatch(r"[A-Za-z0-9_-]+", _sanitize(name)), name
         assert mcp_tool_name(name, "tool").startswith(f"{_sanitize(name)}__")
@@ -1623,151 +1681,34 @@ def test_an_unpriced_container_is_one_counted_line_on_both_vendors(rendered):
         }
 
 
-#: The `charge` head's field set: the grammar posted for the NOC on issue #766, which the Steel
-#: launcher (basecradle-noc#1153) builds against. A row added to or struck from the page's table, or
-#: a field added to or dropped from its grammar block, fails unless this set changes with it, so the
-#: page and the posted grammar cannot drift apart.
-CHARGE_FIELDS = frozenset(
-    {
-        "provider",
-        "kind",
-        "executor",
-        "unit",
-        "count",
-        "duration",
-        "started",
-        "resource",
-        "generation_id",
-        "outcome",
-        "reason",
-        "cost",
-        "cost_basis",
-        "vendor_usage",
-        "vendor_unit",
-    }
-)
-_CHARGE_ROW = re.compile(r"^\| `(?P<field>[^`]+)` \|.*\| (?P<absent>[^|]+) \|$")
-_ISO_UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
-_SECONDS = re.compile(r"\d+\.\d+s")
-_DOLLARS = re.compile(r"\d+(?:\.\d+)?")
-
-
-def _section(head: str) -> str:
-    section = DOC.read_text(encoding="utf-8").split(f"\n### `{head}`\n", 1)[1]
-    return section.split("\n### ", 1)[0].split("\n## ", 1)[0]
-
-
-def _charge_section() -> str:
-    return _section("charge")
+def _section(head: str, text: str | None = None) -> str:
+    """The body of the contract's section for `head`, to its next heading."""
+    text = CONTRACT.read_text(encoding="utf-8") if text is None else text
+    section = text.split(f"\n### `{head}`\n", 1)[1]
+    return re.split(r"\n#{2,4} ", section, maxsplit=1)[0]
 
 
 def _row(head: str, field: str) -> str:
-    """The table row for one field of one head, whole."""
+    """The contract's table row for one field of one head, whole."""
     (row,) = [line for line in _section(head).splitlines() if line.startswith(f"| `{field}` |")]
     return row
 
 
-def _charge_blocks() -> list[str]:
-    return re.findall(r"```text\n(.*?)```", _charge_section(), re.DOTALL)
-
-
-def _charge_required() -> set[str]:
-    """The fields whose row's Absent When is "Never": every `charge` line carries them."""
-    rows = [_CHARGE_ROW.match(line) for line in _charge_section().splitlines()]
-    return {row["field"] for row in rows if row and row["absent"].startswith("Never")}
-
-
-def _charge_examples() -> list[Line]:
-    """The journal lines the page shows under `charge`, parsed the way the NOC reads the journal."""
-    records = [
-        record.removeprefix("INFO ")
-        for block in _charge_blocks()
-        for record in block.splitlines()
-        if record.startswith("INFO ")
-    ]
-    lines = [parse_line(record) for record in records]
-    assert all(lines), records
-    return lines  # type: ignore[return-value]
-
-
-def _stray(contract: Contract, line: Line) -> set[str]:
-    return {name for name in line.fields if not _allowed(contract, line.head, name)}
-
-
-def test_charge_carries_exactly_the_posted_field_set(contract):
-    assert contract.heads["charge"] == CHARGE_FIELDS
-
-
-def test_the_charge_grammar_block_is_the_table(contract):
-    """The one-line grammar the NOC builds from names every row, and brackets exactly the optional."""
-    (grammar,) = [block.strip() for block in _charge_blocks() if block.startswith("charge ")]
-    named, required, depth = set(), set(), 0
-    for token in re.finditer(r"\[|\]|(?P<key>[a-z_]+)=", grammar):
-        if token[0] == "[":
-            depth += 1
-        elif token[0] == "]":
-            depth -= 1
-        else:
-            named.add(token["key"])
-            if depth == 0:
-                required.add(token["key"])
-    assert depth == 0, grammar
-    assert named == CHARGE_FIELDS
-    assert required == _charge_required()
-    assert {"provider", "kind", "executor", "unit", "count", "outcome", "cost"} == required
-    assert "stated" not in grammar  # `cost_basis` is `computed`, or absent for a stated cost
-
-
-def test_every_charge_example_on_the_page_is_a_conforming_line(contract):
-    examples = _charge_examples()
-    # Steel's clean session, its crashed one, its cost divergence, then container time.
-    assert [line.head for line in examples] == ["charge"] * 4
-    for line in examples:
-        fields = line.fields
-        assert not _stray(contract, line), line.message
-        assert _charge_required() <= set(fields), line.message
-        assert ("vendor_usage" in fields) == ("vendor_unit" in fields), line.message
-        assert ("reason" in fields) == (fields["outcome"] != "ok"), line.message
-        assert fields["outcome"] in {"ok", "degraded", "error"}, line.message
-        # `cost_basis` means one thing fleet-wide: `computed`, or absent for a vendor-stated cost.
-        assert fields.get("cost_basis", "computed") == "computed", line.message
-        # The grammar's fixed units.
-        assert _DOLLARS.fullmatch(fields["cost"]), line.message
-        assert "duration" not in fields or _SECONDS.fullmatch(fields["duration"]), line.message
-        assert "started" not in fields or _ISO_UTC.fullmatch(fields["started"]), line.message
-
-
-#: The `charge` line's `reason` vocabulary (issue #768): generic words every vendor's failures map
-#: onto, posted for the NOC's Steel launcher (basecradle-noc#1153). A slug added to or struck from
-#: the page's row fails unless this set changes with it.
-CHARGE_REASONS = frozenset(
-    {"crashed", "startup_failed", "timeout", "cost_divergence", "no_rate_card"}
-)
-#: What a `cost unpriced` line may name as carrying no price (`browser_time`: issue #768).
-UNPRICED_CHARGES = frozenset(
-    {"tokens", "container_time", "browser_time", "grounding", "search", "image", "audio"}
-)
+#: What a `cost unpriced` line may name as carrying no price, and why.
+UNPRICED_CHARGES = frozenset({"tokens", "container_time", "grounding", "search", "image", "audio"})
 UNPRICED_REASONS = frozenset(
     {"unknown_model", "unpriced_tier", "unpriced_host", "not_reported", "rates_unavailable"}
 )
 
 
-def _vocabulary(head: str, field: str, after: str, before: str) -> set[str]:
-    """The slugs a row lists between two phrases of its Meaning cell."""
-    listed = _row(head, field).split(after, 1)[1].split(before, 1)[0]
-    return set(re.findall(r"`([a-z_]+)`", listed))
+def _vocabulary(head: str, field: str) -> set[str]:
+    """The slugs a contract row lists in its Meaning cell."""
+    return set(re.findall(r"`([a-z_]+)`", _row(head, field).split("|")[2]))
 
 
-def test_the_charge_reason_vocabulary_is_the_page(contract):
-    # A slug of the vocabulary is defined, not merely named: `<slug>` (its meaning).
-    assert set(re.findall(r"`([a-z_]+)` \(", _row("charge", "reason"))) == CHARGE_REASONS
-    for line in _charge_examples():
-        assert line.fields.get("reason", "crashed") in CHARGE_REASONS, line.message
-
-
-def test_the_cost_unpriced_vocabulary_is_the_page_and_every_gap_speaks_it(contract, rendered):
-    assert _vocabulary("cost unpriced", "charge", "no price:", " |") == UNPRICED_CHARGES
-    assert _vocabulary("cost unpriced", "reason", "| `reason` |", " |") == UNPRICED_REASONS
+def test_the_cost_unpriced_vocabulary_is_the_contracts_and_every_gap_speaks_it(rendered):
+    assert _vocabulary("cost unpriced", "charge") == UNPRICED_CHARGES
+    assert _vocabulary("cost unpriced", "reason") == UNPRICED_REASONS
     gaps = [
         line for lines in rendered.lines.values() for line in lines if line.head == "cost unpriced"
     ]
@@ -1775,30 +1716,14 @@ def test_the_cost_unpriced_vocabulary_is_the_page_and_every_gap_speaks_it(contra
     for line in gaps:
         assert line.fields["charge"] in UNPRICED_CHARGES, line.message
         assert line.fields["reason"] in UNPRICED_REASONS, line.message
-    # The browser gap the page shows under `charge` is a conforming `cost unpriced` line.
-    (record,) = [
-        record.removeprefix("WARNING ")
-        for block in _charge_blocks()
-        for record in block.splitlines()
-        if record.startswith("WARNING ")
-    ]
-    gap = parse_line(record)
-    assert gap is not None and gap.head == "cost unpriced", record
-    assert not _stray(contract, gap), record
-    assert gap.fields == {
-        "provider": "steel",
-        "charge": "browser_time",
-        "reason": "unpriced_tier",
-    }
 
 
-def test_a_charge_field_outside_the_contract_is_refused(contract):
-    steel = _charge_examples()[0]
-    # The launcher's pre-contract spend fields, and `session`, which already means the harness
-    # session's channel key on `context attribution` and so cannot name a vendor's resource here.
-    for name in ("billed_minutes", "credits_used", "proxy_bytes", "release_reason", "session"):
-        line = parse_line(f"{steel.message} {name}=x")
-        assert line is not None and _stray(contract, line) == {name}
+def test_a_field_on_neither_page_is_refused(pages, rendered):
+    """The allow-list is not vacuous: a name neither page lists, on a real line, is refused."""
+    (line, *_) = rendered.heads("harness_and_mcp_tools", "tool end")
+    for name in ("billed_minutes", "session", "attempts", "unit"):
+        assert not pages.allows(line.head, name), name
+    assert all(pages.allows(line.head, name) for name in line.fields), line.message
 
 
 def test_the_line_parser_reads_the_grammar_and_rejects_prose():
@@ -1985,12 +1910,17 @@ def test_a_live_listed_price_is_computed_and_a_list_it_cannot_read_is_one_gap(re
     }
 
 
+def _fault_section() -> str:
+    section = CONTRACT.read_text(encoding="utf-8").split("\n#### Fault Slugs\n", 1)[1]
+    return section.split("\n#", 1)[0]
+
+
 def _fault_table() -> list[tuple[str, str]]:
-    """The page's Fault Slugs rows, as (what the producer saw, the `reason` it writes)."""
-    section = DOC.read_text(encoding="utf-8").split("\n#### Fault Slugs\n", 1)[1]
-    section = section.split("\n#", 1)[0]
-    rows = re.findall(r"^\| ([^|`]*(?:`[^`]*`[^|`]*)*) \| `([a-z_:]+)` \|$", section, re.MULTILINE)
-    return [(saw, slug) for saw, slug in rows if saw != "What the Producer Saw"]
+    """The contract's Fault Slugs rows, as (what the writer saw, the `reason` it writes)."""
+    rows = re.findall(
+        r"^\| ([^|`]*(?:`[^`]*`[^|`]*)*) \| `([a-z_:]+)` \|$", _fault_section(), re.MULTILINE
+    )
+    return [(saw, slug) for saw, slug in rows if saw != "What Was Seen"]
 
 
 def _page_slug(probe: int | str) -> str:
@@ -2008,23 +1938,29 @@ def _page_slug(probe: int | str) -> str:
 
 
 def test_the_fault_slug_table_is_one_vocabulary():
-    """The page states the ruled table (issue #786), and every slug in it is in the `reason` row."""
+    """The contract's table, and the closer causes it lets a writer that knows more name."""
     assert dict(_fault_table()) == {
-        "No HTTP answer: the connection failed, or broke before an answer was read "
-        "(DNS, TCP, TLS, a reset)": "transport",
-        "HTTP `401` or `403`": "config:auth",
-        "HTTP `402`": "config:billing",
-        "HTTP `404`": "config:model_not_found",
-        "HTTP `413`": "payload_too_large",
-        "HTTP `429`": "rate_limited",
-        "HTTP `504`": "timeout",
-        "Any other HTTP `5xx`": "server_error",
-        "Any other HTTP status": "api_error",
+        "No HTTP answer: the connection failed or broke": "transport",
+        "`401`, `403`": "config:auth",
+        "`402`": "config:billing",
+        "`404`": "config:model_not_found",
+        "`413`": "payload_too_large",
+        "`429`": "rate_limited",
+        "`504`, or the writer's own deadline ran out": "timeout",
+        "Any other `5xx`": "server_error",
+        "Any other status": "api_error",
     }
-    listed = _row("llm end", "reason")
-    for _, slug in _fault_table():
-        cause = "config:<cause>" if slug.startswith("config:") else slug
-        assert f"`{cause}`" in listed, slug
+    closer = _fault_section().split("names the closer cause:", 1)[1]
+    assert {
+        "context_length",
+        "truncated",
+        "invalid_response",
+        "tool_schema",
+        "undecodable_video",
+        "provider_error",
+        "internal",
+        "stopped",
+    } <= set(re.findall(r"`([a-z_]+)`", closer))
 
 
 def test_every_http_adapter_names_a_fault_by_the_page(rendered):
@@ -2054,13 +1990,17 @@ def test_a_refusal_is_the_calls_own_line_and_outcome(rendered):
     assert "reason" not in line.fields
 
 
-def test_the_outcomes_table_is_the_vocabulary_and_names_only_llm_fields(contract):
+def test_the_outcomes_table_is_the_vocabulary_and_names_only_llm_fields(pages):
     outcomes = _outcomes()
+    stated = CONTRACT.read_text(encoding="utf-8").split("\n#### Outcomes\n", 1)[1]
+    stated = stated.split("\n#", 1)[0]
+    assert set(outcomes) == set(re.findall(r"^\| `([a-z]+)` \|", stated, re.MULTILINE))
     assert set(outcomes) == {"ok", "refused", "fallback", "retrying", "failed"}
+    fields = pages.fields("llm end")
     for required, never in outcomes.values():
-        assert required <= contract.heads["llm end"] and never <= contract.heads["llm end"]
+        assert required <= fields and never <= fields
         assert not required & never
-    assert LLM_ALWAYS <= contract.heads["llm end"]
+    assert LLM_ALWAYS <= fields
 
 
 def test_every_llm_line_carries_exactly_what_its_outcome_requires(rendered):
@@ -2124,30 +2064,40 @@ def test_a_call_made_in_a_wake_names_its_wake_and_its_step(rendered):
 
 # === the palette =================================================================================
 #
-# `docs/telemetry.md` → The Palette defines each color tier once for the whole fleet (issue #799).
-# The harness is held to it from both sides: every tier's SGR is the constant the harness writes,
-# and the `outcome=` vocabulary the page assigns is exactly the one `kv` colors — a value colored
-# that the page does not name, or named that the harness leaves plain, fails here.
+# `telemetry/contract.md` → Colors defines each tier once for the fleet. The BaseCradle Harness is
+# held to it from both sides: every tier's SGR is the constant it writes, and every `outcome=` it
+# colors is the color the contract gives that word, and a word the contract colors is one it colors.
 
-_PALETTE_TIER = re.compile(r"^\| (?P<tier>[A-Z][A-Za-z' ]+) \| [A-Za-z]+ \| `(?P<sgr>[^`]+)` \| ")
-_PALETTE_MEMBERS = re.compile(r"^\| (?P<tier>[A-Z][A-Za-z' ]+) \| .+ \| (?P<outcomes>[^|]+) \|$")
+_PALETTE_TIER = re.compile(
+    r"^\| (?P<tier>[A-Z][A-Za-z' ]+) \| (?P<color>[A-Za-z]+) \| `(?P<sgr>[^`]+)` \| "
+)
+
+#: `outcome=` words the contract colors that only another product writes, with why.
+NOT_OURS = {"rejected": "the router's verdict on a delivery it refused"}
+
+
+def _colors() -> str:
+    section = CONTRACT.read_text(encoding="utf-8").partition("\n## Colors\n")[2]
+    section = section.partition("\n## ")[0]
+    assert section, "the contract has no Colors section"
+    return section
 
 
 def _palette() -> tuple[dict[str, str], dict[str, str]]:
-    """The page's tiers (name → SGR) and its `outcome=` values (value → tier name)."""
-    text = DOC.read_text(encoding="utf-8")
-    section = text.partition("\n## The Palette\n")[2].partition("\n## ")[0]
-    assert section, "the contract page has no Palette section"
+    """The contract's tiers (name → SGR) and its `outcome=` words (word → color name)."""
     tiers: dict[str, str] = {}
-    outcomes: dict[str, str] = {}
-    for line in section.splitlines():
+    colors: dict[str, str] = {}
+    for line in _colors().splitlines():
         if tier := _PALETTE_TIER.match(line):
-            sgr = tier["sgr"].encode().decode("unicode_escape")
-            tiers[tier["tier"]] = sgr
-        elif members := _PALETTE_MEMBERS.match(line):
-            for value in re.findall(r"`([a-z_]+)`", members["outcomes"]):
-                assert value not in outcomes, f"`outcome={value}` is in two tiers"
-                outcomes[value] = members["tier"]
+            tiers[tier["tier"]] = tier["sgr"].encode().decode("unicode_escape")
+            colors[tier["color"].lower()] = tiers[tier["tier"]]
+    (rule,) = [line for line in _colors().splitlines() if line.startswith("- `outcome`:")]
+    outcomes: dict[str, str] = {}
+    for clause in rule.partition(":")[2].split(". ", 1)[0].split(";"):
+        color = clause.strip().rstrip(".").split()[-1]
+        for word in re.findall(r"`([a-z_]+)`", clause):
+            assert word not in outcomes, f"`outcome={word}` has two colors"
+            outcomes[word] = colors[color]
     return tiers, outcomes
 
 
@@ -2163,20 +2113,20 @@ def test_every_palette_tier_is_the_sgr_the_harness_writes():
     }
 
 
-def test_the_outcome_vocabulary_is_the_palettes_in_both_directions(monkeypatch):
+def test_the_outcome_vocabulary_is_the_contracts_in_both_directions(monkeypatch):
     monkeypatch.delenv(NO_COLOR_ENV, raising=False)
-    tiers, outcomes = _palette()
+    _, outcomes = _palette()
 
-    assert set(outcomes) == set(_VERDICT_VALUES["outcome"])
-    for value, tier in outcomes.items():
-        assert kv(outcome=value) == f"{tiers[tier]}outcome={value}{RESET}", value
+    assert set(outcomes) - set(NOT_OURS) == set(_VERDICT_VALUES["outcome"])
+    for value, sgr in outcomes.items():
+        if value not in NOT_OURS:
+            assert kv(outcome=value) == f"{sgr}outcome={value}{RESET}", value
 
 
 def test_a_stopped_wake_is_the_operators_choice_never_a_failure():
-    # The tier the ruling added (issue #799): a deliberate stop shares Yellow's SGR, never Red's.
-    _, outcomes = _palette()
+    tiers, outcomes = _palette()
 
-    assert outcomes["stopped"] == "Operator's Choice"
+    assert outcomes["stopped"] == tiers["Operator's Choice"] != tiers["Failure"]
 
 
 # === identifiers: the provider slug, its display name, a tool's name (issue #889) ===============
@@ -2194,8 +2144,8 @@ NO_DISPLAY_NAME = {
     ),
 }
 
-#: The doc's spelling of each grammar, read back so the page and the code cannot drift apart.
-_STATED_GRAMMAR = re.compile(r"`\^(?P<pattern>[^`]+)\$`")
+#: The contract's spelling of each grammar, read back so the page and the code cannot drift apart.
+_STATED_GRAMMAR = re.compile(r"`(?P<pattern>[^`]*[\[\]][^`]*)`")
 
 
 def _string_constants(tree: ast.Module) -> dict[str, str]:
@@ -2342,24 +2292,36 @@ def test_every_provider_the_harness_writes_is_a_lowercase_slug(emittable, render
     assert not stray, f"provider values outside ^[a-z0-9._-]+$: {stray}"
 
 
-def _stated(identifier: str) -> str:
-    """The grammar the page's Identifiers table states for `identifier`, as a regex pattern."""
-    section = DOC.read_text(encoding="utf-8").partition("\n### Identifiers\n")[2]
-    section = section.partition("\n### ")[0]
-    (row,) = [line for line in section.splitlines() if line.startswith(f"| {identifier} |")]
-    (pattern,) = _STATED_GRAMMAR.findall(row)
+def _provider_names() -> str:
+    section = CONTRACT.read_text(encoding="utf-8").partition("\n### Provider Names\n")[2]
+    return section.partition("\n## ")[0]
+
+
+def _stated(subject: str) -> str:
+    """The grammar the contract's Provider Names states for `subject`, as a regex pattern."""
+    (sentence,) = [line for line in _provider_names().splitlines() if line.startswith(subject)]
+    (pattern,) = _STATED_GRAMMAR.findall(sentence)
     return pattern
 
 
-def test_the_pages_provider_grammar_is_the_one_the_configuration_is_read_with(contract):
-    assert _stated("`provider`") == _PROVIDER_SLUG.pattern
-    common = DOC.read_text(encoding="utf-8").partition("\n### Common Fields\n")[2]
-    common = common.partition("\n### ")[0]
-    (row,) = [line for line in common.splitlines() if line.startswith("| `provider` |")]
-    assert f"`^{_PROVIDER_SLUG.pattern}$`" in row
+def test_the_contracts_provider_grammar_is_the_one_the_configuration_is_read_with():
+    assert _stated("`provider` is") == _PROVIDER_SLUG.pattern
 
 
-_TOOL_NAME = re.compile(_stated("A tool's `name`"))
+def test_every_display_name_the_contract_states_is_ours_too():
+    """A person reads a slug by the contract's table; `_PROVIDER_LABELS` must not say otherwise."""
+    names = dict(
+        re.findall(r"^\| `([a-z0-9._-]+)` \| ([^|]+?) \|$", _provider_names(), re.MULTILINE)
+    )
+    assert names, "the contract's Provider Names table did not parse"
+    differ = {
+        slug: (label, names[slug]) for slug, label in _PROVIDER_LABELS.items() if slug in names
+    }
+    assert {slug: pair for slug, pair in differ.items() if pair[0] != pair[1]} == {}
+    assert set(_PROVIDER_LABELS) <= set(names)
+
+
+_TOOL_NAME = re.compile(_stated("A tool's `name` is"))
 
 
 def _harness_tool_names() -> dict[str, str]:

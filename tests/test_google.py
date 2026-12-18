@@ -1716,13 +1716,13 @@ def test_a_search_that_failed_is_an_error_line_though_the_model_reads_text(
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         answer = run_through_engine(GoogleSearchTool(), query="weather")
     assert answer.startswith("Error searching the web:")
-    line, warning = tool_lines(caplog)
+    (line,) = tool_lines(caplog)
     assert re.fullmatch(
         r"tool end name=web_search executor=harness provider=google kind=search\.grounding "
-        r"model=gemini-3\.8-flash duration=\d+\.\d\ds outcome=error reason=provider_error call=\d+",
+        r"model=gemini-3\.8-flash duration=\d+\.\d\ds outcome=error reason=provider_error "
+        r"error=.+ call=\d+",
         line,
     ), line
-    assert warning.startswith("tool end name=web_search error=")
 
 
 def test_a_per_prompt_model_bills_one_grounding_unit_however_many_queries(router, key_file, caplog):

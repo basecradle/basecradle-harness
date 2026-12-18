@@ -21,7 +21,7 @@ import basecradle_harness
 from basecradle_harness import Engine, Message, Tool, ToolCall, ToolRegistry
 from basecradle_harness._arguments import problem, refusal
 from basecradle_harness._tasks import TasksTool
-from tests.conftest import before_call
+from tests.conftest import before_call, plain
 
 
 class ScriptedProvider:
@@ -121,20 +121,15 @@ def test_a_misspelled_argument_is_refused_with_its_near_match_and_never_reaches_
     assert tool.ran == [{"action": "create", "instructions": "@nova check in"}]
     assert second == "Scheduled a task."
 
-    lines = [
-        r.getMessage()
-        for r in caplog.records
-        if r.levelname == "INFO" and r.getMessage().startswith("tool end ")
-    ]
-    assert "outcome=error" in lines[0] and before_call(lines[0]).endswith(
-        " reason=invalid_arguments"
+    ends = [r for r in caplog.records if r.getMessage().startswith("tool end ")]
+    assert [r.levelname for r in ends] == ["WARNING", "INFO"]
+    assert plain(before_call(ends[0].getMessage())) == (
+        "tool end name=schedule executor=harness duration=0.00s outcome=error "
+        "reason=invalid_arguments "
+        "error=\"it has no parameter 'instructions_text' (did you mean 'instructions'?). Its "
+        'parameters are: action, uuid, instructions, activate_at, timeline."'
     )
-    assert "outcome=ok" in lines[1]
-    (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    assert before_call(warning) == (
-        "tool end name=schedule error=\"it has no parameter 'instructions_text' (did you mean "
-        "'instructions'?). Its parameters are: action, uuid, instructions, activate_at, timeline.\""
-    )
+    assert "outcome=ok" in ends[1].getMessage()
 
 
 @pytest.mark.parametrize(
@@ -279,7 +274,7 @@ def test_a_required_name_the_schema_hides_is_the_tools_defect_and_raises_as_one(
         (result,) = _results(_run(Broken(), {"q": "x"}))
     assert result.startswith("Error running 'broken': ")
     assert any(
-        m.startswith("tool end ") and before_call(m).endswith("reason=exception")
+        m.startswith("tool end ") and " reason=exception error=" in m
         for m in (r.getMessage() for r in caplog.records)
     )
     # Beside a fault the model can fix, only the names it was shown are named.

@@ -172,9 +172,8 @@ def test_a_publish_carrying_a_held_value_is_refused_and_nothing_is_sent(
     assert not everything.called  # not the publish, and not a read on the way to it either
     assert speech.actions == 0
     assert refused_lines(caplog) == [f"publish refused tool={seam} credential={NAME}"]
-    (line, companion) = tool_lines(caplog)
-    assert "outcome=error reason=publish_refused" in line
-    assert "error=" in companion
+    (line,) = tool_lines(caplog)
+    assert "outcome=error reason=publish_refused error=" in line
     assert VALUE not in caplog.text and VALUE not in result
 
 
@@ -386,7 +385,7 @@ def test_a_reissued_call_is_never_told_nothing_was_sent(context, caplog):
         "anything. Using the key is allowed; publishing it is not."
     )
     # The line says what the agent was told, cut at the length every `error=` is.
-    assert "It was not sent again." in tool_lines(caplog)[1]
+    assert "It was not sent again." in tool_lines(caplog)[-1]
     assert "Nothing was sent" not in caplog.text
 
 

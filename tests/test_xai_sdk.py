@@ -516,7 +516,7 @@ def test_every_edge_5xx_is_the_server_class_whatever_code_grpc_folded_it_into(co
 @pytest.mark.parametrize(
     ("code", "status", "slug"),
     [
-        # Every row of `docs/telemetry.md` -> Fault Slugs, under the code gRPC core folds it into.
+        # Every row of `telemetry/contract.md` -> Fault Slugs, under the code gRPC core folds it into.
         (grpc.StatusCode.UNAUTHENTICATED, 401, "config:auth"),
         (grpc.StatusCode.PERMISSION_DENIED, 403, "config:auth"),
         (grpc.StatusCode.UNKNOWN, 402, "config:billing"),

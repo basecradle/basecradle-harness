@@ -1034,7 +1034,7 @@ def test_a_transient_429_is_waited_out_and_the_rerank_still_happens(router, capl
         "attempt=1/3",
         "reason=rate_limited",
         "provider_code=429",
-        "attempts=Parasail:429",
+        "routing_attempts=Parasail:429",
     ):
         assert field in retried[0].getMessage(), retried[0].getMessage()
 

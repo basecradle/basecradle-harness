@@ -66,10 +66,10 @@ from tests.conftest import is_retry
 #: it. Every column in the family is anchored on it — ``llm_calls`` (and therefore the *Log
 #: Extraction Broken* alert's denominator), ``llm_purpose``, ``llm_kind``, ``model``, ``endpoint``,
 #: ``llm_duration_s``, and the ``memory_*`` / ``helper_*`` / ``main_*`` families that AND it with a
-#: ``purpose=``. ClickHouse's ``match()`` is a partial match, which is what `re.search` is. Since
-#: basecradle-noc#2028 the gate reads both spellings of the head and never a start line (issue #1102);
-#: the part before the head (the severity, a color escape) is the line's own start.
-LLM_CALL_GATE = r" llm (?:end )?provider="
+#: ``purpose=``. ClickHouse's ``match()`` is a partial match, which is what `re.search` is. The gate
+#: names the end and never a start line (basecradle-noc#2043); the part before the head (the
+#: severity, a color escape) is the line's own start.
+LLM_CALL_GATE = r" llm end provider="
 PURPOSE_MEMORY = r"purpose=memory"
 PURPOSE_HELPER = r"purpose=helper"
 
@@ -378,7 +378,7 @@ def test_the_vendors_own_account_rides_every_failed_attempt(caplog):
         "retry_after=1.00s",
         "provider_code=429",
         "routing_attempt=2",
-        "attempts=Parasail:429,CoreWeave:429",
+        "routing_attempts=Parasail:429,CoreWeave:429",
         "next_in=1.00s",
         "surface=turn0",
     ):
@@ -391,7 +391,7 @@ def test_an_adapter_with_nothing_to_say_carries_nothing(caplog):
         "retry_after": None,
         "provider_code": None,
         "routing_attempt": None,
-        "attempts": None,
+        "routing_attempts": None,
         "call": None,
         "generation_id": None,
     }

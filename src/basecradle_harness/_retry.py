@@ -87,7 +87,7 @@ A retry is an outcome of the call, never a call
 -----------------------------------------------
 A failed attempt returned no answer and no usage to price, so it is not a call, carries no cost, and
 must join no series that counts calls (a vendor may still bill one that failed after it began
-generating, which no ``llm end`` line can show: `docs/telemetry.md` → Outcomes). Since issue #782 it is
+generating, which no ``llm end`` line can show: `telemetry/contract.md` → Outcomes). Since issue #782 it is
 written on the one ``llm end`` head with ``outcome=retrying``, and the final give-up with
 ``outcome=failed``. The fleet counts a
 call as a line on `` llm end provider=`` whose ``outcome`` is neither of those (basecradle-noc#1212), so
@@ -300,7 +300,9 @@ def diagnostics(exc: object) -> dict[str, Any]:
         # — that field on the retry line is *the harness's* attempt of this call, and two different
         # counters under one key is a dashboard nobody can read.
         "routing_attempt": getattr(exc, "routing_attempt", None),
-        "attempts": getattr(exc, "routing_attempts", None),
+        # OpenRouter's account of the companies it tried inside this one attempt, under its own
+        # name: ``attempts`` is the contract's count of the line's own tries, never a list.
+        "routing_attempts": getattr(exc, "routing_attempts", None),
         # The attempt this line decides about (issue #1102): the `call=` its `llm start` wrote,
         # carried out of `_observability.llm_attempt` on the exception. Rendered after the wake
         # context, before `generation_id`, wherever it sits in this dict.
