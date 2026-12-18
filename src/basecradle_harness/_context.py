@@ -807,7 +807,7 @@ class Compactor:
                 messages=f"{len(dropped) + len(history) - 1}→{len(history)}",
                 chars=f"{before_chars}→{_chars(history)}",
                 summarized=len(dropped),
-                emergency=("yes" if emergency else None),
+                emergency=(True if emergency else None),
             ),
         )
         return True

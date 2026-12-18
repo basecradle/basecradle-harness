@@ -191,7 +191,7 @@ def folded_http_status(text: str) -> int | None:
 
     Returns the status (``525``) when the text is gRPC core's account of a non-200 HTTP/2 response,
     else ``None``. The caller names the fault by the status, exactly as an HTTP adapter would for the
-    same status (`docs/telemetry.md` → Fault Slugs), because the code it arrived under is the
+    same status (`telemetry/contract.md` → Fault Slugs), because the code it arrived under is the
     library's lossy guess at it. Fails safe like its siblings: a wording it does not recognize
     returns ``None`` and the adapter keeps the classification the code gives.
     """

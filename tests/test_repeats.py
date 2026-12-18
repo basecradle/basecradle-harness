@@ -21,7 +21,7 @@ from basecradle_harness._observability import tool_failed
 from basecradle_harness._repeats import LIMIT, REASON, Repeats, notice
 from basecradle_harness._retry import RETRYABLE_REASONS
 from basecradle_harness._tasks import TasksTool
-from tests.conftest import before_call
+from tests.conftest import before_call, plain
 
 #: The tasks tool's own refusal, word for word, as the incident's 43 results carried it.
 REFUSED = "Error: 'create' needs both 'instructions' and 'activate_at'."
@@ -93,11 +93,7 @@ def _results(history: list[Message]) -> list[str]:
 
 
 def _tool_lines(caplog) -> list[str]:
-    return [
-        r.getMessage()
-        for r in caplog.records
-        if r.levelname == "INFO" and r.getMessage().startswith("tool end ")
-    ]
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("tool end ")]
 
 
 # --- the incident, through the engine -----------------------------------------------------------
@@ -125,7 +121,7 @@ def test_a_repeated_refused_call_stops_running_the_model_is_told_and_the_turn_go
     ]
 
     lines = _tool_lines(caplog)
-    assert [before_call(line).rsplit(" reason=", 1)[-1] for line in lines[:6]] == (
+    assert [re.search(r" reason=(\S+)", line)[1] for line in lines[:6]] == (
         ["invalid_arguments"] * LIMIT + [REASON] * (6 - LIMIT)
     )
     assert all(
@@ -133,9 +129,13 @@ def test_a_repeated_refused_call_stops_running_the_model_is_told_and_the_turn_go
         for line in lines[:6]
     )
     assert "outcome=ok" in lines[6] and "reason=" not in lines[6]
-    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
-    refused = 'tool end name=schedule error="the same call was refused the same way in a row too often; not run"'
-    assert [before_call(w) for w in warnings[LIMIT:6]] == [refused] * (6 - LIMIT)
+    warnings = [plain(r.getMessage()) for r in caplog.records if r.levelname == "WARNING"]
+    refused = (
+        f"reason={REASON} "
+        'error="the same call was refused the same way in a row too often; not run"'
+    )
+    assert len(warnings) == 6
+    assert all(before_call(w).endswith(refused) for w in warnings[LIMIT:6])
 
 
 def test_identical_calls_in_one_step_are_counted_in_dispatch_order():
@@ -348,7 +348,7 @@ def test_a_refused_repeat_is_logged_under_the_executor_its_refusals_named(caplog
 
     lines = _tool_lines(caplog)
     assert all(line.startswith("tool end name=remote executor=mcp ") for line in lines)
-    assert before_call(lines[LIMIT]).endswith(f" reason={REASON}")
+    assert f" reason={REASON} error=" in lines[LIMIT]
 
 
 # --- the words and the line ---------------------------------------------------------------------
@@ -365,12 +365,8 @@ def test_the_notice_says_what_happened_and_what_to_do_without_repeating_the_erro
 
 
 def test_the_reason_is_in_the_telemetry_contract():
-    """The `tool` line's reason vocabulary lives in the contract; a new slug lands there first."""
-    contract = (Path(__file__).parents[1] / "docs" / "telemetry.md").read_text()
-    (row,) = [
-        line
-        for line in contract.splitlines()
-        if line.startswith("| `reason` | Why it was not `ok`")
-    ]
+    """The `tool end` line's reason vocabulary lives in the contract; a new slug lands there first."""
+    contract = (Path(__file__).parents[1] / "telemetry" / "contract.md").read_text()
+    (sentence,) = [line for line in contract.splitlines() if line.startswith("`reason` is one of:")]
 
-    assert re.search(rf"`{REASON}` \(", row)
+    assert f"`{REASON}`" in sentence

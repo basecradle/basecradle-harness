@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.232.0] - 2026-12-18
+
+### Changed: the BaseCradle Harness carries the fleet's telemetry contract and keeps its own lines on its own page (issue #1113)
+
+- **The contract is the fleet's, carried here byte for byte.** `telemetry/contract.md` and `telemetry/conformance.json` are copies of the capital's (`basecradle` `main` at `06b1601f`), never edited here. `docs/telemetry.md` is now the BaseCradle Harness's own page: how it writes a line, the fields it adds to the lines it shares (`routing_attempts`, `provider_code`, `retry_after` and the rest), and the lines only it writes. It names the contract's section instead of restating a rule. The `charge` line left it, because the NOC owns that line, and so did the Known Violations table: a shared line now changes in the contract first.
+- **`tests/test_telemetry_contract.py` reads both pages.** The build fails when a shared line the BaseCradle Harness writes is not exactly a row of the contract's Who Uses Each Line naming it (in both directions), when a line only it writes is missing from its page or takes a name from the contract, when a field is on neither page, or when `kv` renders a case of `conformance.json` to other bytes. The fault slugs, the outcome colors, the palette tiers, the provider slug grammar and the provider display names are read off the contract.
+- **A boolean is written `true` or `false`**, never Python's `True` or `False`. `context compact`'s `emergency` was the one boolean spelled `yes`; it is now `emergency=true`.
+- **A failed tool use writes one `tool end` line**: a `WARNING` carrying the verdict, `target` and `error` together. The second WARNING line that carried the error is gone. A failure with no error text (a server-side tool the vendor reports failed) is the same single WARNING.
+- **`tool end` carries `delivery`**, beside `timeline` and `step`.
+- **OpenRouter's list of the companies it tried is `routing_attempts`**, never `attempts`, which the contract keeps for a count of the line's own tries: `attempt=1/3 routing_attempt=2 routing_attempts=Parasail:429,CoreWeave:429`.
+- **Every cost names its timeline.** `cost unpriced` carries `timeline` and `delivery` inside a wake. An MCP server a wake starts is told the wake's timeline as `BASECRADLE_TIMELINE`, beside the `BASECRADLE_DELIVERY_ID` it inherits; a value the server's own file sets wins.
+- **A health check says it is one.** Every `llm` and `tool` line `basecradle-harness-brain-check` writes, and every `llm` line a rerank call of `basecradle-harness-palace-check --end-to-end` writes, carries `source=health_check`, which a wake never writes. Under `--end-to-end` those rerank lines reach stderr at `INFO`, severity first, while the rest of the sample, another library's records included, keeps its `WARNING` floor (basecradle-noc#1930). `log_handler` takes the filters a command adds to its handler.
+- **The NOC's model-call gate in the tests is its final spelling**, ` llm end provider=` (basecradle-noc#2043).
+
 ## [0.231.0] - 2026-12-16
 
 ### Changed: every model call and every tool use logs its start as well as its end (issue #1102)

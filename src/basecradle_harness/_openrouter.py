@@ -1039,9 +1039,10 @@ def _diagnostics(exc, body: Any) -> dict[str, Any]:
 
     **Kwargs, not log fields** — the constructor's spelling, which is the vendor's own
     (``openrouter_metadata.attempt`` / ``.attempts``). `basecradle_harness._retry.diagnostics` is the
-    other half of the pair: it reads these back off the exception and renames ``routing_attempts`` to
-    the line's ``attempts=``, because on the line the plural has to be told apart from the harness's
-    own ``attempt=1/3`` counter.
+    other half of the pair: it reads these back off the exception and writes them under the same names,
+    ``routing_attempt=`` and ``routing_attempts=``, because on the line OpenRouter's tries inside one
+    attempt have to be told apart from the harness's own ``attempt=1/3`` counter, and ``attempts`` is
+    the contract's count of the line's own tries, never a list (`telemetry/contract.md` → Fields).
 
     Three facts live in the error body and one in the headers, and every one of them was being
     thrown away: the four live rerank fallbacks of 2026-09-16 all logged the adapter's own fixed

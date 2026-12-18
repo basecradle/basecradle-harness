@@ -52,7 +52,7 @@ from typing import Any
 from basecradle_harness._observability import ComputedCost
 from basecradle_harness._openai_rates import Usage
 
-#: The only currency the ``cost=`` field is denominated in (`docs/telemetry.md` → Common).
+#: The only currency the ``cost=`` field is denominated in (`telemetry/contract.md` → Fields).
 CURRENCY = "USD"
 
 #: What `cost_rates_source` reports for this vendor in ``--resolved-config``: where the figure is

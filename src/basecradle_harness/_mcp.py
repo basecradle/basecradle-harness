@@ -132,7 +132,7 @@ from basecradle_harness._assets import (
 from basecradle_harness._install import config_home
 from basecradle_harness._media import sniff_media_ext
 from basecradle_harness._messages import ImageContent, ToolResult
-from basecradle_harness._observability import MCP_EXECUTOR, tool_failed
+from basecradle_harness._observability import MCP_EXECUTOR, tool_failed, wake_env
 from basecradle_harness._publish import refuse_secrets
 from basecradle_harness._secret import Secret, names_a_credential
 from basecradle_harness._tools import NO_PARAMETERS, Tool
@@ -709,7 +709,10 @@ class StdioMcpClient(McpClient):
 
     The server is launched with ``shell=False`` and an explicit ``env`` (the process
     environment overlaid with the config's literal ``env`` values — never shell-expanded),
-    so a secret in the config is passed straight to the child and never interpolated. A
+    so a secret in the config is passed straight to the child and never interpolated. Started by a
+    wake, it is also told the wake's timeline as ``BASECRADLE_TIMELINE`` (`wake_env`), beside the
+    ``BASECRADLE_DELIVERY_ID`` it inherits, so a server that bills by the time it runs can name the
+    timeline on its own lines; a value the config sets for itself wins. A
     daemon reader thread drains stdout into a queue, so a blocking ``readline`` can never
     wedge the wake; ``stderr`` is discarded (server logging is not our transport).
 
@@ -746,7 +749,7 @@ class StdioMcpClient(McpClient):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env={**spawn_env(os.environ), **revealed(self.config.env)},
+                env={**spawn_env(os.environ), **wake_env(), **revealed(self.config.env)},
                 cwd=self.workdir,
                 text=True,
                 bufsize=1,
@@ -1340,7 +1343,7 @@ def _sanitize(part: str) -> str:
 
     ASCII only: `str.isalnum` alone is true of every Unicode letter and digit (``Ü``, ``٣``), which
     let a non-ASCII server or tool name out of the grammar the vendors refuse a function name
-    outside (issue #889, `docs/telemetry.md` → Identifiers).
+    outside (issue #889, `telemetry/contract.md` → Provider Names).
     """
     return "".join(c if (c.isascii() and c.isalnum()) or c in "_-" else "_" for c in part) or "_"
 

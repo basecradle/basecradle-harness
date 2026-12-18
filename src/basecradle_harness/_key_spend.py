@@ -11,7 +11,7 @@ reconciled this way. Two do, and both are read with the brain's own ``AI_API_KEY
   the balance tool's cents (`_openrouter_account.read_key_usage`). It states no counter start and
   no read time, so its line carries neither.
 
-The shape is the contract's (`docs/telemetry.md` → `key spend`), settled with the NOC's consumer
+The shape is the contract's (`telemetry/contract.md` → `key spend`), settled with the NOC's consumer
 (basecradle-noc#1365) before it shipped. Four properties are load-bearing:
 
 - **``spent``, never ``cost``.** The fleet's *Spend by Provider* sums every ``cost=`` on any head, so

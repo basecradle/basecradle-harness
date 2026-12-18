@@ -11,7 +11,7 @@ offline suite on the line it renders through respx, and the live test on the ven
 contract change that moves a field has to edit that function or the offline suite goes red in the
 pull request that moves it, and the live test inherits the change untouched.
 
-What belongs here is what `docs/telemetry.md` says about a line: which fields it carries, which it
+What belongs here is what `telemetry/contract.md` and `docs/telemetry.md` say about a line: which fields it carries, which it
 never carries, and the relations between them. The per-outcome rule is read off the page's own
 Outcomes table, never re-typed. What only a live call can say stays in the live file: a cost equal to
 the rate table's arithmetic over the usage the vendor reported, an id in the vendor's own format, an
@@ -36,7 +36,7 @@ DOC = Path(__file__).resolve().parent.parent / "docs" / "telemetry.md"
 # --- the grammar ---------------------------------------------------------------------------------
 
 #: A strict structured line: a head of words, then one or more ``key=value`` fields. Anything else
-#: is a prose line, which carries no fields (`docs/telemetry.md` → Prose Lines).
+#: is a prose line, which carries no fields (`telemetry/contract.md` → The Line).
 _KV = r'[a-z_][a-z0-9_]*=(?:"[^"]*"|[^\s"]+)'
 _LINE = re.compile(
     rf"^(?:PROBE )?(?P<head>[A-Za-z][A-Za-z_-]*(?: [A-Za-z][A-Za-z_-]*)*?)(?P<fields>(?: {_KV})+)$"
@@ -76,24 +76,25 @@ def _parsed(message: str, head: str) -> Line:
 
 # --- the `llm` outcomes, off the page --------------------------------------------------------------
 
-#: The fields every `llm` line carries, whatever its outcome (`docs/telemetry.md` → Outcomes).
+#: The fields every `llm` line carries, whatever its outcome (`telemetry/contract.md` → Outcomes).
 LLM_ALWAYS = frozenset({"provider", "purpose", "model", "outcome"})
 
-#: The outcomes of an attempt the vendor answered and billed (`docs/telemetry.md` → `llm end`).
+#: The outcomes of an attempt the vendor answered and billed (`telemetry/contract.md` → Outcomes).
 BILLED = frozenset({"ok", "refused", "fallback"})
 
 
 @functools.cache
 def outcomes() -> dict[str, tuple[frozenset[str], frozenset[str]]]:
-    """The page's Outcomes table: each outcome's required and never-carried fields."""
-    table = DOC.read_text(encoding="utf-8").split("\n#### Outcomes\n", 1)[1].split("\n### ", 1)[0]
+    """The page's table of what each `llm end` outcome requires and never carries."""
+    table = DOC.read_text(encoding="utf-8").split("\n| Outcome | Requires | Never Carries |\n", 1)
+    assert len(table) == 2, "docs/telemetry.md has no Requires / Never Carries table"
     found: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
-    for row in table.splitlines():
+    for row in table[1].split("\n\n", 1)[0].splitlines():
         cells = [cell.strip() for cell in row.strip("|").split("|")]
-        if len(cells) == 4 and cells[0].startswith("`"):
+        if len(cells) == 3 and cells[0].startswith("`"):
             names = [frozenset(re.findall(r"`([a-z_]+)`", cell)) for cell in cells]
             (outcome,) = names[0]
-            found[outcome] = (names[2], names[3])
+            found[outcome] = (names[1], names[2])
     return found
 
 
@@ -126,7 +127,7 @@ def _llm(
     return fields
 
 
-#: How a line's dollars were reached (`docs/telemetry.md` → `cost`, `cost_basis`, `cost_gap`):
+#: How a line's dollars were reached (`telemetry/contract.md` → Fields):
 #: ``computed`` by the harness from a table or a live price list, ``stated`` by the vendor, or
 #: ``None`` for work that carries no price on this line.
 Cost = Literal["computed", "stated"] | None

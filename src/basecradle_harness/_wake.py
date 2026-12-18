@@ -225,6 +225,7 @@ from basecradle_harness._observability import (
     COST_BASIS_COMPUTED,
     GREEN,
     RED,
+    TIMELINE_ENV,
     YELLOW,
     bounded,
     delivery_id,
@@ -1938,7 +1939,10 @@ class WakeAgent:
                 "Wake mode requires HARNESS_HOME — the directory where the agent's "
                 "transcript and high-water mark persist across wakes."
             )
-        provider, resolved, memory, bridge = _resolve_tools_and_provider()
+        timeline = timeline or os.environ[TIMELINE_ENV]
+        # Inside the wake's context, so every MCP server it starts is told the timeline (`wake_env`).
+        with in_wake(timeline):
+            provider, resolved, memory, bridge = _resolve_tools_and_provider()
         harness = wake_harness(
             provider,
             resolved,
@@ -1958,7 +1962,7 @@ class WakeAgent:
         )
         return cls(
             harness,
-            timeline=timeline or os.environ["BASECRADLE_TIMELINE"],
+            timeline=timeline,
             client=_client_from_env(),
             context_messages=_context_messages_from_env(),
             onboard=_onboard_from_env(),

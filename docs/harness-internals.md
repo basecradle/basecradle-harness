@@ -873,7 +873,7 @@ the capital's, on @glm-5.2.
 ### The Log Grammar — one `llm` line per model call, `purpose=` names the role (issue #485)
 
 *Since issue #1102 that line's head is `llm end`, written after an `llm start` with the same `call=`
-(`docs/telemetry.md` → Starts and Ends); this section keeps the spelling of its time.*
+(`telemetry/contract.md` → Starts and Ends); this section keeps the spelling of its time.*
 
 **Three model-spend families, built three different ways.** The brain logged on the ` llm provider=`
 head; the MemPalace reranker on a private ` mempalace rerank ` head; the blind-model describer on a
@@ -897,8 +897,8 @@ the defect, not a shorter spelling.
   order — and the order is the contract, because the NOC's column regexes were written against it:
   `provider` `purpose` `kind` `endpoint` `residency` `model` `duration` `tokens_in` `tokens_out`
   `tokens_total` `cached_tokens` `cache_write_tokens` `tokens_reasoning` `cost` `cost_basis`
-  `outcome` `reason` `detail`, then that purpose's own extras (`docs/telemetry.md` is the contract
-  for every one of them). `kv` drops
+  `outcome` `reason` `detail`, then that purpose's own extras (`telemetry/contract.md` and `docs/telemetry.md`
+  define every one of them). `kv` drops
   whatever is `None`, so a brain call is byte-identical to what it always was apart from
   `purpose=main`.
 
@@ -954,7 +954,7 @@ the defect, not a shorter spelling.
   line and never spelled as a new head. Issue #1102 changed the head itself, to `llm end` with an
   `llm start` before it, and only after every reader had learned both spellings
   (`llm (?:end )?provider=`, basecradle-noc#2028): the readers moved first, then the BaseCradle Harness, and
-  the old spelling leaves the readers last. The gate is matched at the head's place after the level
+  the old spelling left the readers last (`llm end provider=`, basecradle-noc#2043). The gate is matched at the head's place after the level
   prefix, so `test_rerank.py` asserts it against the **rendered** record — a test reading
   `record.getMessage()` would pass on a line the dashboard cannot see.
 

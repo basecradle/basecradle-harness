@@ -47,6 +47,10 @@ form, and the form is why it is stated:
   holds is replaced in the error text (`_text`), because a vendor can echo the key it rejected. The
   journal lines a wake writes (``llm start``, ``llm end``, ``tool start``, ``tool end``, the step ledger) go to stderr as they would on a
   wake.
+- **Its lines say it was a health check** (`telemetry/contract.md` → Health Checks): the check runs
+  inside `health_check`, so every line about its model calls and tool uses carries
+  ``source=health_check`` and no ``timeline``. The money was spent on the agent's own key, so a
+  reader adding up the agent's spend counts it, and one adding up a timeline's leaves it out.
 """
 
 from __future__ import annotations
@@ -80,7 +84,7 @@ from basecradle_harness._exceptions import (
 )
 from basecradle_harness._harness import Harness
 from basecradle_harness._messages import Message, ToolSpec
-from basecradle_harness._observability import FAILED, RETRYING, tally_llm_calls
+from basecradle_harness._observability import FAILED, RETRYING, health_check, tally_llm_calls
 from basecradle_harness._plugins import ResolvedTools
 from basecradle_harness._provider import Provider
 from basecradle_harness._secret import without_held_values
@@ -193,7 +197,8 @@ def check(model_params: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     """
     report: dict[str, Any] = {}
     try:
-        return _check(model_params, report)
+        with health_check():
+            return _check(model_params, report)
     except Exception as error:  # noqa: BLE001 - the command always states a verdict
         _log.error("The brain check failed inside the harness.", exc_info=True)
         return _verdict(FAILED_VERDICT, report, error=f"{type(error).__name__}: {_text(error)}")

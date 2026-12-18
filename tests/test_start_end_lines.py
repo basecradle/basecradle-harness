@@ -1,6 +1,6 @@
 """Every model call and every tool use logs its start as well as its end (issue #1102).
 
-The rules these pin are `docs/telemetry.md` → Starts and Ends: every start has its end with the same
+The rules these pin are `telemetry/contract.md` → Starts and Ends: every start has its end with the same
 ``call``, one pair per attempt, an end that stands alone where nothing ran that the harness saw start,
 and a start that never says what the work was asked to do. Each test reads the journal the way a
 reader pairing starts with ends would: by ``call``.
@@ -64,23 +64,13 @@ def _pairs(journal, kind: str) -> list[tuple[str, str]]:
     starts = [(c, line) for k, h, c, _, line in journal if k == kind and h == "start"]
     pairs = []
     for call, start in starts:
-        ends = [
-            line
-            for k, h, c, _, line in journal
-            if k == kind and h == "end" and c == call and " error=" not in _fields_after_head(line)
-        ]
+        ends = [line for k, h, c, _, line in journal if k == kind and h == "end" and c == call]
         assert len(ends) == 1, f"call={call} has {len(ends)} ends: {ends}"
         assert journal.index(next(j for j in journal if j[4] == start)) < journal.index(
             next(j for j in journal if j[4] == ends[0])
         ), "an end before its start"
         pairs.append((start, ends[0]))
     return pairs
-
-
-def _fields_after_head(line: str) -> str:
-    """The line past its head, so a WARNING companion (``tool end name=… error=…``, no outcome) is
-    told from the end it accompanies, which always carries ``outcome``."""
-    return "" if " outcome=" in line else line
 
 
 def _alone(journal, kind: str) -> list[str]:
@@ -337,7 +327,7 @@ def test_a_start_line_never_carries_what_the_tool_was_asked_to_do(caplog):
     assert re.fullmatch(r"tool start name=echo executor=harness call=\d+", start)
 
 
-def test_a_tool_that_raises_ends_in_error_and_its_warning_shares_the_call(caplog):
+def test_a_tool_that_raises_ends_in_one_warning_carrying_its_error(caplog):
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         _engine(_Raises())._run_tool("explode", {})
 
@@ -345,10 +335,9 @@ def test_a_tool_that_raises_ends_in_error_and_its_warning_shares_the_call(caplog
     starts = [(c, line) for k, h, c, _, line in journal if h == "start"]
     ((call, _start),) = starts
     ends = [(lvl, line) for k, h, c, lvl, line in journal if h == "end" and c == call]
-    (info, warning) = ends
-    assert info[0] == logging.INFO and " outcome=error reason=exception " in info[1]
-    assert warning[0] == logging.WARNING and "the gears jammed" in warning[1]
-    assert warning[1].startswith("tool end name=explode error=")
+    ((level, line),) = ends
+    assert level == logging.WARNING and " outcome=error reason=exception error=" in line
+    assert "the gears jammed" in line
 
 
 def test_a_tool_stopped_mid_run_is_ended_by_the_stop(caplog):

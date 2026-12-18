@@ -428,7 +428,7 @@ def _get(client: httpx.Client, credential: _Credential, path: str, action: str) 
             slug="config:auth",
         )
     if not 200 <= status < 300:
-        # Named by `docs/telemetry.md` → Fault Slugs, the same words on every producer.
+        # Named by `telemetry/contract.md` → Fault Slugs, the same words on every producer.
         slug = _STATUS_SLUGS.get(status) or ("server_error" if status >= 500 else "api_error")
         raise _BalanceUnavailable(
             f"OpenRouter returned HTTP {status} trying to {action}.", slug=slug
@@ -496,7 +496,7 @@ def read_key_usage(
     return usd
 
 
-#: The statuses `docs/telemetry.md` → Fault Slugs names by the status alone, beyond ``401``/``403``,
+#: The statuses `telemetry/contract.md` → Fault Slugs names by the status alone, beyond ``401``/``403``,
 #: which this tool words for itself. Any other ``5xx`` is ``server_error`` and any other status (a
 #: ``3xx`` httpx did not follow included) is ``api_error``, as that table rules.
 _STATUS_SLUGS = {

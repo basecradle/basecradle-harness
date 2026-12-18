@@ -478,7 +478,7 @@ def test_a_describe_carries_the_id_its_adapter_recorded(caplog):
 #: `basecradle-noc` ``observability/ai-box.json`` spells them (read 2026-10-03). ClickHouse's
 #: ``match()``/``extract()`` are partial matches, which is what `re.search` is.
 NOC_EXPRESSIONS = (
-    r" llm (?:end )?provider=",  # both spellings since basecradle-noc#2028 (issue #1102)
+    r" llm end provider=",  # the NOC's final spelling (basecradle-noc#2043)
     r"purpose=([a-z]+)",
     r"kind=([a-z.]+)",
     r"provider=([A-Za-z0-9._-]+)",

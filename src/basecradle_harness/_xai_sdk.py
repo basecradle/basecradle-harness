@@ -1092,7 +1092,7 @@ class _grpc_error_context:
 def _by_http_status(status: int, message: str, detail: str) -> ProviderError:
     """The provider error an HTTP adapter raises for `status`, for a status gRPC folded (#962).
 
-    Row for row the Fault Slugs table (`docs/telemetry.md`): ``401``/``403`` auth, ``402`` billing,
+    Row for row the Fault Slugs table (`telemetry/contract.md`): ``401``/``403`` auth, ``402`` billing,
     ``413`` too large, ``429`` rate-limited, ``504`` the vendor's own deadline (a timeout on every
     vendor, issue #759), any other ``5xx`` the server's side, anything else the plain API error,
     which names a ``404`` ``config:model_not_found`` and propagates like a generic ``400``. The

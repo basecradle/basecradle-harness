@@ -649,7 +649,7 @@ DEFAULT_SDK = "openai"
 KNOWN_PROVIDERS = ("openai", "xai", "openrouter", "google", "anthropic", "refuseless")
 
 #: The shape every provider token must have, known or not: the grammar of ``provider`` on every log
-#: line (`docs/telemetry.md` → Common Fields, held there by `tests/test_telemetry_contract.py`). It
+#: line (`telemetry/contract.md` → Provider Names, held there by `tests/test_telemetry_contract.py`). It
 #: is the NOC dashboard's own extraction (``provider=([A-Za-z0-9._-]+)``) narrowed to lowercase, so a
 #: token that passes here is one the spend chart reads whole — a typo'd ``Wiro.AI/`` would otherwise
 #: land as a truncated label and split the chart. The value is the machine identifier every consumer

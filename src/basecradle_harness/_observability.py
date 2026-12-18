@@ -9,7 +9,7 @@ name into the message — that would duplicate the identifier journald already c
 Three emitters live here because they are cross-cutting: the per-call **LLM** line (written by
 every provider adapter), the per-use **tool** line (written by the engine for a harness or MCP
 tool, and by an adapter for a tool its vendor ran server-side — one head whoever executed it,
-`docs/telemetry.md` → Tools), and the ``kv`` formatter they share. The other lines — the wake
+`telemetry/contract.md` → Tools), and the ``kv`` formatter they share. The other lines — the wake
 bookends, the step ledger — are written where the fact is known (`_wake`, `_engine`) but format
 through `kv` all the same, so one grep syntax reads the whole stream.
 
@@ -92,7 +92,7 @@ _TRAILING_RUN = re.compile(r"[A-Za-z0-9_-]+\Z")
 #: across the whole Live Tail: GREEN for a good outcome, RED for a bad one, YELLOW for the
 #: in-between (a skip, a decline, a block) and for an operator's choice (a stop: neither success
 #: nor failure, issue #799), BLUE for the neutral bookend that closes a wake. The tiers are defined
-#: once for the fleet in `docs/telemetry.md` → The Palette, which `test_telemetry_contract.py`
+#: once for the fleet in `telemetry/contract.md` → Colors, which `test_telemetry_contract.py`
 #: holds this module to.
 GREEN = "\x1b[32m"
 BLUE = "\x1b[34m"
@@ -131,7 +131,7 @@ _VERDICT_VALUES: dict[str, dict[str, str]] = {
         "ok": GREEN,
         "error": RED,
         "failed": RED,
-        # Done and usable with a named shortfall (issue #822): the launcher's `charge` line.
+        # Done and usable with a named shortfall (`telemetry/contract.md` → Tool Outcomes).
         "degraded": YELLOW,
         "retrying": YELLOW,
         "refused": YELLOW,
@@ -212,8 +212,9 @@ class OneLineFormatter(logging.Formatter):
       each carry a harness head (`_records`), never by journald at a byte nobody chose.
 
     None of this adds a head or a field to the telemetry contract: every new rendering is prose
-    (`docs/telemetry.md` → Prose Lines). A clean line — every argument `Rendered`, a number, or a
-    bare token — renders byte for byte as `logging.Formatter` renders it.
+    (`docs/telemetry.md` → One Line, Opened by the BaseCradle Harness). A clean line — every
+    argument `Rendered`, a number, or a bare token — renders byte for byte as `logging.Formatter`
+    renders it.
 
     It shapes only a process whose handler the harness installed (`log_handler`): a library caller
     that configures its own handler gets `kv`'s rendering, and can install this formatter itself.
@@ -405,8 +406,11 @@ def bounded(text: str, cap: int, *, marker: str = "…") -> str:
     return head + marker if head else ""
 
 
-def log_handler(fmt: str = LOG_FORMAT, stream: Any = None) -> logging.Handler:
-    """The stderr handler every harness entrypoint logs through — `OneLineFormatter` over `fmt`.
+def log_handler(
+    fmt: str = LOG_FORMAT, stream: Any = None, filters: Iterable[logging.Filter] = ()
+) -> logging.Handler:
+    """The stderr handler every harness entrypoint logs through — `OneLineFormatter` over `fmt`,
+    passing only what each of `filters` passes.
 
     The one way an entrypoint configures logging (``logging.basicConfig(handlers=[log_handler()])``),
     so no entrypoint can write a record of any other shape; `tests/test_one_line_records.py` holds
@@ -414,6 +418,8 @@ def log_handler(fmt: str = LOG_FORMAT, stream: Any = None) -> logging.Handler:
     """
     handler = JournalHandler(stream)
     handler.setFormatter(OneLineFormatter(fmt))
+    for each in filters:
+        handler.addFilter(each)
     return handler
 
 
@@ -463,6 +469,12 @@ SLUG_ENV = "BASECRADLE_AGENT_SLUG"
 #: omitted, so the harness and the router ship independently.
 DELIVERY_ID_ENV = "BASECRADLE_DELIVERY_ID"
 
+#: The env var naming the timeline a wake is working, set on every MCP server the wake starts
+#: (`wake_env`), beside the `DELIVERY_ID_ENV` the server inherits, so a server that bills by the time
+#: it runs can say which timeline the money was spent on (`telemetry/contract.md` → Spend and
+#: Timelines). The same name the wake reads its own timeline from.
+TIMELINE_ENV = "BASECRADLE_TIMELINE"
+
 #: The token-count fields, mapped from every shape a vendor SDK reports them in — OpenAI
 #: Responses (``input_tokens``/``output_tokens``), the Chat wire and OpenRouter
 #: (``prompt_tokens``/``completion_tokens``), and the xAI protos (both, as attributes). Each
@@ -470,7 +482,7 @@ DELIVERY_ID_ENV = "BASECRADLE_DELIVERY_ID"
 #: under a details block on the HTTP wires and flat on the xAI proto). First hit wins, so one
 #: reader serves every adapter and a provider that reports nothing logs nothing.
 #:
-#: **Every field means one thing on every vendor** (`docs/telemetry.md` → ``llm end``, issue #759): a
+#: **Every field means one thing on every vendor** (`telemetry/contract.md` → Fields, issue #759): a
 #: vendor whose own numbers mean something else — Anthropic's prompt in three disjoint parts,
 #: Google's tool-use prompt reported apart, xAI's reasoning reported apart from its completion —
 #: is translated into this vocabulary once, at its own adapter's boundary, and never branched on
@@ -797,7 +809,12 @@ def _flatten(value: Any) -> str:
     terminal, or Better Stack's rendered view, with a color this module did not choose, so the line
     no longer means what its bytes appear to say. The harness's own color (`head`, `_field`) is
     applied after a value is rendered, so it is never removed by this.
+
+    A boolean is ``true`` or ``false``, the fleet's one spelling (`telemetry/contract.md` → Values),
+    never Python's ``True`` and ``False``.
     """
+    if isinstance(value, bool):
+        return "true" if value else "false"
     return " ".join(_CONTROL.sub(" ", str(value)).split())
 
 
@@ -826,7 +843,7 @@ HELPER = "helper"
 #: (`llm`, ``llm retry``, ``llm refused``, and nothing at all for a brain call that raised), so a
 #: producer with no wake had nowhere to put a failure. Now the head says *what* (a model call) and
 #: this field says *how it ended*, with the fields each outcome requires (`docs/telemetry.md` →
-#: ``llm end`` → Outcomes):
+#: ``llm end``):
 #:
 #: - ``ok``: the vendor answered and the answer was used.
 #: - ``refused``: the vendor refused the content. That is its final word, and the call was billed.
@@ -888,6 +905,14 @@ class WorkContext:
     timeline: str | None = None
     delivery: str | None = None
     step: str | None = None
+    #: ``health_check`` inside `health_check`, and nothing anywhere else: a wake never writes it.
+    source: str | None = None
+
+
+#: The ``source=`` of every line about work done to prove an agent still works: a real model call on
+#: the agent's own key, made by a check rather than by a wake (`telemetry/contract.md` → Health
+#: Checks). Spend readers count it as the agent's and leave it out of every timeline's.
+HEALTH_CHECK = "health_check"
 
 
 #: The ambient `WorkContext`, for `capture_llm_call`'s reason: the `llm end` line is written inside the
@@ -912,16 +937,73 @@ def in_wake(timeline: str | None) -> Iterator[None]:
 def at_step(step: int, max_steps: int) -> Iterator[None]:
     """Stamp every model call made inside the block with the engine step it was made in."""
     work = _WORK.get()
-    token = _WORK.set(WorkContext(work.timeline, work.delivery, f"{step}/{max_steps}"))
+    token = _WORK.set(WorkContext(work.timeline, work.delivery, f"{step}/{max_steps}", work.source))
     try:
         yield
     finally:
         _WORK.reset(token)
 
 
+def wake_env() -> dict[str, str]:
+    """What a process the wake starts is told about the wake: the timeline it is working.
+
+    Empty outside a wake. The delivery id needs no entry: it is already in this process's
+    environment (`DELIVERY_ID_ENV`), which the child inherits.
+    """
+    timeline = _WORK.get().timeline
+    return {TIMELINE_ENV: timeline} if timeline else {}
+
+
+@contextmanager
+def health_check() -> Iterator[None]:
+    """Mark every line about a model call or a tool use made inside the block ``source=health_check``.
+
+    For a check that spends on an agent's own key to prove the agent still works: the brain check,
+    and the palace check's ``--end-to-end`` rerank calls. Such a check runs in no wake, so its lines
+    carry no ``timeline``, and this is what tells a spend reader why. `in_wake` starts a context of
+    its own with no ``source``, so a wake never writes it.
+    """
+    work = _WORK.get()
+    token = _WORK.set(WorkContext(work.timeline, work.delivery, work.step, HEALTH_CHECK))
+    try:
+        yield
+    finally:
+        _WORK.reset(token)
+
+
+def in_health_check() -> bool:
+    """Whether the work now running is a health check's (`health_check`)."""
+    return _WORK.get().source == HEALTH_CHECK
+
+
+class HealthCheckFilter(logging.Filter):
+    """Pass a record at `floor` or above, and the BaseCradle Harness's own records written inside
+    `health_check`.
+
+    For a command that keeps its own lines quiet while a check inside it runs: the palace check holds
+    its sample to WARNING, and its ``--end-to-end`` rerank calls still write their ``llm`` lines.
+    Another library's record below the floor stays out, inside the block or not: an HTTP client logs
+    every request it sends at INFO. The block is read when the record is made, on the thread that
+    made it, which is the thread the `ContextVar` belongs to.
+    """
+
+    def __init__(self, floor: int) -> None:
+        super().__init__()
+        self.floor = floor
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        ours = record.name == _log.name or record.name.startswith(f"{_log.name}.")
+        return record.levelno >= self.floor or (ours and in_health_check())
+
+
 def _work_fields() -> dict[str, str | None]:
     work = _WORK.get()
-    return {"timeline": work.timeline, "delivery": work.delivery, "step": work.step}
+    return {
+        "timeline": work.timeline,
+        "delivery": work.delivery,
+        "step": work.step,
+        "source": work.source,
+    }
 
 
 #: Where every ``call=`` comes from (issue #1102): one counter for the process, and so for the wake,
@@ -1015,6 +1097,7 @@ def llm_attempt(
             timeline=work.timeline,
             delivery=work.delivery,
             step=work.step,
+            source=work.source,
             call=attempt.call,
         ),
     )
@@ -1239,7 +1322,7 @@ def log_llm_call(
     **And one line whatever the outcome** (issue #782): ``outcome`` is on every line, ``ok`` when
     nobody judged the call. A retried attempt (`log_llm_retry`), a refusal (``outcome=refused`` with
     the vendor's ``category``), a caller's ``fallback`` and a final ``failed`` all ride this head,
-    each with the fields its outcome requires (`docs/telemetry.md` → ``llm end`` → Outcomes), so a
+    each with the fields its outcome requires (`docs/telemetry.md` → ``llm end``), so a
     producer with no wake has somewhere to put a failure. The wake context (`WorkContext`) rides
     every line made inside a wake.
 
@@ -1385,7 +1468,7 @@ def _trailing(
 ) -> dict[str, Any]:
     """The `llm end` line's tail: `extra`, the wake context, ``call``, ``generation_id``, ``billing``.
 
-    The wake context (``timeline``, ``delivery``, ``step``: `WorkContext`, issue #782) follows the
+    The wake context (``timeline``, ``delivery``, ``step``, ``source``: `WorkContext`) follows the
     caller's own extras, so every field the NOC already extracted stays ahead of it. ``call``
     (issue #1102) follows the context, and replaces one carried in `extra` (a decision line's
     `diagnostics`), for `_generation_last`'s reason.
@@ -1444,7 +1527,7 @@ def log_llm_retry(
     ``outcome=ok`` and a ``duration=`` that silently includes the sleeps, so without this line a
     recovered rerank is indistinguishable from a fast one. It carries no tokens and no cost,
     because the attempt returned no usage to price (which is not a claim that the vendor billed
-    nothing: `docs/telemetry.md` → Outcomes).
+    nothing: `telemetry/contract.md` → Outcomes).
 
     ``attempt`` arrives pre-rendered as ``"1/3"`` rather than as two numbers, because the *other*
     counter on this line is OpenRouter's own (``routing_attempt=``) and two attempt counters under
@@ -1472,7 +1555,7 @@ def log_llm_retry(
     )
 
 
-#: Who ran a tool, as the ``executor=`` field of its `tool end` line says (`docs/telemetry.md` → Tools).
+#: Who ran a tool, as the ``executor=`` field of its `tool end` line says (`telemetry/contract.md` → Fields).
 #: The harness's own tool classes, a tool an MCP server serves through the harness's proxy, and a
 #: tool the **vendor** ran server-side inside a model call — three executors, one head.
 HARNESS_EXECUTOR = "harness"
@@ -1480,7 +1563,7 @@ MCP_EXECUTOR = "mcp"
 SERVER_EXECUTOR = "server"
 
 #: The ``kind=`` a server-side tool's line carries, by the harness name of the capability — only for
-#: the shapes the contract names (`docs/telemetry.md` → ``tool end`` → ``kind``). A tool absent here
+#: the shapes the contract names (`telemetry/contract.md` → ``tool end``). A tool absent here
 #: (a fetch, a code run, an X search) carries no ``kind``, never an invented one.
 SERVER_TOOL_KINDS: Mapping[str, str] = {"web_search": "search.web"}
 
@@ -1538,31 +1621,32 @@ def log_tool(
     through the same `_money` formatter as every other dollar, with ``cost_basis=computed`` beside a
     `ComputedCost`. ``cost_gap`` stands where those two would on a fee the harness computes and could
     not, in the reason its once-per-wake ``cost unpriced`` line names, so every unpriced use is
-    counted on its own line (issue #880) — never beside a ``cost``. A failed run (``outcome=error``) names why as a slug in ``reason``; when there is
-    foreign text to show, ``error`` writes it on a second, WARNING ``tool end`` line carrying only
-    ``name`` and ``error``, as before. A server-side failure has a vendor code and no text, so it has
-    no companion and is itself written at WARNING, where a severity filter still sees it.
+    counted on its own line (issue #880) — never beside a ``cost``. A failed run (``outcome=error``)
+    names why as a slug in ``reason``, and its foreign text, when there is any, rides the same line as
+    ``error``, which makes the line a WARNING: one line for each use, the verdict and its text
+    together (`telemetry/contract.md` → ``tool end``). A server-side failure has a vendor code and no
+    text, and is a WARNING all the same, where a severity filter still sees it.
 
     ``status`` is what the far end answered the tool's request with, in its protocol's own
     vocabulary (an HTTP status code, or ``nxdomain``), recorded by `tool_answered`: a fetch that got
     a 404 did its work, so it is ``outcome=ok`` with the 404 on the line, never an error (issue
     #892). ``target`` is what the call asked the platform for, ``(kind, identifier)``, recorded by
-    `tool_target`; it rides the WARNING companion only, as ``target=<kind>:<identifier>``, because
-    it is the half of a failure's explanation the error text does not carry. ``cut_at`` is the
+    `tool_target`; it rides a failed run's line only, as ``target=<kind>:<identifier>`` beside
+    ``error``, because it is the half of a failure's explanation the error text does not carry. ``cut_at`` is the
     length, in characters, a result was cut at, recorded by `tool_cut`: the work was done and the
     agent got the head, so the line stays ``outcome=ok`` and the cut is still countable.
 
-    ``call`` is the use's, from the `tool start` its `tool_use` block wrote (issue #1102), and the
-    WARNING companion carries the same one, so a failure's text joins to its step. A use nothing was
-    seen to start stands alone with a fresh one (`new_call`): a tool the vendor ran inside a model
-    call, and a call the engine refused before it ran. ``timeline``, ``step`` and ``call`` follow the
-    fields the line always had, ahead of ``generation_id``, which stays last.
+    ``call`` is the use's, from the `tool start` its `tool_use` block wrote (issue #1102). A use
+    nothing was seen to start stands alone with a fresh one (`new_call`): a tool the vendor ran inside
+    a model call, and a call the engine refused before it ran. The work context (``timeline``,
+    ``delivery``, ``step``, ``source``) and ``call`` follow the fields the line always had, ahead of
+    ``generation_id``, which stays last.
     """
     call = call or new_call()
     work = _WORK.get()
-    failed_server = executor == SERVER_EXECUTOR and outcome == "error"
+    failed = error is not None or (executor == SERVER_EXECUTOR and outcome == "error")
     _log.log(
-        logging.WARNING if failed_server else logging.INFO,
+        logging.WARNING if failed else logging.INFO,
         "tool end %s",
         kv(
             name=name,
@@ -1576,18 +1660,19 @@ def log_tool(
             reason=reason,
             status=status,
             cut_at=cut_at,
+            target=None if error is None or target is None else f"{target[0]}:{target[1]}",
+            error=error,
             cost=_money(cost),
             cost_basis=cost_basis(cost),
             cost_gap=cost_gap if _money(cost) is None else None,
             timeline=work.timeline,
+            delivery=work.delivery,
             step=work.step,
+            source=work.source,
             call=call,
             generation_id=generation_id,
         ),
     )
-    if error is not None:
-        asked = None if target is None else f"{target[0]}:{target[1]}"
-        _log.warning("tool end %s", kv(name=name, target=asked, error=error, call=call))
 
 
 @dataclass
@@ -1613,7 +1698,7 @@ def tool_use(*, name: str, executor: str) -> Iterator[ToolUse]:
     Left without an end, the block writes one, so a start never outlives its use in silence: a wake
     stopped while the tool ran (a `BaseException` that is not an `Exception`, SIGTERM's
     `_stop.WakeStopped`) is ``outcome=error reason=stopped``, and anything else that escaped is
-    ``outcome=error reason=exception`` with its text on the WARNING companion.
+    ``outcome=error reason=exception`` with its text as the line's ``error``.
     """
     use = ToolUse(new_call(), name, executor, time.monotonic())
     work = _WORK.get()
@@ -1625,6 +1710,7 @@ def tool_use(*, name: str, executor: str) -> Iterator[ToolUse]:
             timeline=work.timeline,
             delivery=work.delivery,
             step=work.step,
+            source=work.source,
             call=use.call,
         ),
     )
@@ -1746,15 +1832,27 @@ def routed_web_searches(usage: Any) -> int:
 
 
 def log_cost_unpriced(*, provider: str, charge: str, reason: str, model: str | None = None) -> None:
-    """One WARNING naming a real charge the harness cannot price (`docs/telemetry.md`).
+    """One WARNING naming a real charge the harness cannot price (`telemetry/contract.md`).
 
     The caller states it **once per wake per gap**: a missing dollar is then a counted fact a
     dashboard can compare across vendors, rather than an absence nobody sees or a sentence in each
     vendor's own words. ``charge`` is what carries no price (``container_time``, …) and ``reason``
-    why (``not_reported``, …); ``model`` is omitted where the charge is not per model.
+    why (``not_reported``, …); ``model`` is omitted where the charge is not per model. The work
+    context (``timeline``, ``delivery``, ``source``) follows, because a charge is spent on a timeline
+    (`telemetry/contract.md` → Spend and Timelines); a gap stated outside a wake has none.
     """
+    work = _WORK.get()
     _log.warning(
-        "cost unpriced %s", kv(provider=provider, model=model, charge=charge, reason=reason)
+        "cost unpriced %s",
+        kv(
+            provider=provider,
+            model=model,
+            charge=charge,
+            reason=reason,
+            timeline=work.timeline,
+            delivery=work.delivery,
+            source=work.source,
+        ),
     )
 
 
@@ -1786,7 +1884,7 @@ class GapLedger:
 CONTAINER_TIME = "container_time"
 NOT_REPORTED = "not_reported"
 
-#: The rest of the ``cost unpriced`` vocabulary (`docs/telemetry.md` → ``cost unpriced``), spelled
+#: The rest of the ``cost unpriced`` vocabulary (`telemetry/contract.md` → ``cost unpriced``), spelled
 #: once so every adapter states the same gap in the same words (issue #759): the call's **tokens**
 #: and a search's **grounding** fee are the charges; a model the rate table does not carry, a tier
 #: (or long-context band) it does not carry, and a host whose prices are not the table's are the
@@ -1943,10 +2041,11 @@ def tool_failed(text: str, *, reason: str, error: str | None = None) -> str:
     green for a tool failing on every call (issue #822). Read the verdict structurally, never off
     the text: a shell command or a fetched page may well begin with the word "Error".
 
-    ``reason`` is a slug from the `tool end` line's vocabulary (``docs/telemetry.md``). ``error`` is what
-    the WARNING companion carries, the text itself when not given. Vendor work that recorded its own
-    failure on the meter outranks this, since it knows the fault's precise slug. A no-op outside a
-    tool run, so a tool author can write ``return tool_failed("Error: …", reason="…")`` freely.
+    ``reason`` is a slug from the `tool end` line's vocabulary (`telemetry/contract.md` →
+    ``tool end``). ``error`` is what the line carries as ``error=``, the text itself when not given.
+    Vendor work that recorded its own failure on the meter outranks this, since it knows the fault's
+    precise slug. A no-op outside a tool run, so a tool author can write
+    ``return tool_failed("Error: …", reason="…")`` freely.
     """
     meter = _METER.get()
     if meter is not None:
@@ -1989,7 +2088,7 @@ def tool_target(kind: str, identifier: str) -> None:
     Called just before the platform call, with the kind of thing asked for (``timeline``,
     ``message``, ``asset``, ``task``, ``user``, ``webhook_endpoint``, ``webhook_event``) and the
     identifier the call carries, exactly as the model gave it. It is written only if the run fails,
-    on the WARNING companion as ``target=<kind>:<identifier>``, because the platform's own text
+    beside the ``error`` as ``target=<kind>:<identifier>``, because the platform's own text
     (``No record exists for the given UUID.``) does not say which one it could not find (issue
     #892). An identifier is not a secret. A later call in
     the same run replaces an earlier one, so the line names the request that failed. A no-op

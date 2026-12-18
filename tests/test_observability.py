@@ -24,6 +24,7 @@ from basecradle_harness._observability import (
     ComputedCost,
     _full_value,
     _value,
+    at_step,
     byok,
     capture_llm_call,
     color_enabled,
@@ -31,6 +32,8 @@ from basecradle_harness._observability import (
     describe_provider,
     finish_reason,
     head,
+    health_check,
+    in_wake,
     kv,
     log_cost_unpriced,
     log_llm_call,
@@ -48,6 +51,7 @@ from basecradle_harness._observability import (
     tool_meter,
     truncated,
     usage_reported,
+    wake_env,
 )
 from tests.conftest import plain as unstyled
 from tests.conftest import tool_lines
@@ -509,7 +513,9 @@ def test_a_platform_tool_line_names_only_what_it_knows(caplog, plain):
     )
 
 
-def test_a_failed_run_names_its_reason_and_writes_the_error_on_a_warning(caplog, plain):
+def test_a_failed_run_is_one_warning_carrying_its_reason_target_and_error(caplog, plain):
+    """`telemetry/contract.md` → `tool end`: one line per failed use, the verdict, `target` and
+    `error` together, at WARNING — never a second line a reader has to join to it."""
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         log_tool(
             name="messages",
@@ -518,17 +524,31 @@ def test_a_failed_run_names_its_reason_and_writes_the_error_on_a_warning(caplog,
             seconds=0.5,
             reason="exception",
             error="the platform said no",
+            target=("message", "019a4e2c-8d22-7c6f-8b53-2e3f4a5b6c7d"),
             call="7",
         )
 
-    info, warning = caplog.records
-    assert info.levelno == logging.INFO
-    assert info.getMessage() == (
-        "tool end name=messages executor=harness duration=0.50s outcome=error reason=exception call=7"
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == (
+        "tool end name=messages executor=harness duration=0.50s outcome=error reason=exception "
+        'target=message:019a4e2c-8d22-7c6f-8b53-2e3f4a5b6c7d error="the platform said no" call=7'
     )
-    assert warning.levelno == logging.WARNING
-    # The companion carries the use's `call`, so the failure's text joins to its step (#1102).
-    assert warning.getMessage() == 'tool end name=messages error="the platform said no" call=7'
+
+
+def test_a_target_is_written_only_beside_an_error(caplog, plain):
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        log_tool(
+            name="messages",
+            executor="harness",
+            outcome="ok",
+            seconds=0.5,
+            target=("message", "019a4e2c-8d22-7c6f-8b53-2e3f4a5b6c7d"),
+            call="7",
+        )
+
+    (record,) = caplog.records
+    assert record.levelno == logging.INFO and "target=" not in record.getMessage()
 
 
 def test_a_server_tool_line_has_a_count_the_calls_id_and_no_duration(caplog, plain):
@@ -553,7 +573,7 @@ def test_a_server_tool_line_has_a_count_the_calls_id_and_no_duration(caplog, pla
 
 
 def test_a_server_tool_the_vendor_reports_failed_is_a_warning_with_its_code(caplog, plain):
-    """No error text to carry, so no companion: the line itself is the WARNING."""
+    """No error text to carry: the failure is the line's own `reason`, and the line is a WARNING."""
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
         log_server_tool(
             name="web_fetch",
@@ -603,6 +623,72 @@ def test_an_unpriced_charge_is_one_warning_naming_the_charge_and_why(caplog):
     assert record.getMessage() == (
         "cost unpriced provider=openai charge=container_time reason=not_reported"
     )
+
+
+# --- every cost names its timeline (`telemetry/contract.md` → Spend and Timelines) ---------------
+
+TIMELINE = "019a4e2c-7b1d-7f3e-9c2a-5d8e1f6a3b40"
+DELIVERY = "dlv-019a4e2c7b1d"
+
+
+@pytest.fixture
+def delivered(monkeypatch):
+    monkeypatch.setenv("BASECRADLE_DELIVERY_ID", DELIVERY)
+
+
+def test_an_unpriced_charge_in_a_wake_names_its_timeline_and_delivery(caplog, delivered):
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"), in_wake(TIMELINE):
+        log_cost_unpriced(provider="openai", charge="container_time", reason="not_reported")
+
+    (record,) = caplog.records
+    assert record.getMessage() == (
+        "cost unpriced provider=openai charge=container_time reason=not_reported "
+        f"timeline={TIMELINE} delivery={DELIVERY}"
+    )
+
+
+def test_a_tool_end_in_a_wake_names_its_timeline_delivery_and_step(caplog, plain, delivered):
+    with (
+        caplog.at_level(logging.INFO, logger="basecradle_harness"),
+        in_wake(TIMELINE),
+        at_step(2, 24),
+    ):
+        log_tool(name="messages", executor="harness", outcome="ok", seconds=0.12, call="7")
+
+    (record,) = caplog.records
+    assert record.getMessage() == (
+        "tool end name=messages executor=harness duration=0.12s outcome=ok "
+        f"timeline={TIMELINE} delivery={DELIVERY} step=2/24 call=7"
+    )
+
+
+def test_a_server_is_told_the_timeline_only_inside_a_wake():
+    assert wake_env() == {}
+    with in_wake(TIMELINE):
+        assert wake_env() == {"BASECRADLE_TIMELINE": TIMELINE}
+    with in_wake(None):
+        assert wake_env() == {}
+
+
+# --- a health check says so, and a wake never does (`telemetry/contract.md` → Health Checks) ------
+
+
+def test_a_health_checks_lines_carry_its_source_and_a_wakes_never_do(caplog, plain):
+    def write() -> None:
+        log_tool(name="messages", executor="harness", outcome="ok", seconds=0.1, call="7")
+        log_cost_unpriced(provider="openai", charge="tokens", reason="unknown_model")
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        with health_check():
+            write()
+            with at_step(1, 24):
+                write()  # a step inside a check keeps the mark
+            with in_wake(TIMELINE):
+                write()  # a wake starts its own context, without it
+        write()
+
+    sources = [r.getMessage().count(" source=health_check") for r in caplog.records]
+    assert sources == [1, 1, 1, 1, 0, 0, 0, 0]
 
 
 # --- the tool meter: a harness tool's vendor work, onto its run's one line ------------------------

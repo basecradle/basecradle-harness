@@ -324,7 +324,7 @@ def test_a_configuration_fault_is_named_as_one_not_a_network_failure(
     line = _line(
         RefuselessAccountBalanceTool(api_key=key, base_url=base_url, cache_ttl=0), caplog, None
     )
-    assert before_call(line).endswith(f"outcome=error reason={slug}")
+    assert f"outcome=error reason={slug} error=" in before_call(line)
 
 
 def test_no_key_is_a_config_fault_and_sends_nothing():
@@ -498,7 +498,7 @@ def test_one_tool_line_per_call_with_its_verdict(caplog, response, outcome):
 
 def test_a_missing_key_is_a_config_fault_on_the_line(caplog):
     line = _line(RefuselessAccountBalanceTool(cache_ttl=0), caplog, None)
-    assert before_call(line).endswith("outcome=error reason=config:missing_api_key")
+    assert "outcome=error reason=config:missing_api_key error=" in before_call(line)
 
 
 # --- caching ------------------------------------------------------------------------------------
