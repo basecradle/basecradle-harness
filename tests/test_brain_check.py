@@ -592,9 +592,7 @@ def test_the_configured_key_is_removed_by_value_whatever_its_shape(agent, capsys
 # --- its lines say it was a health check (`telemetry/contract.md` → Health Checks) ----------------
 
 
-def test_every_model_call_and_tool_use_the_check_logs_is_marked_a_health_check(
-    agent, capsys, caplog
-):
+def test_every_line_the_check_logs_is_marked_a_health_check(agent, capsys, caplog):
     with (
         caplog.at_level(logging.INFO, logger="basecradle_harness"),
         respx.mock(assert_all_mocked=True) as router,
@@ -604,8 +602,11 @@ def test_every_model_call_and_tool_use_the_check_logs_is_marked_a_health_check(
 
     assert (code, verdict["tool_called"]) == (0, True)
     lines = [r.getMessage() for r in caplog.records]
-    marked = [m for m in lines if m.startswith(("llm ", "tool "))]
+    calls = [m for m in lines if m.startswith(("llm ", "tool "))]
     # Two model calls and one tool use, each a start and an end.
-    assert len(marked) == 6, lines
-    assert all(" source=health_check" in m and " timeline=" not in m for m in marked), marked
-    assert not [m for m in lines if m not in marked and "source=health_check" in m]
+    assert len(calls) == 6, lines
+    # Every structured line of the check is marked, the ones beside its calls included.
+    structured = [m for m in lines if m.startswith(("llm ", "tool ", "context attribution "))]
+    assert len(structured) > len(calls), lines
+    assert all(m.count(" source=health_check") == 1 for m in structured), structured
+    assert not [m for m in lines if " timeline=" in m]

@@ -48,8 +48,8 @@ form, and the form is why it is stated:
   journal lines a wake writes (``llm start``, ``llm end``, ``tool start``, ``tool end``, the step ledger) go to stderr as they would on a
   wake.
 - **Its lines say it was a health check** (`telemetry/contract.md` → Health Checks): the check runs
-  inside `health_check`, so every line about its model calls and tool uses carries
-  ``source=health_check`` and no ``timeline``. The money was spent on the agent's own key, so a
+  inside `health_check`, so every structured line it writes carries ``source=health_check`` and
+  no ``timeline``. The money was spent on the agent's own key, so a
   reader adding up the agent's spend counts it, and one adding up a timeline's leaves it out.
 """
 
