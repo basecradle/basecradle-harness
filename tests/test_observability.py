@@ -1474,3 +1474,32 @@ def test_a_billed_answer_the_parser_trips_on_is_still_billed_once(router, provid
     ]
     assert " tokens_in=90 " in line
     assert " outcome=fallback reason=invalid_response " in line
+
+
+def test_every_line_a_check_writes_says_it_was_one_and_a_wakes_never_does(caplog, plain):
+    """The ruling on issue #1113: `source=health_check` is on every line of a check, so a reader
+    needs one rule. `context attribution` is the line a brain check writes beside its model calls."""
+    from basecradle_harness._attribution import log_context_attribution
+    from basecradle_harness._messages import Message
+
+    def attribute() -> None:
+        log_context_attribution([Message.user("hello")], session="check")
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        with health_check():
+            attribute()
+            with in_wake(TIMELINE):
+                attribute()
+        attribute()
+
+    lines = [r.getMessage() for r in caplog.records]
+    assert [line.startswith("context attribution ") for line in lines] == [True] * 3
+    assert [line.endswith(" source=health_check") for line in lines] == [True, False, False]
+    assert sum(line.count("source=") for line in lines) == 1
+
+
+def test_a_line_that_names_its_source_keeps_it_inside_a_check(plain):
+    with health_check():
+        assert kv(provider="openai", source="probe") == "provider=openai source=probe"
+        assert kv(provider="openai") == "provider=openai source=health_check"
+    assert kv(provider="openai") == "provider=openai"

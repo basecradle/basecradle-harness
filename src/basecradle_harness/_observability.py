@@ -712,7 +712,13 @@ def kv(**fields: Any) -> Rendered:
     a value, and a hostile error text still cannot forge one: a tool that returns the literal
     ``outcome=ok`` gets it rendered as a quoted `error` value, which is not a verdict field and is
     not colored.
+
+    Inside `health_check`, a line that does not name its ``source`` ends with
+    ``source=health_check``: every line of a check says it was one (`telemetry/contract.md` →
+    Health Checks), whoever wrote it. A line that names its own ``source`` keeps it where it is.
     """
+    if "source" not in fields and in_health_check():
+        fields = {**fields, "source": HEALTH_CHECK}
     colored = color_enabled()
     parts: list[str] = []
     for key, value in fields.items():
@@ -956,12 +962,12 @@ def wake_env() -> dict[str, str]:
 
 @contextmanager
 def health_check() -> Iterator[None]:
-    """Mark every line about a model call or a tool use made inside the block ``source=health_check``.
+    """Mark every structured line written inside the block ``source=health_check`` (`kv`).
 
     For a check that spends on an agent's own key to prove the agent still works: the brain check,
     and the palace check's ``--end-to-end`` rerank calls. Such a check runs in no wake, so its lines
-    carry no ``timeline``, and this is what tells a spend reader why. `in_wake` starts a context of
-    its own with no ``source``, so a wake never writes it.
+    carry no ``timeline``, and this is what tells a reader the agent was doing no work. `in_wake`
+    starts a context of its own with no ``source``, so a wake never writes it.
     """
     work = _WORK.get()
     token = _WORK.set(WorkContext(work.timeline, work.delivery, work.step, HEALTH_CHECK))
