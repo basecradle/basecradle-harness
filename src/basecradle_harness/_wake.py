@@ -187,6 +187,12 @@ from basecradle_harness._google import (
     credentials_file_state,
     reported_credentials_file,
 )
+from basecradle_harness._handling import (
+    HANDLING_DIR_ENV,
+    TEST_NOTICE,
+    auto_memory_off,
+    without_notice,
+)
 from basecradle_harness._harness import Harness
 from basecradle_harness._idempotency import (
     ASSET,
@@ -238,7 +244,6 @@ from basecradle_harness._observability import (
 )
 from basecradle_harness._platform import PlatformContext, bind_platform_tools, explain
 from basecradle_harness._plugins import ResolvedTools
-from basecradle_harness._probe import verify_marked
 from basecradle_harness._provider import Provider
 from basecradle_harness._report import (
     BILLING,
@@ -274,7 +279,6 @@ from basecradle_harness._rerank import (
     order_from_env as rerank_order_from_env,
 )
 from basecradle_harness._retry import fault_slug
-from basecradle_harness._secret import secret
 from basecradle_harness._session import INTERRUPTED, STOPPED_NOTE, Session, turn_work
 from basecradle_harness._stop import WakeStopped
 from basecradle_harness._stop import die as die_by_signal
@@ -1699,7 +1703,7 @@ class WakeAgent:
         marks: MarkStore | None = None,
         context_messages: int | None = DEFAULT_CONTEXT_MESSAGES,
         onboard: bool = True,
-        probe_secret: str | None = None,
+        handling_dir: str | Path | None = None,
         tool_manifest: list[tuple[str, str | None]] | None = None,
         memory_provider: MemoryProvider | None = None,
         safety_notices: list[str] | None = None,
@@ -1753,13 +1757,12 @@ class WakeAgent:
         # one opaque block (issue #369). Composed from the same `brief_parts` list the text is
         # joined from, so the two can never describe different briefs.
         self._brief_sections: dict[str, int] = {}
-        # The shared HMAC key for the NOC's `BCNOC2` marker (see `_probe`). Set → a message whose
-        # body carries a verified marker for this timeline and its author is answered as any other
-        # and not mined (`_marked`, issue #950). Unset → nothing verifies, and every message is
-        # mined. It verifies no `BCNOC1` (issue #955): that marker is ordinary content here.
-        # Held as a `Secret` (issue #599): an HMAC key in `__dict__` is one crash report away from
-        # anyone who can forge a marker.
-        self.probe_secret = secret(probe_secret, "NOC_PROBE_SECRET")
+        # Where the router recorded the handling of the messages it delivered (`_handling`, issue
+        # #1118). Unset → no message has any, and every exchange is filed.
+        self.handling_dir = handling_dir
+        # What each message's handling said, read once per wake as the message is first shown, so
+        # what the model was told and what memory is handed can never disagree. Reset each wake.
+        self._tests: dict[str, bool] = {}
         self.marks = marks or MarkStore(harness.home)  # type: ignore[arg-type]
         # Activated tasks are tracked by a seen-set, not a high-water mark (see
         # `SeenStore`); it lives beside the marks, under the same home root.
@@ -1927,11 +1930,9 @@ class WakeAgent:
         or dead and writes it back to `BASECRADLE_ENV_FILE`, so the next wake — which
         sources that same file — reuses it. See `_token` for the full lifecycle.
 
-        `NOC_PROBE_SECRET` (optional) is the shared HMAC key for the NOC's `BCNOC2` marker: a
-        message carrying a verified one is answered as any other and not mined (see `_probe`,
-        issue #950); unset → nothing verifies. The same var name the NOC box uses, so one
-        provisioned value serves both halves. The NOC's synthetic probe, `BCNOC1`, is not
-        verified here at all (issue #955): it travels only on the router's synthetic route.
+        `BASECRADLE_HANDLING_DIR` (optional, set by the router) is where it recorded the handling
+        instructions of the messages it delivered (see `_handling`, issue #1118); unset → no
+        message has any.
         """
         home = os.environ.get("HARNESS_HOME")
         if not home:
@@ -1967,9 +1968,8 @@ class WakeAgent:
             context_messages=_context_messages_from_env(),
             onboard=_onboard_from_env(),
             code_bridge=bridge,
-            # `or None` so a set-but-blank NOC_PROBE_SECRET (an exported-but-unfilled
-            # secret) reads as *off*, not as "enabled with an empty HMAC key".
-            probe_secret=os.environ.get("NOC_PROBE_SECRET") or None,
+            # `or None` so a set-but-blank value reads as *off*, not as the working directory.
+            handling_dir=os.environ.get(HANDLING_DIR_ENV) or None,
             # The active tool manifest (built-ins + notes) for the persistent brief, so it
             # names exactly the tools this config resolved — never a present-but-broken one.
             tool_manifest=resolved.manifest,
@@ -2102,6 +2102,7 @@ class WakeAgent:
         # Reset what this wake gave up on (issue #951): a second wake in one process starts clean.
         self.gave_up = None
         self._outage_items = {}
+        self._tests = {}  # each wake reads its messages' handling afresh (issue #1118)
         # Reset the unfinished-turn latch (issue #490): a wake that leaves a turn cut off mid-answer
         # stops starting new model work, so the evidence that turn's resume depends on cannot be
         # compacted away by a later turn of this same wake. See `_turn_truncated`.
@@ -2547,8 +2548,7 @@ class WakeAgent:
 
         `_perceive_asset` fetches the file and presents an image **inline** so the agent
         actually sees a peer's picture (not just a description of it); media it cannot yet
-        fully perceive degrades to a description rather than erroring. A `BCNOC1` marker in an
-        asset's description is ordinary content (issue #955): perceived and answered like any other.
+        fully perceive degrades to a description rather than erroring.
         """
         return self._act_on(
             session,
@@ -2878,11 +2878,7 @@ class WakeAgent:
         return [triggered, *window] if triggered is not None else window
 
     def _respond_events(self, session: Session, events: list[object]) -> list[object]:
-        """Act on each webhook delivery in order, advancing the event mark per delivery.
-
-        A `BCNOC1` marker in a delivery's payload is ordinary content (issue #955), claimed and
-        answered like any other.
-        """
+        """Act on each webhook delivery in order, advancing the event mark per delivery."""
         return self._act_on(
             session,
             events,
@@ -3003,11 +2999,8 @@ class WakeAgent:
         spoken (`_evidence_lost`). Running the pass up front is what keeps that rare; the summary's
         uuids are what keep it *correct*.
 
-        **No item is answered without the model** (issue #955). This loop once short-circuited a
-        NOC synthetic probe (a signed `BCNOC1` in any of the four carriers) to a mechanical ack before
-        the claim; that marker is signed over its nonce alone, so a copy in anyone's item made a real
-        item acked and never seen. The probe travels only on the router's synthetic route now, so
-        every item here is either the agent's own or claimed and engaged.
+        **No item is answered without the model** (issue #955): every item here is either the agent's
+        own or claimed and engaged, and nothing in an item's words changes that.
 
         **Never crash the wake (B2).** Both platform-touching steps degrade instead of
         raising: a refused post (`self._post` — the provider-failure report) is logged and the loop
@@ -3102,7 +3095,6 @@ class WakeAgent:
             self._observe(
                 _dialogue_of(item, kind),
                 narration,
-                marked=self._marked(item, kind),
                 item=uuid,
                 task_instructions=_instructions_of(item, kind),
                 kind=kind,
@@ -3473,7 +3465,7 @@ class WakeAgent:
         assistant: str,
         *,
         seeded: bool = False,
-        marked: bool = False,
+        withheld: int = 0,
         item: str | None = None,
         task_instructions: str | None = None,
         kind: str | None = None,
@@ -3524,11 +3516,12 @@ class WakeAgent:
           into memory and no exchange is skipped for what it holds: the strip above is a mining
           rule about the harness's own words, never about a secret.
 
-        - **A marked real wake is not handed to memory at all** (``marked``, issue #950): the NOC's
-          own verification wake, recognised by a verified `BCNOC2` marker bound to this timeline and
-          to the message's author (`_marked`). The caller decides it from the items the turn answered, never from text, and
-          one INFO line says so, ``memory op=observe result=skipped reason=marked``. A batch with
-          any unmarked message in it is mined whole.
+        - **A message whose handling turns automatic memory off is not handed over** (issue #1118):
+          ``withheld`` is how many characters of such messages the turn answered, and ``user`` never
+          holds them. With nothing else in the turn the whole exchange is skipped, the reply
+          included; beside other messages, those and the reply are filed. Either way one INFO line
+          says so, ``memory op=observe result=skipped reason=auto_memory_off``. The caller decides it
+          from the items, never from text, and the rule is the same for every provider.
 
         Fires after each real exchange (never on a self-skip — that never reaches here), and
         before the turn for a first wake's seeded backlog, which says so
@@ -3539,18 +3532,19 @@ class WakeAgent:
         """
         if self.memory_provider is None:
             return
-        if marked:
+        if withheld:
             _log.info(
                 "memory %s",
                 kv(
                     op="observe",
                     result="skipped",
-                    reason="marked",
+                    reason="auto_memory_off",
                     timeline=self.timeline_uuid,
-                    chars=len(user) + len(assistant),
+                    chars=withheld if user else withheld + len(assistant),
                 ),
             )
-            return
+            if not user:
+                return
         user = strip_injected(user)
         assistant = "" if self._degraded else strip_injected(assistant)
         if not (user.strip() or assistant.strip()):
@@ -3589,7 +3583,7 @@ class WakeAgent:
         forgotten — live on `@fred`, where the agent acknowledged a codename in one timeline and
         could not recall it in the next.
 
-        Each message is observed as **its own user-only exchange**, rendered by `_dialogue_of`
+        Each message is observed as **its own user-only exchange**, rendered by `_filed`
         exactly as it would have been had it arrived as an item of its own, so a seeded message
         and a live one land in the palace in one shape, and a long backlog does not become one
         exchange cut into slices across message boundaries. The agent's **own** posts stay out,
@@ -3615,11 +3609,12 @@ class WakeAgent:
         if self.memory_provider is None:
             return
         for message in self._seeded_peers(seeded)[-DEFAULT_CONTEXT_MESSAGES:]:
+            dialogue, withheld = self._filed([message])
             self._observe(
-                _dialogue_of(message, _MESSAGES),
+                dialogue,
                 "",
                 seeded=True,
-                marked=self._marked(message, _MESSAGES),
+                withheld=withheld,
                 item=_uuid_of(message),
                 kind=_MESSAGES,
             )
@@ -3688,41 +3683,39 @@ class WakeAgent:
         """Whether an item was authored by this agent — the actor self-filter's test."""
         return item.user.uuid == self.me_uuid
 
-    def _marked(self, item: object, kind: str) -> bool:
-        """Whether `item` carries a verified `BCNOC2` marker for this timeline (issue #950).
+    def _is_test(self, message: object) -> bool:
+        """Whether this message's handling turns its automatic filing off (`_handling`, issue #1118).
 
-        A **marked real wake**: the NOC's own verification wake (a roll, a move, a check on demand,
-        basecradle-noc#1636), which runs as any other wake, model included, and is not handed to
-        memory (`_observe`). Off unless `NOC_PROBE_SECRET` was provisioned (set and non-empty, so a
-        blank env var never verifies against an empty key): with no secret nothing verifies, and a
-        marked item is an ordinary one.
-
-        **A message only.** The NOC posts the marker only in the body of a real platform message, so
-        a task's instructions, a webhook payload and an asset's description are never read for it:
-        each is a field someone who has seen a marker could paste it into, and nothing needs them.
-        The marker is bound to this timeline and to the message's author, as the platform asserts it
-        (`_probe.marked_payload`), so a copy in a message on any other timeline, or in a message by
-        anyone else on this one, is an ordinary message, mined like any other.
+        Asked per message, by its own uuid, because a wake answers every unseen message on its
+        timeline whatever delivery woke it. Messages only: the platform gives no other item handling.
         """
-        if kind != _MESSAGES or not self.probe_secret:
+        uuid = _uuid_of(message)
+        if uuid is None:
             return False
-        author = getattr(getattr(item, "user", None), "uuid", None)
-        if not author:
-            return False  # no author to bind to, so nothing can verify: an ordinary message
-        secret = self.probe_secret.reveal()
-        body = item.content.body or ""
-        return verify_marked(body, secret, self.timeline_uuid, author) is not None
+        if uuid not in self._tests:
+            self._tests[uuid] = auto_memory_off(
+                self.handling_dir, uuid, timeline=self.timeline_uuid
+            )
+        return self._tests[uuid]
 
-    def _turn_marked(self, turn: Message, item: object, kind: str) -> bool:
-        """Whether a recovered turn (a resume, a stall) was a marked real wake and nothing else.
+    def _shown(self, messages: list[object]) -> str:
+        """A batch as the model reads it: `_render_batch`, with each test's notice on the next line."""
+        return "\n".join(
+            f"{_incoming_text(message)}\n{TEST_NOTICE}"
+            if self._is_test(message)
+            else _incoming_text(message)
+            for message in messages
+        )
 
-        Only a turn that records it carried this one item: a recovered message turn may have
-        answered a whole batch, whose mates are known here only by uuid, so their markers cannot be
-        read and the turn is mined, as an unmarked one is. A turn persisted before turns recorded
-        their items says nothing about its mates, so it is mined too. Mining a marked wake costs one
-        drawer; not mining a real message would cost a memory.
+    def _filed(self, messages: list[object]) -> tuple[str, int]:
+        """What memory may file of a batch, and how many characters its messages' handling left out.
+
+        The messages with no such handling, rendered as dialogue: a test beside a real message never
+        costs the agent the real one, and the test's own words stay out, as its notice said.
         """
-        return list(turn.items or []) == [item.content.uuid] and self._marked(item, kind)
+        tests = [message for message in messages if self._is_test(message)]
+        kept = [message for message in messages if not self._is_test(message)]
+        return _render_batch(kept), len(_render_batch(tests))
 
     # --- the first wake: infer a high-water mark from the timeline ------------
 
@@ -3760,7 +3753,10 @@ class WakeAgent:
         if not _has_conversation(session):
             seeded = list(reversed(context))  # oldest-first into history
             for message in seeded:
-                session.history.append(_as_turn(message, self.me_uuid))
+                turn = _as_turn(message, self.me_uuid)
+                if not self._is_own(message):
+                    turn.content = self._shown([message])  # with its notice, if it is a test
+                session.history.append(turn)
         self._observe_seeded(seeded)  # before the turn: `send` persists the seed (see there)
         posted = self._respond(session, to_reply, backlog=self._seeded_peers(seeded))
         # Close out the first wake by baselining the mark to `recent[0]` — but only when `_respond`
@@ -3971,10 +3967,11 @@ class WakeAgent:
         # silence-default the most valuable exchange to remember can be exactly the one that
         # produced no reply — a peer states a fact in passing, the agent rightly says nothing, and
         # the fact must still be recallable from another timeline a month later.
+        dialogue, withheld = self._filed(batch)
         self._observe(
-            _render_batch(batch),
+            dialogue,
             narration,
-            marked=all(self._marked(message, _MESSAGES) for message in batch),
+            withheld=withheld,
             item=_uuid_of(batch[-1]),  # a batch is named by its newest message (issue #1011)
             kind=_MESSAGES,
             cut_off=truncated_turn,
@@ -4022,8 +4019,7 @@ class WakeAgent:
 
         Returns the peer messages it claimed. Reused by the initial gather and by every re-read
         (`_fetch_fresh`) during Loop 1 settle and Loop 2 rebuild, so the claiming/ledger
-        invariants are identical on every read. A `BCNOC1` marker in a body is ordinary content
-        (issue #955): the message is claimed and answered like any other.
+        invariants are identical on every read.
         """
         peers: list[object] = []
         ledger = self._ledger[_MESSAGES]
@@ -4385,7 +4381,7 @@ class WakeAgent:
             )
             self._degraded = False
             try:
-                brief = self._wake_brief(query=rendered)  # named first — see `_engage`
+                brief = self._wake_brief(query=without_notice(rendered))  # first — see `_engage`
                 narration = session.resume(turn, brief=brief, brief_sections=self._brief_sections)
             except EngineError as error:
                 narration = self._stuck_note(error)
@@ -4397,11 +4393,13 @@ class WakeAgent:
             # A resumed **message** turn is mined from `rendered`, not from the item: the dead
             # wake's turn may have carried a *batch* (`_render_batch`), and mining the one item
             # that owned the claim would forget the peers it was answered alongside. That
-            # rendering is already dialogue — every other kind's is not (`_dialogue_of`).
+            # rendering is already dialogue, unless the turn says otherwise (`Message.dialogue`) —
+            # every other kind's is not (`_dialogue_of`).
+            dialogue, withheld = _turn_filed(turn, item, kind, rendered)
             self._observe(
-                rendered if kind == _MESSAGES else _dialogue_of(item, kind),
+                dialogue,
                 narration,
-                marked=self._turn_marked(turn, item, kind),
+                withheld=withheld,
                 item=_turn_item(turn, item, kind),
                 task_instructions=_instructions_of(item, kind),
                 kind=kind,
@@ -4658,10 +4656,11 @@ class WakeAgent:
             return _PENDING
         if mine:
             rendered = turn.content or text(item)
+            dialogue, withheld = _turn_filed(turn, item, kind, rendered)
             self._observe(
-                rendered if kind == _MESSAGES else _dialogue_of(item, kind),
+                dialogue,
                 "",
-                marked=self._turn_marked(turn, item, kind),
+                withheld=withheld,
                 item=_turn_item(turn, item, kind),
                 task_instructions=_instructions_of(item, kind),
                 kind=kind,
@@ -5117,7 +5116,7 @@ class WakeAgent:
         anchor = _uuid_of(batch[0])
         builds = 0
         while True:
-            rendered = _render_batch(batch)
+            rendered = self._shown(batch)
             # Re-arm per build, not per wake: a rebuild reads a *different* batch (a message landed
             # mid-generation), so "was this addressed to me, and have I acted?" has to be re-asked of
             # the text the model is actually about to read. Arming also resets the one-shot nudge, so
@@ -5192,13 +5191,20 @@ class WakeAgent:
         """
         self._degraded = False
         items = [uuid for uuid in (_uuid_of(message) for message in batch) if uuid is not None]
+        # Kept on the turn only when it differs from what is shown: a wake that finishes this turn
+        # later has the transcript, and may no longer have the batch or its handling (issue #1118).
+        dialogue, withheld = self._filed(batch)
         if anchor is not None:
             self.keys.begin(session, timeline=self.timeline_uuid, anchor=anchor)
         else:
             self.keys.clear()  # nothing to anchor on — see `_engage`; never key to a stale anchor
         try:
             narration = session.send(
-                text, brief=brief, brief_sections=self._brief_sections, items=items
+                text,
+                brief=brief,
+                brief_sections=self._brief_sections,
+                items=items,
+                dialogue=dialogue if withheld else None,
             )
         except EngineError as error:
             narration = self._stuck_note(error)
@@ -5835,6 +5841,19 @@ def _turn_item(turn: Message, item: object, kind: str) -> str | None:
     if kind == _MESSAGES and turn.items:
         return turn.items[-1]
     return _uuid_of(item)
+
+
+def _turn_filed(turn: Message, item: object, kind: str, rendered: str) -> tuple[str, int]:
+    """What memory may file of a recovered turn, and how much handling left out (`_filed`).
+
+    Read off the turn, which recorded it when it was sent (`Message.dialogue`): its batch-mates are
+    known here only by uuid, and their words only from ``rendered``, the turn as the model read it.
+    """
+    if kind != _MESSAGES:
+        return _dialogue_of(item, kind), 0
+    if turn.dialogue is None:
+        return rendered, 0
+    return turn.dialogue, len(rendered) - len(turn.dialogue)  # its notices counted with it
 
 
 def _render_batch(messages: list[object]) -> str:

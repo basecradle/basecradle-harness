@@ -14,7 +14,6 @@ fixed fiction: Nova Digital (``nova``, AI) is the agent; John Doe (``john``).
 
 import base64
 import contextlib
-import hmac
 import io
 import json
 import logging
@@ -25,7 +24,6 @@ import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,6 +40,7 @@ from basecradle_harness import (
     ClaimStore,
     Harness,
     MarkStore,
+    MemoryProvider,
     Message,
     MessagesTool,
     Policy,
@@ -2787,35 +2786,29 @@ def test_main_returns_nonzero_on_missing_provider_config(platform, wake_env, mon
     assert main(["--timeline", TIMELINE_UUID]) == 1
 
 
-# --- a BCNOC1 in a platform item is ordinary content (issue #955) -----------
+# --- an old NOC marker in a platform item is ordinary content (issues #955, #1118) ---
 #
-# The harness once acked a signed `BCNOC1` (the NOC's synthetic probe) found in a message, a task, a
-# webhook event or an asset, before the model. The marker is signed over its nonce alone, so a copy
-# of one valid marker in anyone's item made a real item acked and never seen. The probe travels only
-# on the router's synthetic route now, so a valid `BCNOC1` here is, by construction, a copy: it is
-# claimed, answered by the model, and mined, like any other content.
+# The harness once acked a signed `BCNOC1` before the model, and left the exchange of a signed `BCNOC2`
+# out of memory. Nothing in an item's words changes how it is handled any more: a message's handling
+# travels beside it (`tests/test_handling.py`). So a marker line is claimed, answered by the model, and
+# mined, like any other text.
 
-PROBE_SECRET = "noc-probe-secret-do-not-use-in-prod"
-PROBE_NONCE = "0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d"
-
-#: The pinned vector basecradle-noc#1648 confirmed verifies against the pre-#955 `verify_probe`; the
-#: NOC pins the same string on its side. A test value, never a real secret.
-VECTOR_SECRET = "basecradle-noc#1648 vector secret"
 VECTOR = (
     "BCNOC1 0123456789abcdef0123456789abcdef "
-    "a69dfb14e7c8e3bb16cdc2e81448dfdc4955fe3c9be963458c8fb889f273886b"
+    "a69dfb14e7c8e3bb16cdc2e81448dfdc4955fe3c9be963458c8fb889f273886b\n"
+    "BCNOC2 0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d "
+    "3440fafd154ebf299e6873ae65d8bb85d6917c469ce41a99ab05e7f759cb2008"
 )
 
 
-def probe_marker(nonce=PROBE_NONCE, secret=PROBE_SECRET):
-    """A correctly-signed BCNOC1 marker line (mirrors basecradle-noc's marker.mint)."""
-    sig = hmac.new(secret.encode(), f"BCNOC1 {nonce}".encode(), sha256).hexdigest()
-    return f"BCNOC1 {nonce} {sig}"
+class _Mined(MemoryProvider):
+    """Records every exchange it is handed to mine."""
 
+    def __init__(self):
+        self.observed = []
 
-def test_the_pinned_vector_is_a_valid_bcnoc1():
-    """The vector is genuinely signed, so the carrier tests below prove a *valid* one is ordinary."""
-    assert probe_marker("0123456789abcdef0123456789abcdef", VECTOR_SECRET) == VECTOR
+    def observe(self, exchange):
+        self.observed.append(exchange)
 
 
 def agent_mark(tmp_path, kind):
@@ -2851,34 +2844,22 @@ def _serve_asset_carrier(platform, tmp_path):
     [_serve_message_carrier, _serve_task_carrier, _serve_event_carrier, _serve_asset_carrier],
     ids=["message", "task", "webhook_event", "asset_description"],
 )
-def test_a_valid_bcnoc1_in_a_platform_item_is_ordinary_content(platform, tmp_path, serve):
-    """Claimed, answered by the model, mined, and settled — and no `BCNOC1-ACK` is posted."""
+def test_an_old_noc_marker_in_a_platform_item_is_ordinary_content(
+    platform, tmp_path, monkeypatch, serve
+):
+    """Claimed, answered by the model, mined, and settled, whatever secret the box still holds."""
+    monkeypatch.setenv("NOC_PROBE_SECRET", "noc-probe-secret-do-not-use-in-prod")
     kind, uuid, recorded = serve(platform, tmp_path)
     memory = _Mined()
-    agent, provider = build_wake(tmp_path, probe_secret=VECTOR_SECRET, memory_provider=memory)
+    agent, provider = build_wake(tmp_path, memory_provider=memory)
 
     agent.wake()
 
     assert len(provider.prompts) == 1 and VECTOR in provider.prompts[0]  # the model read it
     assert len(_posts(platform)) == 1  # the agent's own reply, through its tool
-    assert not any(body.startswith("BCNOC1-ACK") for body in _posts(platform))
     assert [VECTOR in exchange.user for exchange in memory.observed] == [True]  # mined
     assert ClaimStore(tmp_path).read(TIMELINE_UUID, uuid, kind=kind).phase == "done"  # claimed
     assert recorded()  # and recorded, so the next wake does not read it again
-
-
-def test_a_bcnoc1_is_ordinary_with_or_without_a_secret(platform, tmp_path):
-    """No secret, a blank one, or the right one: the marker is the same ordinary text."""
-    body = probe_marker()
-    for secret in (None, "", PROBE_SECRET):
-        home = tmp_path / repr(secret)
-        home.mkdir()
-        serve_messages(platform, page(message(uuid=M0, body=body)))
-        agent, provider = build_wake(home, probe_secret=secret)
-
-        agent.wake()
-
-        assert provider.prompts == [f"[2026-06-04T00:00:00.000Z] john: {body}"]
 
 
 # --- the persistent Turn-0 brief (Phase 2 · Group 3) -------------------------
@@ -4568,20 +4549,6 @@ def test_a_task_only_wake_does_not_pace(platform, tmp_path):
     agent.wake()
 
     assert sleep.calls == []  # the task path never routes through the paced message reply
-
-
-def test_a_bcnoc1_from_an_ai_peer_is_paced_like_any_other_message(platform, tmp_path):
-    """No pacing exemption for a marker (issue #955): a `BCNOC1` is ordinary content, read-paced."""
-    body = f"NOC message-seam probe — please disregard.\n{probe_marker()}"
-    serve_messages(platform, page(peer_ai_message(uuid=M0, body=body)))
-    pacer, sleep = _pacer()
-    agent, provider = build_wake(tmp_path, pacer=pacer, probe_secret=PROBE_SECRET)
-
-    agent.wake()
-
-    assert sleep.calls != []  # read-paced, as any peer AI message is
-    assert len(provider.prompts) == 1  # and answered by the model
-    assert not any(body.startswith("BCNOC1-ACK") for body in _posts(platform))
 
 
 def test_pacing_never_crashes_the_wake_on_a_bad_timestamp(platform, tmp_path):
@@ -6806,229 +6773,6 @@ def test_an_undecodable_claim_reads_as_done_and_never_fails_the_wake(platform, t
 
     assert len(agent.wake()) == 1
     assert any("Unreadable claim record" in r.getMessage() for r in caplog.records)
-
-
-# --- BCNOC2: a marked real wake is answered and not mined (issue #950) ---------------------------
-#
-# The NOC's own verification wake (basecradle-noc#1636) carries a BCNOC2 marker signed for the
-# timeline it is posted on. The wake runs as any other, model and reply included, and posts no
-# mechanical ack; the only difference is that the exchange is never handed to memory. Anything
-# that does not verify (forged, signed for another timeline, no secret on the box) is an ordinary
-# message, mined like any other. Only a message's body is read for it.
-
-from basecradle_harness import MemoryProvider  # noqa: E402
-
-OTHER_TIMELINE = "019e7750-66ee-7f53-829f-13a8a710b6db"
-
-
-def marked_marker(nonce=PROBE_NONCE, secret=PROBE_SECRET, timeline=TIMELINE_UUID, author=JOHN_UUID):
-    """A BCNOC2 line signed over "BCNOC2 <timeline> <author> <nonce>" (mirrors the NOC's mint).
-
-    The fixtures' messages are John's, so John is the author a marker is good for by default.
-    """
-    signed = f"BCNOC2 {timeline} {author} {nonce}".encode()
-    return f"BCNOC2 {nonce} {hmac.new(secret.encode(), signed, sha256).hexdigest()}"
-
-
-class _Mined(MemoryProvider):
-    """Records every exchange it is handed to mine."""
-
-    def __init__(self):
-        self.observed = []
-
-    def observe(self, exchange):
-        self.observed.append(exchange)
-
-
-def _marked_wake(tmp_path, **kwargs):
-    memory = _Mined()
-    agent, provider = build_wake(tmp_path, memory_provider=memory, **kwargs)
-    return agent, provider, memory
-
-
-def test_a_marked_real_wake_is_answered_and_not_mined(platform, tmp_path, caplog):
-    body = f"NOC verification: post one message containing ok.\n{marked_marker()}"
-    serve_messages(platform, page(message(uuid=M0, body=body)))
-    agent, provider, memory = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-
-    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        posted = agent.wake()
-
-    assert provider.prompts == [f"[2026-06-04T00:00:00.000Z] john: {body}"]  # the model ran
-    assert _posts(platform) == ["Hello, John."]  # the agent's own reply, and no mechanical ack
-    assert len(posted) == 1
-    assert memory.observed == []
-    skipped = [r.getMessage() for r in caplog.records if "reason=marked" in r.getMessage()]
-    assert len(skipped) == 1
-    assert f"timeline={TIMELINE_UUID}" in skipped[0]
-    assert skipped[0].startswith("memory op=observe result=skipped reason=marked")
-    assert agent.marks.get(TIMELINE_UUID) == M0  # settled like any other answered message
-
-
-@pytest.mark.parametrize(
-    ("marker", "secret"),
-    [
-        (f"BCNOC2 {PROBE_NONCE} {'0' * 64}", PROBE_SECRET),  # forged
-        (marked_marker(timeline=OTHER_TIMELINE), PROBE_SECRET),  # a real one, from elsewhere
-        (marked_marker(author=PEER_AI_UUID), PROBE_SECRET),  # a real one, pasted by John
-        (marked_marker(), None),  # no secret on this box
-        (marked_marker(), ""),  # a blank secret
-    ],
-    ids=["forged", "another-timeline", "another-author", "no-secret", "blank-secret"],
-)
-def test_a_marker_that_does_not_verify_is_an_ordinary_message(platform, tmp_path, marker, secret):
-    serve_messages(platform, page(message(uuid=M0, body=f"Please remember this. {marker}")))
-    agent, provider, memory = _marked_wake(tmp_path, probe_secret=secret)
-
-    agent.wake()
-
-    assert len(provider.prompts) == 1
-    assert _posts(platform) == ["Hello, John."]
-    assert len(memory.observed) == 1
-    assert marker in memory.observed[0].user
-
-
-@pytest.mark.parametrize("marked_newest", [False, True])
-def test_a_batch_with_one_unmarked_message_is_mined_whole(platform, tmp_path, marked_newest):
-    """The forbidden harm is a real message forgotten, so a mixed turn is mined, in either order."""
-    MarkStore(tmp_path).set(TIMELINE_UUID, PRIOR)
-    bodies = ["My birthday is March 3.", f"NOC check. {marked_marker()}"]
-    if marked_newest:
-        bodies.reverse()
-    serve_messages(
-        platform,
-        page(message(uuid=M1, body=bodies[0]), message(uuid=M0, body=bodies[1])),
-    )
-    agent, _, memory = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-
-    agent.wake()
-
-    assert len(memory.observed) == 1
-    assert "My birthday is March 3." in memory.observed[0].user
-
-
-def test_a_marked_message_in_a_seeded_backlog_is_not_mined_and_the_rest_is(platform, tmp_path):
-    serve_messages(
-        platform,
-        page(
-            message(uuid=M1, body="what did we decide?"),
-            message(uuid=M0, body=f"NOC check. {marked_marker()}"),
-        ),
-    )
-    agent, _, memory = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-
-    agent.wake()
-
-    mined = [e.user for e in memory.observed]
-    assert any("what did we decide?" in user for user in mined)
-    assert not any("BCNOC2" in user for user in mined)
-
-
-def test_a_marker_outside_a_message_body_is_never_read(platform, tmp_path):
-    """The NOC posts BCNOC2 only in a message; any other carrier is surface nothing needs."""
-    instructions = f"NOC task check: post ok.\n{marked_marker()}"
-    serve_messages(platform, page())
-    serve_tasks(platform, task_page(task(uuid=T0, instructions=instructions)))
-    agent, provider, memory = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-
-    agent.wake()
-
-    assert len(provider.prompts) == 1 and instructions in provider.prompts[0]
-    assert len(memory.observed) == 1
-    for kind, carrier in (
-        (wake_module._TASKS, {"instructions": marked_marker()}),
-        (wake_module._EVENTS, {"payload": marked_marker()}),
-        (wake_module._ASSETS, {"description": marked_marker()}),
-    ):
-        item = SimpleNamespace(
-            user=SimpleNamespace(uuid=JOHN_UUID), content=SimpleNamespace(**carrier)
-        )
-        assert agent._marked(item, kind) is False
-    marked_message = SimpleNamespace(
-        user=SimpleNamespace(uuid=JOHN_UUID), content=SimpleNamespace(body=marked_marker())
-    )
-    assert agent._marked(marked_message, wake_module._MESSAGES) is True
-
-
-def test_a_check_message_carrying_several_agents_lines_marks_each(platform, tmp_path):
-    """Every line is verified on its own, so the line for another agent never hides this one's."""
-    others = marked_marker(secret="another-agents-secret", nonce="ffff")
-    body = f"NOC check for two agents.\n{others}\n{marked_marker()}"
-    serve_messages(platform, page(message(uuid=M0, body=body)))
-    agent, _, memory = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-
-    agent.wake()
-
-    assert memory.observed == []
-
-
-@pytest.mark.parametrize("marked_first", [True, False])
-def test_a_resumed_turn_is_marked_only_when_it_carried_that_one_item(
-    platform, tmp_path, marked_first, caplog
-):
-    """End to end on the resume path: a dead marked turn alone is not mined; with a mate it is."""
-    marked_body = f"NOC check. {marked_marker()}"
-    alone = marked_first
-    items = [M0] if alone else [M0, M1]
-    listed = [message(uuid=M0, body=marked_body)]
-    if not alone:
-        listed.insert(0, message(uuid=M1, body="My birthday is March 3."))
-    serve_messages(platform, page(*listed))
-    crashed_wake_owning(tmp_path, *items)
-    session = Harness(CountingProvider(), home=tmp_path).session(f"timeline:{TIMELINE_UUID}")
-    session.history.append(Message(role="user", content="[t] john: the turn", items=items))
-    session.history.append(
-        Message.assistant(tool_calls=[ToolCall(id="c1", name="noop", arguments={})])
-    )
-    session.history.append(Message.tool(tool_call_id="c1", content="ok"))
-    session._save()
-    memory = _Mined()
-    agent, _ = build_wake(
-        tmp_path,
-        CountingProvider(speak=False),
-        memory_provider=memory,
-        probe_secret=PROBE_SECRET,
-    )
-
-    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        agent.wake()
-
-    assert any("resuming" in r.getMessage() for r in caplog.records)  # the resume path ran
-    assert len(memory.observed) == (0 if alone else 1)
-    assert any("reason=marked" in r.getMessage() for r in caplog.records) is alone
-
-
-def test_a_bcnoc1_beside_the_marked_wake_is_an_ordinary_mined_message(platform, tmp_path):
-    """The secret that verifies a `BCNOC2` verifies no `BCNOC1` (issue #955)."""
-    serve_messages(platform, page(message(uuid=M0, body=probe_marker())))
-    agent, provider, memory = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-
-    agent.wake()
-
-    assert provider.prompts == [f"[2026-06-04T00:00:00.000Z] john: {probe_marker()}"]
-    assert _posts(platform) == ["Hello, John."]
-    assert len(memory.observed) == 1
-
-
-def test_a_recovered_turn_counts_as_marked_only_when_it_carried_that_one_item(platform, tmp_path):
-    """A resumed or stalled turn may have answered a batch whose mates are known only by uuid."""
-    agent, _, _ = _marked_wake(tmp_path, probe_secret=PROBE_SECRET)
-    item = SimpleNamespace(
-        user=SimpleNamespace(uuid=JOHN_UUID), content=SimpleNamespace(uuid=M0, body=marked_marker())
-    )
-    alone = Message.user(content="x")
-    alone.items = [M0]
-    batch = Message.user(content="x")
-    batch.items = [M1, M0]
-    legacy = Message.user(content="x")  # a turn persisted before turns recorded their items
-    no_author = SimpleNamespace(
-        user=SimpleNamespace(uuid=None), content=SimpleNamespace(uuid=M0, body=marked_marker())
-    )
-
-    assert agent._turn_marked(alone, item, wake_module._MESSAGES) is True
-    assert agent._turn_marked(legacy, item, wake_module._MESSAGES) is False  # its mates unknown
-    assert agent._turn_marked(batch, item, wake_module._MESSAGES) is False
-    assert agent._marked(no_author, wake_module._MESSAGES) is False
 
 
 def test_a_turn_without_uuids_is_found_by_its_whole_rendering():

@@ -484,7 +484,7 @@ What the request the model is about to read is made of, in characters, summing e
 
 #### `memory`
 
-One line for each memory operation other than a recall's report. The wake writes `op=recall` and `op=observe` here when the provider's hook fails, and `op=observe result=skipped reason=marked` for a marked real wake it did not hand to memory. The `mempalace` adapter writes one `op=observe` line for each exchange its door decides on, and one `op=refile` line at the start of a wake that found records left unfiled.
+One line for each memory operation other than a recall's report. The wake writes `op=recall` and `op=observe` here when the provider's hook fails, and `op=observe result=skipped reason=auto_memory_off` for an exchange, or the part of one, that a message's handling keeps out of memory. The `mempalace` adapter writes one `op=observe` line for each exchange its door decides on, and one `op=refile` line at the start of a wake that found records left unfiled.
 
 ```text
 INFO memory op=observe provider=mempalace timeline=019f6e71-2a12-7b69-a204-0fec1497b9c2 pieces=1 attempts=1
@@ -500,7 +500,7 @@ INFO memory op=refile provider=mempalace records=2 filed=2 skipped=0 busy=0 fail
 | `result` | How it ended, where it did not simply succeed: `failed`, `skipped`, `unfile_failed`, `busy` (the palace stayed locked past the retry; the next wake files it) or `held` (a reply cut off at its output budget, kept unfiled while a resume can still finish it). `failed` is a `WARNING`; the rest are `INFO`. |
 | `provider` | The memory software. Absent on the wake's own guard line and on `op=palace-binding`. |
 | `surface` | As on [`llm end`](#llm-end). |
-| `reason` | `marked`, `already_filed`, `near_copy` (a recurring task's reply too close to the last one filed for it), `cut_off`, `no_resume` (a held reply filed with its marker line, because nothing can resume its turn any more), or the MemPalace adapters' own slugs. |
+| `reason` | `auto_memory_off` (the message's handling carries `agent_auto_memory: false`; `chars` is the size of what was left out, which on a turn a later wake finishes includes the notice under each message), `already_filed`, `near_copy` (a recurring task's reply too close to the last one filed for it), `cut_off`, `no_resume` (a held reply filed with its marker line, because nothing can resume its turn any more), or the MemPalace adapters' own slugs. |
 | `keys` | The field names of an error envelope MemPalace returned. |
 | `type` | The type of an answer that was not a mapping. |
 | `palace` | The palace path bound. |
@@ -517,6 +517,14 @@ INFO memory op=refile provider=mempalace records=2 filed=2 skipped=0 busy=0 fail
 | `left` | Of those, not tried this wake because the palace was busy. |
 | `held` | Of those, cut-off replies whose turn can still be resumed. |
 | `near_copy` | Of those, held task replies nothing can resume that the door set aside as near-copies. |
+
+#### `handling unreadable`
+
+A `WARNING` for a message whose handling record the wake found and could not use: not readable, not JSON, not an object, or an `agent_auto_memory` that is neither `true` nor `false`. The message is treated as having none, so its exchange is filed.
+
+| Field | Meaning |
+|---|---|
+| `item`, `timeline`, `error` | As in [Fields](../telemetry/contract.md#fields). |
 
 #### `memory threshold`
 

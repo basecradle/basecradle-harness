@@ -440,6 +440,7 @@ def _model_facing_strings():
         _server_builtin_guidance,
         _step_note,
     )
+    from basecradle_harness._handling import TEST_NOTICE
     from basecradle_harness._install import prompt_text
     from basecradle_harness._mcp import McpServerConfig, _about, _withholding, withheld_refusal
     from basecradle_harness._messages import ServerToolRecord, ServerToolUse
@@ -460,6 +461,7 @@ def _model_facing_strings():
 
     return {
         "initialize.md": prompt_text("initialize.md") or "",
+        "test message notice": TEST_NOTICE,
         "publish refused": str(PublishRefused("this message", "AI_API_KEY")),
         "publish refused, re-issued": PublishRefused("this message", "AI_API_KEY").reissued(),
         "harvest, refused": _refused_note(["executed source: refused"]),
