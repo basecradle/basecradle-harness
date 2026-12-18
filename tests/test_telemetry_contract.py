@@ -1714,7 +1714,9 @@ def test_the_cost_unpriced_vocabulary_is_the_contracts_and_every_gap_speaks_it(r
     ]
     assert gaps  # the scenarios render gaps, so this check reads real lines
     for line in gaps:
-        assert line.fields["charge"] in UNPRICED_CHARGES, line.message
+        # A fee an MCP server stated with no kind, or not in the contract's shape, names no charge
+        # (issue #1116): the field is left out, never filled with a word the page does not have.
+        assert line.fields.get("charge", "tokens") in UNPRICED_CHARGES, line.message
         assert line.fields["reason"] in UNPRICED_REASONS, line.message
 
 

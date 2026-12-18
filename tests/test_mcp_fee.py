@@ -176,6 +176,7 @@ _MALFORMED = {
     "a string cost": {"provider": "exa", "cost": "0.005"},
     "a negative cost": {"provider": "exa", "cost": -0.005},
     "a cost that is not finite": {"provider": "exa", "cost": float("nan")},
+    "a cost no float can hold": {"provider": "exa", "cost": 10**400},
     "a boolean cost": {"provider": "exa", "cost": True},
     "a cost beside a gap": {"provider": "exa", "cost": 0.005, "cost_gap": "not_reported"},
     "neither a cost nor a gap": {"provider": "exa", "kind": "search.web"},
@@ -232,3 +233,14 @@ def test_the_model_never_sees_the_fee(tmp_path, caplog):
     sent = repr(after)
     for word in (FEE_KEY, "_meta", "0.0049", "cost"):
         assert word not in sent, word
+
+
+def test_one_wake_states_each_providers_gap_once(caplog):
+    """The gap ledger a wake's MCP tools share keys on the provider: two vendors, two lines."""
+    from basecradle_harness._observability import GapLedger
+
+    gaps = GapLedger()
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        for provider in ("exa", "brave", "exa", "brave"):
+            gaps.state(provider=provider, charge="search", reason="unpriced_tier")
+    assert [line["provider"] for line in _unpriced(caplog)] == ["exa", "brave"]

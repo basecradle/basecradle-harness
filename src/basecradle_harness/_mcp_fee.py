@@ -133,5 +133,15 @@ def _read(statement: Any) -> StatedFee:
 
 
 def _is_number(value: Any) -> bool:
-    """A real, finite number: never a bool, a string, ``nan`` or an infinity."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    """A real, finite number a dollar can be: never a bool, a string, ``nan`` or an infinity.
+
+    JSON decodes a long run of digits to a Python ``int`` of any size, which no float can hold:
+    ``math.isfinite`` raises on it, and so would every formatter downstream, so it is refused here
+    rather than let it fail a call that worked.
+    """
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
