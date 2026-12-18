@@ -869,4 +869,5 @@ def test_each_rerank_calls_lines_reach_stderr_at_info_marked_a_health_check(
     assert all(line.startswith("INFO llm ") for line in calls), calls
     assert all(" source=health_check" in line for line in calls), calls
     assert any(line.startswith("INFO llm end provider=") for line in calls), calls
-    assert not [line for line in err.splitlines() if line.startswith("INFO memory recall")]
+    # Below the floor only the check's own `llm` lines pass: no recall, and no HTTP client's request.
+    assert [line for line in err.splitlines() if line.startswith("INFO ")] == calls, err

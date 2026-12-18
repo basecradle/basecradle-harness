@@ -14,7 +14,7 @@ This page holds what is the BaseCradle Harness's alone: how it writes a line, th
 ## How It Writes a Line
 
 - **Every value goes through `kv`** (`_observability`), which renders it by [Values](../telemetry/contract.md#values). The BaseCradle Harness bounds every value at 240 characters, its own words included, except `unspoken`'s `text`. A structured line spelled as a format string instead fails the test.
-- **The work context is stamped, never passed.** The lines about a model call, a tool use and an unpriced charge take `timeline`, `delivery`, `step` and `source` from where the work runs: `in_wake` sets the timeline and the router's delivery id (`BASECRADLE_DELIVERY_ID`), `at_step` the engine step, and `health_check` the source. Work outside a wake carries no `timeline` or `delivery`; work outside the engine's step loop (a Turn-0 recall, the reserve summary, the re-issue of an interrupted create) carries no `step`.
+- **The work context is stamped, never passed.** The lines about a model call and a tool use take `timeline`, `delivery`, `step` and `source` from where the work runs, and an unpriced charge's takes all of them but `step`: `in_wake` sets the timeline and the router's delivery id (`BASECRADLE_DELIVERY_ID`), `at_step` the engine step, and `health_check` the source. Work outside a wake carries no `timeline` or `delivery`; work outside the engine's step loop (a Turn-0 recall, the reserve summary, the re-issue of an interrupted create) carries no `step`.
 - **Two commands are health checks** ([Health Checks](../telemetry/contract.md#health-checks)). `basecradle-harness-brain-check` runs whole inside `health_check`. `basecradle-harness-palace-check --end-to-end` runs each rerank call inside it, and those calls' `llm start` and `llm end` reach stderr at `INFO`, severity first, while the rest of the sample keeps its `WARNING` floor. A wake never writes `source=health_check`.
 - **An MCP server is told where it works.** A server the wake starts receives the wake's timeline as `BASECRADLE_TIMELINE`, beside the `BASECRADLE_DELIVERY_ID` it inherits, so a server that bills by the time it runs can name both on its own lines ([Spend and Timelines](../telemetry/contract.md#spend-and-timelines)). A value its `mcp/<name>.json` sets for itself wins.
 - **Identifiers** ([Fields](../telemetry/contract.md#fields)). `call` is one counter for the process, and so for the wake, minted by `_observability.new_call` for both heads; join on it within one wake, never across wakes. An MCP tool's `name` is the server's name from the agent's configuration and the tool's own, sanitized and cut to the grammar by `_mcp.mcp_tool_name`, with the server's case kept; `wake start`'s `mcp_servers` names each server the same way. A configured `provider` outside the slug grammar is refused wherever the configuration is read (`_basecradle.normalize_provider`), never folded. A person reads a slug by `_report._PROVIDER_LABELS`, which spells each one as [Provider Names](../telemetry/contract.md#provider-names) does; a generic vendor has no entry and reads as its slug.
@@ -89,16 +89,16 @@ The fields it adds:
 
 ### `tool end`
 
-- **The verdict is the tool's**, recorded on the run's meter and never read off its text: `_observability.tool_failed` for a result that reports a failure, an MCP server's `isError`, `tool_answered` for an answer (`status`; only `web_fetch` records one), `tool_cut` for a result cut at its limit (`cut_at`; only `shell`), and `tool_target` for what a platform tool asked for (`target`, written beside `error` on a failed run). Where a run made more than one platform call, `target` is the last one it named.
+- **The verdict is recorded on the run's meter**: `_observability.tool_failed` for a result that reports a failure, an MCP server's `isError`, `tool_answered` for an answer (`status`; only `web_fetch` records one), `tool_cut` for a result cut at its limit (`cut_at`; only `shell`), and `tool_target` for what a platform tool asked for (`target`, written beside `error` on a failed run). Where a run made more than one platform call, `target` is the last one it named.
 - **No path writes `degraded`.** A shortfall nobody should be paged for, such as a cut output, is `ok` with the field that names it.
 - **`nxdomain`** is a host DNS says does not exist (`EAI_NONAME`, or glibc's `EAI_NODATA`). A resolver that could not answer is `outcome=error reason=fetch_failed`. macOS reports a host with no network as `EAI_NONAME`; the fleet's Linux reports it as `EAI_AGAIN`.
 - **The engine's refusal of a call** is `executor=harness`, with `unknown_tool`, `withheld`, `server_side`, `elision_marker`, `invalid_arguments` or `repeated_refusal` (the same call refused with the same reason and words `_repeats.LIMIT` times in a row in this turn; a transient fault never counts). A tool that raised is `exception`.
-- **A server-side tool** is written by the adapter, one line per model call per tool, named for the capability (`web_search`, `web_fetch`, `code_execution`), never the vendor's block type.
+- **A server-side tool's line** is written by the adapter, named for the capability (`web_search`, `web_fetch`, `code_execution`), never the vendor's block type.
 - **A tool's own fee** rides this line, never the `llm end` line: an image made or edited, a recording transcribed, a grounded search, a server-side web search on a host whose price is not the vendor's own.
 
 ### `cost unpriced`
 
-- **Once per wake per gap**, per holder (an adapter or a tool, which lives as long as the wake), and the reason also rides every call or use it covers as `cost_gap`.
+- **A gap is counted per holder**: an adapter or a tool, which lives as long as the wake.
 - **`rates_unavailable`** is refuseless's alone: its price is read live from its models list. A failed read is tried again after a wait that starts at 5 seconds and doubles to 5 minutes (never shorter than four times the failed read took). Until a read answers, a call is priced from the list this process last read on the same host with the same key, if that is under an hour old. A gap the list's row decides reads the list again on the same backoff; a gap the call's own usage decides never does.
 
 ### `wake end`
@@ -472,13 +472,13 @@ What the request the model is about to read is made of, in characters, summing e
 
 | Field | Meaning |
 |---|---|
-| `tokens_in` | The vendor's own count that started compaction. Absent on `emergency=yes`. |
+| `tokens_in` | The vendor's own count that started compaction. Absent on `emergency=true`. |
 | `limit`, `limit_source` | As on [`context limit`](#context-limit). |
 | `threshold` | The token count compaction starts at. |
 | `messages` | Messages, as `before→after`. |
 | `chars` | Characters, as `before→after`. |
 | `summarized` | Messages folded into the summary. |
-| `emergency` | `yes` when compaction ran because the vendor rejected the context. |
+| `emergency` | `true` when compaction ran because the vendor rejected the context. |
 
 ### Memory
 

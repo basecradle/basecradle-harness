@@ -79,7 +79,7 @@ def _parsed(message: str, head: str) -> Line:
 #: The fields every `llm` line carries, whatever its outcome (`telemetry/contract.md` → Outcomes).
 LLM_ALWAYS = frozenset({"provider", "purpose", "model", "outcome"})
 
-#: The outcomes of an attempt the vendor answered and billed (`docs/telemetry.md` → `llm end`).
+#: The outcomes of an attempt the vendor answered and billed (`telemetry/contract.md` → Outcomes).
 BILLED = frozenset({"ok", "refused", "fallback"})
 
 

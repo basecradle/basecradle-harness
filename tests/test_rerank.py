@@ -1116,7 +1116,7 @@ def test_three_429s_exhaust_the_bound_and_fall_back_naming_the_upstream(router, 
         "reason=rate_limited",
         "provider_code=429",
         "routing_attempt=2",
-        "attempts=CoreWeave:429",
+        "routing_attempts=CoreWeave:429",
     ):
         assert field in message, message
 

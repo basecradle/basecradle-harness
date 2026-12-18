@@ -1496,7 +1496,7 @@ INFO llm start provider=openai purpose=main model=gpt-5.4-mini timeline=019e77�
 INFO llm end provider=openai purpose=main model=gpt-5.4-mini duration=3.41s tokens_in=4210 tokens_out=96 tokens_total=4306 outcome=ok timeline=019e77…6da delivery=0199…c9d step=1/24 call=1
 INFO tool start name=messages executor=harness timeline=019e77…6da delivery=0199…c9d step=1/24 call=2
 INFO posted message=019e7755…203 timeline=019e77…6da kind=tool chars=184
-INFO tool end name=messages executor=harness duration=0.09s outcome=ok timeline=019e77…6da step=1/24 call=2
+INFO tool end name=messages executor=harness duration=0.09s outcome=ok timeline=019e77…6da delivery=0199…c9d step=1/24 call=2
 INFO step 1/24: "tools=messages" (3.50s)
 INFO llm start provider=openai purpose=main model=gpt-5.4-mini timeline=019e77…6da delivery=0199…c9d step=2/24 call=3
 INFO llm end provider=openai purpose=main model=gpt-5.4-mini duration=2.02s tokens_in=4390 tokens_out=71 tokens_total=4461 outcome=ok timeline=019e77…6da delivery=0199…c9d step=2/24 call=3

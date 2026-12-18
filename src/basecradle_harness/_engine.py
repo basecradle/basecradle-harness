@@ -1264,16 +1264,17 @@ class Engine:
         error: str | None = None,
         use: ToolUse | None = None,
     ) -> str | None:
-        """The run's one `tool end` line — plus a WARNING carrying the error text when it failed.
+        """The run's one `tool end` line, a WARNING carrying the error text when it failed.
 
         Returns the line's ``reason=`` (``None`` when it said ``outcome=ok``): the one verdict on the
         run, whether the engine refused it, the tool raised, or the tool's meter recorded a failure.
 
-        The INFO line is the ledger entry (name, executor, duration, outcome — and the vendor work
-        the tool's meter recorded) that says a tool ran at all; the WARNING is what a log filter set
-        to `WARNING` and above still sees, so a tool failing in production surfaces without anyone
-        having to trawl `INFO`. The error text goes only into the WARNING — the model still receives
-        it as the tool's result, exactly as before.
+        The line is the ledger entry (name, executor, duration, outcome — and the vendor work the
+        tool's meter recorded) that says a tool ran at all. A failure with error text makes it a
+        WARNING, which a log filter set to `WARNING` and above still sees, so a tool failing in
+        production surfaces without anyone having to trawl `INFO`; the text rides it as ``error``,
+        beside the ``target`` the run asked for (`telemetry/contract.md` → ``tool end``). The model
+        still receives the text as the tool's result.
 
         A tool whose vendor call failed and that turned the failure into text for the model (every
         media tool does, so the model can read why) still failed: its meter holds the fault, so the

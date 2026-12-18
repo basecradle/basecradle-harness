@@ -131,7 +131,7 @@ _VERDICT_VALUES: dict[str, dict[str, str]] = {
         "ok": GREEN,
         "error": RED,
         "failed": RED,
-        # Done and usable with a named shortfall (issue #822): the launcher's `charge` line.
+        # Done and usable with a named shortfall (`telemetry/contract.md` → Tool Outcomes).
         "degraded": YELLOW,
         "retrying": YELLOW,
         "refused": YELLOW,
@@ -977,12 +977,14 @@ def in_health_check() -> bool:
 
 
 class HealthCheckFilter(logging.Filter):
-    """Pass a record at `floor` or above, and every record written inside `health_check`.
+    """Pass a record at `floor` or above, and the BaseCradle Harness's own records written inside
+    `health_check`.
 
     For a command that keeps its own lines quiet while a check inside it runs: the palace check holds
     its sample to WARNING, and its ``--end-to-end`` rerank calls still write their ``llm`` lines.
-    The block is read when the record is made, on the thread that made it, which is the thread the
-    `ContextVar` belongs to.
+    Another library's record below the floor stays out, inside the block or not: an HTTP client logs
+    every request it sends at INFO. The block is read when the record is made, on the thread that
+    made it, which is the thread the `ContextVar` belongs to.
     """
 
     def __init__(self, floor: int) -> None:
@@ -990,7 +992,8 @@ class HealthCheckFilter(logging.Filter):
         self.floor = floor
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.levelno >= self.floor or in_health_check()
+        ours = record.name == _log.name or record.name.startswith(f"{_log.name}.")
+        return record.levelno >= self.floor or (ours and in_health_check())
 
 
 def _work_fields() -> dict[str, str | None]:
