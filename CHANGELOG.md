@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.233.0] - 2026-12-18
+
+### Added: a tool's MCP server states its fee, and the BaseCradle Harness writes it on the tool's line (issue #1116)
+
+- **A fee an MCP server states is copied onto that call's `tool end` line.** When a `tools/call` result carries `_meta["com.basecradle/fee"]`, its `provider`, `cost`, `cost_basis`, `cost_gap`, `kind` and `count` ride the one `tool end` line the call already writes, a failed call's included (the vendor may have billed it). No second line, no new head, nothing of the BaseCradle Harness's own.
+- **A gap is handled as any other:** `cost_gap` on the line, and `cost unpriced` once per wake for each provider's gap, with the `provider` the server named and a `charge` from the family of its `kind` (none when it states no kind of search, image or audio). Untrusted statements share one such line per wake, with no `provider`.
+- **A statement not as the contract says is not trusted in part:** a `cost` that is not a finite number at or above zero, a `cost` beside a `cost_gap` or neither, a `cost_basis` other than `computed` or one with no `cost`, a `cost_gap` not one of `cost unpriced`'s words, a `provider` absent or not a slug, a `kind` not a slug, a `count` not a whole number of one or more, or a statement that is not an object. The line then carries `cost_gap=not_reported` and nothing else from it.
+- **The model never sees the fee.** Only the result's `content` is rendered for the model; `_meta` is not content.
+- **`telemetry/contract.md` is re-synced** from `basecradle` `main` at `ac458933`: *A Fee the Tool's Server States* under `tool end`, and four rows in Provider Names (`brave`, `exa`, `perplexity`, `x`). `conformance.json` is unchanged.
+
 ## [0.232.0] - 2026-12-18
 
 ### Changed: the BaseCradle Harness carries the fleet's telemetry contract and keeps its own lines on its own page (issue #1113)

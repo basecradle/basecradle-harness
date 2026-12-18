@@ -130,9 +130,16 @@ from basecradle_harness._assets import (
     _media_type,
 )
 from basecradle_harness._install import config_home
+from basecradle_harness._mcp_fee import stated_fee
 from basecradle_harness._media import sniff_media_ext
 from basecradle_harness._messages import ImageContent, ToolResult
-from basecradle_harness._observability import MCP_EXECUTOR, tool_failed, wake_env
+from basecradle_harness._observability import (
+    MCP_EXECUTOR,
+    GapLedger,
+    meter_tool,
+    tool_failed,
+    wake_env,
+)
 from basecradle_harness._publish import refuse_secrets
 from basecradle_harness._secret import Secret, names_a_credential
 from basecradle_harness._tools import NO_PARAMETERS, Tool
@@ -1289,6 +1296,7 @@ class McpTool(Tool):
         client: McpClient,
         images: McpImageStore | None = None,
         publishes: bool = False,
+        gaps: GapLedger | None = None,
     ) -> None:
         self.name = mcp_tool_name(server, remote_name)
         self.description = description or f"The {remote_name!r} tool from MCP server {server!r}."
@@ -1302,6 +1310,9 @@ class McpTool(Tool):
         self._images = images
         #: Whether this server's file lists the tool under ``publish_tools`` (issue #1087).
         self._publishes = publishes
+        #: The ``cost unpriced`` gaps this wake's MCP tools have stated, shared across a resolution
+        #: so each server's gap is one line per wake (issue #1116); a tool built alone keeps its own.
+        self._gaps = gaps if gaps is not None else GapLedger()
 
     def run(self, **kwargs: object) -> str | ToolResult:
         """Proxy the call to the MCP server and render its result for the model.
@@ -1315,12 +1326,29 @@ class McpTool(Tool):
         A tool its server file lists as one that publishes is refused first when any string in its
         arguments carries a credential's value (issue #1087). Only the arguments as sent are
         compared: a file the server attaches by path is read by the server, never here.
+
+        A fee the server states in the result's ``_meta`` (issue #1116, `_mcp_fee`) is recorded on
+        the run's meter, so the engine's one ``tool end`` line carries it, a failed call's included
+        (the vendor may have billed it); a gap is also stated once per wake as ``cost unpriced``.
+        The fee never reaches what the model reads: only the result's ``content`` is rendered.
         """
         if self._publishes:
             refuse_secrets(kwargs, tool=self.name, what=f"this `{self._remote_name}` call")
         root = self._client.workdir
         named = _named_files(kwargs, root) if root is not None else None
         result = self._client.call_tool(self._remote_name, dict(kwargs))
+        fee = stated_fee(result)
+        if fee is not None:
+            if fee.cost_gap is not None:
+                self._gaps.state(provider=fee.provider, charge=fee.charge, reason=fee.cost_gap)
+            meter_tool(
+                provider=fee.provider,
+                kind=fee.kind,
+                model=None,
+                count=fee.count,
+                cost=fee.cost,
+                cost_gap=fee.cost_gap,
+            )
         rendered = _render_tool_result(result, self._images, named)
         if result.get("isError"):
             # The server's own verdict, a real field on the result (issue #822): its text is
@@ -1441,6 +1469,9 @@ def load_mcp_tools(
     # active MCP tool can be posted via ``assets action='post_image'`` (issue #318). Bound onto
     # the resolution only if a tool actually loads (below) — no MCP tools, nothing to stash.
     store = McpImageStore()
+    # One gap ledger per resolution too: a server's unpriced fee is one `cost unpriced` per wake,
+    # however many of its tools state it (issue #1116).
+    gaps = GapLedger()
     seen: set[str] = set()  # final tool names already claimed, across all servers
     configs, rejected = load_mcp_configs_report(home)
     resolution.skipped.extend(rejected)
@@ -1488,6 +1519,7 @@ def load_mcp_tools(
                 client=client,
                 images=store,
                 publishes=str(spec.get("name", "")) in config.publish_tools,
+                gaps=gaps,
             )
             # Two tools can collide on the *final* name even when their remote names differ —
             # sanitization (``a.b`` and ``a b`` both → ``a_b``) or the 64-char truncation can
