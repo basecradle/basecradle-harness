@@ -258,6 +258,7 @@ class Session:
         brief: str | None = None,
         brief_sections: dict[str, int] | None = None,
         items: list[str] | None = None,
+        dialogue: str | None = None,
     ) -> str:
         """Send one user message, run the loop to a text reply, persist the turn.
 
@@ -299,11 +300,18 @@ class Session:
         batched into it). They persist *on* the turn, and they are how a later wake knows — after
         a crash, from the transcript alone — that this message was put in front of the model
         (issue #297). Nothing in the send path reads them; the recovery does.
+
+        `dialogue` is what memory may file of this turn, when that is not all of `text`
+        (`Message.dialogue`). It persists on the turn for the same reader.
         """
         self._brief_sections = brief_sections
         pixels = list(images) if images else []
         turn = Message(
-            role="user", content=text, images=list(pixels), items=list(items) if items else []
+            role="user",
+            content=text,
+            images=list(pixels),
+            items=list(items) if items else [],
+            dialogue=dialogue,
         )
         self.history.append(turn)
         self._turn = turn

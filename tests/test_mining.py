@@ -33,6 +33,7 @@ from basecradle_harness import (
 from basecradle_harness import _wake as wake_module
 from basecradle_harness._brief import BRIEF_FENCE_LITERALS, HARNESS_HEADER, your_home_text
 from basecradle_harness._engine import EngineError
+from basecradle_harness._handling import TEST_NOTICE
 from basecradle_harness._install import install
 from basecradle_harness._mempalace import (
     _CLOSE_TAG,
@@ -315,6 +316,32 @@ def test_the_server_tool_record_is_shown_to_the_model_and_never_mined(platform, 
     mined = "\n".join(e.user + "\n" + e.assistant for e in provider.observed)
     assert SERVER_TOOL_SENTINEL not in mined
     assert "The page is titled Example Domain." in mined
+
+
+def test_the_notice_under_a_test_message_is_shown_to_the_model_and_never_mined(
+    platform, tmp_path, monkeypatch
+):
+    """A message's handling adds the harness's own sentence to the item's rendering (issue #1118).
+
+    The seeded message above the turn is the test, so something is mined and the proof is not vacuous.
+    The notice is fixed text, so it is its own sentinel.
+    """
+    older = "019e7750-7a1b-7c2d-8e3f-4a5b6c7d8e9f"
+    listed = [_message(uuid=M0, body="Where does John live?"), _message(uuid=older, body="Say ok.")]
+    platform.get("/messages").mock(
+        return_value=httpx.Response(200, json={"messages": listed, "next_cursor": None})
+    )
+    (tmp_path / f"{older}.json").write_text('{"agent_auto_memory": false}')
+    provider, model = Recorder(), _CannedModel()
+    agent = _agent(tmp_path / "home", provider, model, monkeypatch)
+    agent.handling_dir = tmp_path
+
+    agent.wake()
+
+    assert any(f"Say ok.\n{TEST_NOTICE}" in (m.content or "") for m in model.shown)
+    mined = "\n".join(e.user + "\n" + e.assistant for e in provider.observed)
+    assert "Where does John live?" in mined
+    assert TEST_NOTICE not in mined and "Say ok." not in mined
 
 
 def test_a_canned_stuck_note_is_never_mined_as_the_agents_words(platform, tmp_path, monkeypatch):

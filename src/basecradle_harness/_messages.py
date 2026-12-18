@@ -251,6 +251,12 @@ class Message:
     body is *peer-controlled*, so a peer could forge another message's rendered line
     into their own and steer the classifier (issue #297).
 
+    `dialogue` is what memory may file of a `user` turn when that is not the whole of `content`: a
+    message whose handling turns automatic memory off is shown to the model and kept out of here
+    (`_handling`, issue #1118), so it is empty when every message in the turn was one. ``None``, the
+    ordinary turn, means all of `content`. It is serialized because a wake that finishes a dead wake's
+    turn reads what it may file from here, and it is never sent to a provider.
+
     `server_tools` is set only on an assistant turn during which the vendor ran server-side tools
     (`ServerToolRecord`, issue #727). It **is** serialized — it is the one trace of those tools a
     later wake can read — and it is never a `ToolCall`, never `content`.
@@ -272,6 +278,7 @@ class Message:
     cache_anchor: bool = False
     injected: bool = False
     items: list[str] = field(default_factory=list)
+    dialogue: str | None = None
     server_tools: ServerToolRecord | None = None
     reasoning: dict[str, Any] | None = None
 
@@ -329,6 +336,8 @@ class Message:
             data["injected"] = True
         if self.items:
             data["items"] = list(self.items)
+        if self.dialogue is not None:
+            data["dialogue"] = self.dialogue
         if self.server_tools is not None and (self.server_tools.uses or self.server_tools.unlisted):
             record: dict[str, Any] = {
                 "uses": [
@@ -356,6 +365,7 @@ class Message:
             videos=[_video_from_dict(v) for v in data.get("videos", [])],
             injected=bool(data.get("injected", False)),
             items=list(data.get("items", [])),
+            dialogue=data.get("dialogue"),
             server_tools=_record_from_dict(data.get("server_tools")),
         )
 

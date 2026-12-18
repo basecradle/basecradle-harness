@@ -23,7 +23,6 @@ import logging
 import pickle
 import pprint
 import subprocess
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -58,7 +57,6 @@ from basecradle_harness._secret import (
 from basecradle_harness._token import SelfHealingBaseCradle
 from basecradle_harness._xai_account import XaiAccountBalanceTool
 from basecradle_harness._xai_sdk import XaiSdkProvider
-from tests.test_probe import AUTHOR, NONCE, marked
 from tests.test_token import NEW_TOKEN, minted, unauthorized
 from tests.test_wake import BC_URL, TIMELINE_UUID, build_wake, platform  # noqa: F401 - fixture
 
@@ -72,7 +70,6 @@ OPENROUTER = "sk-or-v1-fakefakefakefake0123456789abcdef0123"
 MANAGEMENT = "mgmt-FAKEfakeFAKEfake0123456789"
 REFUSELESS = "sk-rl-FAKEfakeFAKEfake0123456789abcd"
 NTFY = "tk_fakefakefakefake0123456789"
-PROBE = "probe-secret-FAKE0123456789abcdef"
 MCP_ENV = "ghp_FAKEfakeFAKEfake0123456789abcdef"
 MCP_HEADER = "Bearer mcp-FAKEfakeFAKE0123456789"
 FAKES = (
@@ -85,7 +82,6 @@ FAKES = (
     MANAGEMENT,
     REFUSELESS,
     NTFY,
-    PROBE,
     MCP_ENV,
     MCP_HEADER,
 )
@@ -228,11 +224,6 @@ def test_no_representation_of_a_holder_emits_its_credential(build):
     _assert_emits_nothing(build())
 
 
-def test_no_representation_of_the_wake_agent_emits_its_probe_secret(platform, tmp_path):  # noqa: F811
-    agent, _ = build_wake(tmp_path, probe_secret=PROBE)
-    _assert_emits_nothing(agent)
-
-
 def test_the_platform_client_floor_carries_the_sdk_fix():
     """`basecradle>=0.13.0` is this repo's half of basecradle-python#242 — pinned, so a floor that
     slips back to a release whose client kept its token in ``__dict__`` fails here."""
@@ -259,13 +250,6 @@ def test_a_remint_sends_the_real_password(tmp_path):
             client.close()
     assert PASSWORD in login.calls.last.request.content.decode()
     assert client.token == NEW_TOKEN
-
-
-def test_a_marker_still_verifies_against_the_real_secret(platform, tmp_path):  # noqa: F811
-    agent, _ = build_wake(tmp_path, probe_secret=PROBE)
-    body = marked(NONCE, timeline=TIMELINE_UUID, secret=PROBE)
-    message = SimpleNamespace(user=SimpleNamespace(uuid=AUTHOR), content=SimpleNamespace(body=body))
-    assert agent._marked(message, "messages")
 
 
 def test_a_rebuilt_xai_client_gets_the_key_itself(monkeypatch):
@@ -319,7 +303,7 @@ def test_a_tool_still_hands_its_explicit_key_on(build, attribute, value):
         ("AI_API_KEY", True),
         ("BASECRADLE_TOKEN", True),
         ("BASECRADLE_PASSWORD", True),
-        ("NOC_PROBE_SECRET", True),
+        ("WEBHOOK_SIGNING_SECRET", True),
         ("GPG_PASSPHRASE", True),
         ("SECRET_KEY_BASE", True),
         ("EMAIL_PASS", True),

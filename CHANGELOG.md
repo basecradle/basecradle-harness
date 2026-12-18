@@ -7,6 +7,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.234.0] - 2026-12-18
+
+### Changed: a message's handling turns off automatic memory, and the marker in the body goes (issue #1118)
+
+- **A message can be a test without saying so in its body.** The platform sends a message's handling instructions beside it, the router records them as `<item uuid>.json` in the directory `BASECRADLE_HANDLING_DIR` names, and the wake looks each message up by its own uuid. `{"agent_auto_memory": false}` turns off the automatic filing of that exchange, and nothing else.
+- **One rule for every memory provider**, at the one place the wake hands an exchange over. The agent's own memory tools, recall, memory search, the reply and the bill are what they are for any message.
+- **The agent is told.** Under the message the model reads: *"(The platform marked the message above as a test. It will not be filed in your memory automatically. Your own memory tools work as usual.)"* The sentence is never filed.
+- **A test beside a real message never costs the real one.** A mixed batch files the real messages and the agent's reply, and leaves only the test's words out; before, a batch with any unmarked message was filed whole. The backlog a first wake seeds follows the same rule, and a turn finished by a later wake files what the first wake would have (`Message.dialogue`, `Session.send(dialogue=…)`).
+- **Anything else is filed as before:** no record, the variable unset, `true`, a key the BaseCradle Harness does not know. A record that cannot be read or parsed is no handling, with one `handling unreadable` WARNING.
+- **The skip line's reason is `auto_memory_off`**, where it was `marked`.
+
+### Removed
+
+- **The `BCNOC2` marker** (issue #950), the module that verified it, the read of `NOC_PROBE_SECRET`, and `WakeAgent(probe_secret=…)`. A `BCNOC2` line in a body is ordinary text, as `BCNOC1` already was. `WakeAgent(handling_dir=…)` is new.
+
 ## [0.233.0] - 2026-12-18
 
 ### Added: a tool's MCP server states its fee, and the BaseCradle Harness writes it on the tool's line (issue #1116)
