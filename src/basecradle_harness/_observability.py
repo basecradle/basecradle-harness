@@ -1837,13 +1837,17 @@ def routed_web_searches(usage: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def log_cost_unpriced(*, provider: str, charge: str, reason: str, model: str | None = None) -> None:
+def log_cost_unpriced(
+    *, provider: str | None, charge: str | None, reason: str, model: str | None = None
+) -> None:
     """One WARNING naming a real charge the harness cannot price (`telemetry/contract.md`).
 
     The caller states it **once per wake per gap**: a missing dollar is then a counted fact a
     dashboard can compare across vendors, rather than an absence nobody sees or a sentence in each
     vendor's own words. ``charge`` is what carries no price (``container_time``, …) and ``reason``
-    why (``not_reported``, …); ``model`` is omitted where the charge is not per model. The work
+    why (``not_reported``, …); ``model`` is omitted where the charge is not per model. ``provider``
+    and ``charge`` are omitted only for a fee an MCP server stated in a shape the BaseCradle Harness
+    does not trust, whose words it does not repeat, or one that names no sort of work (issue #1116). The work
     context (``timeline``, ``delivery``, ``source``) follows, because a charge is spent on a timeline
     (`telemetry/contract.md` → Spend and Timelines); a gap stated outside a wake has none.
     """
@@ -1874,11 +1878,17 @@ class GapLedger:
     __slots__ = ("_stated",)
 
     def __init__(self) -> None:
-        self._stated: set[tuple[str, str, str | None]] = set()
+        self._stated: set[tuple[str | None, str | None, str, str | None]] = set()
 
-    def state(self, *, provider: str, charge: str, reason: str, model: str | None = None) -> str:
-        """Write the gap's ``cost unpriced`` line unless this holder already has; return `reason`."""
-        key = (charge, reason, model)
+    def state(
+        self, *, provider: str | None, charge: str | None, reason: str, model: str | None = None
+    ) -> str:
+        """Write the gap's ``cost unpriced`` line unless this holder already has; return `reason`.
+
+        The provider is part of the gap: one holder may speak for several vendors (the MCP servers
+        of one wake, issue #1116), and each vendor's gap is its own line.
+        """
+        key = (provider, charge, reason, model)
         if key not in self._stated:
             self._stated.add(key)
             log_cost_unpriced(provider=provider, model=model, charge=charge, reason=reason)
@@ -1936,7 +1946,9 @@ class ToolMeter:
     __slots__ = ("_units", "cut_at", "failure", "status", "target", "verdict")
 
     def __init__(self) -> None:
-        self._units: list[tuple[str, str, str, int | None, float | None, bool, str | None]] = []
+        self._units: list[
+            tuple[str | None, str | None, str | None, int | None, float | None, bool, str | None]
+        ] = []
         self.failure: Exception | None = None
         #: ``(reason, error)`` from `tool_failed`: this run failed, with no vendor work to blame.
         self.verdict: tuple[str, str] | None = None
@@ -1950,9 +1962,9 @@ class ToolMeter:
     def record(
         self,
         *,
-        provider: str,
-        kind: str,
-        model: str,
+        provider: str | None,
+        kind: str | None,
+        model: str | None,
         count: Any = None,
         cost: Any = None,
         failed: bool = False,
@@ -2006,9 +2018,9 @@ def tool_meter() -> Iterator[ToolMeter]:
 
 def meter_tool(
     *,
-    provider: str,
-    kind: str,
-    model: str,
+    provider: str | None,
+    kind: str | None,
+    model: str | None,
     count: Any = None,
     cost: Any = None,
     cost_gap: str | None = None,
@@ -2016,7 +2028,9 @@ def meter_tool(
     """Record one finished unit of vendor work on the running tool's meter (a no-op with none).
 
     ``cost_gap`` is why a fee the tool computes is missing, in the reason its ``cost unpriced`` line
-    names (issue #880); it is dropped beside a fee.
+    names (issue #880); it is dropped beside a fee. ``kind`` and ``model`` are ``None`` where the work
+    has none (a fee an MCP server stated, issue #1116), and ``provider`` too for a statement the
+    BaseCradle Harness did not trust.
     """
     meter = _METER.get()
     if meter is not None:
