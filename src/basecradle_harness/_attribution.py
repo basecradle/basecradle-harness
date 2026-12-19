@@ -162,10 +162,12 @@ def attribute(
     history = [message for message in convo if message is not brief]
     text = dict.fromkeys(_SECTIONS, 0)
     images = 0
+    audio = 0
     for message in history:
         text[_section(message)] += message_chars(message)
         text["server_tools"] += record_chars(message)
         images += _image_chars(message)
+        audio += sum(len(clip.url) + len(clip.alt or "") for clip in message.audios)
     if brief is not None:
         images += _image_chars(brief)
     brief_chars = message_chars(brief) if brief is not None else 0
@@ -174,7 +176,7 @@ def attribute(
     fields: dict[str, Any] = {
         "unit": UNIT,
         "session": session,
-        "total": tool_chars + brief_chars + history_chars + images,
+        "total": tool_chars + brief_chars + history_chars + images + audio,
         "messages": len(history),
         "tools": tool_chars,
         "tools_count": len(tools or ()),
@@ -190,6 +192,7 @@ def attribute(
     for name in _SECTIONS:
         fields[f"history_{name}"] = text[name]
     fields["images"] = images
+    fields["audio"] = audio
     return fields
 
 

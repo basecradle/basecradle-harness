@@ -422,7 +422,14 @@ def _model_facing_strings():
     other surface — the brief, the nudges, the guidance the engine feeds back — where the word
     would be a lie the model then reasons from.
     """
-    from basecradle_harness import _arguments, _brain_check, _mempalace, _repeats, _session
+    from basecradle_harness import (
+        AssetsTool,
+        _arguments,
+        _brain_check,
+        _mempalace,
+        _repeats,
+        _session,
+    )
     from basecradle_harness._brief import (
         render_brain,
         render_budget,
@@ -444,6 +451,7 @@ def _model_facing_strings():
     from basecradle_harness._install import prompt_text
     from basecradle_harness._mcp import McpServerConfig, _about, _withholding, withheld_refusal
     from basecradle_harness._messages import ServerToolRecord, ServerToolUse
+    from basecradle_harness._openai import audio_input_for
     from basecradle_harness._openrouter_account import OpenRouterAccountBalanceTool
     from basecradle_harness._policy import SHELL
     from basecradle_harness._refuseless_account import RefuselessAccountBalanceTool
@@ -518,6 +526,10 @@ def _model_facing_strings():
         # Issue #798: what a stopped wake leaves in the transcript for every later turn to read.
         "stopped result": _session.STOPPED,
         "stop note": _session.STOPPED_NOTE,
+        # Issue #1122: what a brain that takes audio reads of the assets tool, `path` included.
+        "assets description": AssetsTool(
+            hears=audio_input_for("openai", "responses", "gpt-6.3-astra"), home=True
+        ).description,
         "mention nudge": MENTION_NUDGE,
         "one-on-one nudge": ONE_ON_ONE_NUDGE,
         # Issue #733: how the model is told to read its recalled memories, on both surfaces.

@@ -70,7 +70,7 @@
       }
     },
     "openai": {
-      "source": {"url": "https://developers.openai.com/api/docs/pricing", "note": "Standard tier", "read_on": "2026-12-15"},
+      "source": {"url": "https://developers.openai.com/api/docs/pricing", "note": "Standard tier", "read_on": "2026-12-18"},
       "note": "Every OpenAI model the fleet runs or has run, with the rest of the GPT-6 and GPT-5.6 families beside them. The -pro models are left out: the page states them no cached-input rate. The token-billed transcription models carry the one input rate the page states for them (no separate audio-input row). gpt-image-1.5 is no longer on the page (read 2026-12-02); its row keeps the rates read on 2026-10-07, and whisper-1 is the page's \"Whisper\" row.",
       "priced_host": "api.openai.com",
       "model_key": {"last_path_segment": false, "strip_suffix": "-\\d{4}-\\d{2}-\\d{2}$"},
@@ -139,6 +139,9 @@
           "short": {"input": 0.2, "cached": 0.02, "output": 1.25, "cache_write": null},
           "long": null
         }
+      },
+      "audio_understanding_models": {
+        "gpt-6.3-astra": {"input": 8.0, "cached": 0.4, "tokens_per_second": 20}
       },
       "image_models": {
         "gpt-image-2.5-flare": {"image_input": 8.0, "text_input": 5.0, "image_output": 30.0, "text_output": null},

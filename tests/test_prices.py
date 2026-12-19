@@ -128,7 +128,7 @@ def test_google_tables_are_what_the_file_holds():
         ),
         (
             _openai_rates,
-            "https://developers.openai.com/api/docs/pricing (Standard tier, read 2026-12-15)",
+            "https://developers.openai.com/api/docs/pricing (Standard tier, read 2026-12-18)",
         ),
         (
             _google_rates,
@@ -274,6 +274,7 @@ def _field_names(node, *, under=None):
         for key, value in node.items():
             if under not in (
                 "models",
+                "audio_understanding_models",
                 "image_models",
                 "transcription_models",
                 "vendors",

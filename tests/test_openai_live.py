@@ -359,3 +359,154 @@ def test_a_step_after_a_search_runs_no_search_again(caplog):
     assert len(calls) >= 2 and Record.calls == 1, lines
     assert searches and set(searches) == {calls[0]}, lines
     assert not [m for m in lines if "would not continue stored response" in m]
+
+
+# --- hearing (issue #1122) ---------------------------------------------------------------------
+#
+# The question is one no transcript can answer: tones carry no words. Only a model that was handed
+# the sound can say how many there are and which is highest.
+
+HEARING_MODEL = "gpt-6.3-astra"
+ASK = (
+    "The recording is a series of separate steady tones with silence between them. Count them, and "
+    "find which one is highest in pitch. Answer with exactly: COUNT=<number> HIGHEST=<its position>"
+)
+
+
+def _tones(*pitches, seconds=1.0, silence=1.0, rate=16_000):
+    """A WAV of steady tones with a silence between each two, every tone faded in and out.
+
+    The fades matter: measured on 2026-12-18 at ten calls a clip, tones cut off square were miscounted
+    in two of twenty (the click at an edge reads as another sound), and these in none of twenty.
+    """
+    import array
+    import io
+    import math
+    import wave
+
+    samples = array.array("h")
+    length, fade = int(seconds * rate), rate // 20
+    for position, hertz in enumerate(pitches):
+        if position:
+            samples.extend([0] * int(silence * rate))
+        samples.extend(
+            int(
+                9000
+                * min(1, i / fade, (length - i) / fade)
+                * math.sin(2 * math.pi * hertz * i / rate)
+            )
+            for i in range(length)
+        )
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(samples.tobytes())
+    return buffer.getvalue()
+
+
+def _hearing_provider(**options):
+    return OpenAIProvider(
+        model=HEARING_MODEL,
+        api_key=KEY,
+        surface="responses",
+        max_retries=0,
+        reasoning={"effort": "low"},
+        **options,
+    )
+
+
+@pytest.mark.parametrize(
+    ("pitches", "answer"),
+    [((330, 880, 220), "COUNT=3 HIGHEST=2"), ((262, 220, 330, 784), "COUNT=4 HIGHEST=4")],
+)
+@pytest.mark.skipif(not KEY, reason="set AI_API_KEY to run the live OpenAI probe")
+def test_a_brain_hears_a_sound_it_made_and_opened_by_path(
+    pitches, answer, tmp_path, monkeypatch, caplog
+):
+    """One turn: a tool writes the file, `listen` opens it by path, and the model says what it heard."""
+    from basecradle_harness import AssetsTool, Engine, Tool, ToolRegistry
+    from basecradle_harness._openai import audio_input_for
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    class Render(Tool):
+        name = "render"
+        description = "Renders the recording to take.wav in your home directory."
+        parameters = {"type": "object", "properties": {}}
+
+        def run(self):
+            (tmp_path / "take.wav").write_bytes(_tones(*pitches))
+            return "Wrote take.wav."
+
+    tools = ToolRegistry()
+    tools.register(Render())
+    tools.register(
+        AssetsTool(hears=audio_input_for("openai", "responses", HEARING_MODEL), home=True)
+    )
+    provider = _hearing_provider()
+    try:
+        with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+            reply = Engine(provider, tools).run(
+                [Message.user(f"Call render, then listen to take.wav by its path. {ASK}")]
+            )
+    finally:
+        provider.close()
+
+    assert answer in (reply.content or ""), reply.content
+    assert "withheld" not in caplog.text
+
+
+@pytest.mark.skipif(not KEY, reason="set AI_API_KEY to run the live OpenAI probe")
+def test_a_call_carrying_audio_is_billed_and_priced_at_the_published_rate(caplog):
+    """OpenAI's own count says what a second of audio bills, and the line prices that count."""
+    import base64
+
+    from basecradle_harness._messages import AudioContent
+    from basecradle_harness._observability import _money, capture_llm_call
+    from basecradle_harness._openai_rates import AUDIO_RATES, call_cost, usage_of
+
+    data = _tones(440, seconds=30)
+    sound = AudioContent(url="data:audio/wav;base64," + base64.b64encode(data).decode(), seconds=30)
+    heard = [Message(role="user", content="Reply with exactly: ok", audios=[sound])]
+    provider = _hearing_provider()
+    try:
+        with capture_llm_call() as call:
+            provider.chat(heard)
+        with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+            provider.chat(heard)
+    finally:
+        provider.close()
+
+    usage = usage_of(call.usage)
+    assert usage is not None
+    per_second = AUDIO_RATES[HEARING_MODEL].tokens_per_second
+    assert usage.input == pytest.approx(30 * per_second, abs=40)
+    expected = call_cost(HEARING_MODEL, usage, audio=True)
+    assert expected is not None and _money(call.cost) == _money(expected)
+    assert_direct_call(
+        _line(caplog, "llm end provider="), provider="openai", model=HEARING_MODEL, cost="computed"
+    )
+
+
+@pytest.mark.skipif(not KEY, reason="set AI_API_KEY to run the live OpenAI probe")
+def test_openai_still_refuses_a_recording_by_the_code_we_read():
+    """A fault class this repo believes in is checked live, or it is a guess with a test around it."""
+    from basecradle_harness._exceptions import ProviderAudioRefusedError
+    from basecradle_harness._messages import AudioContent
+
+    provider = _hearing_provider()
+    try:
+        with pytest.raises(ProviderAudioRefusedError):
+            provider.chat(
+                [
+                    Message(
+                        role="user",
+                        content="hear",
+                        audios=[AudioContent("data:audio/wav;base64,bm9wZQ==")],
+                    )
+                ]
+            )
+    finally:
+        provider.close()

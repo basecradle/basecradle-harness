@@ -430,6 +430,15 @@ An item abandoned at `ERROR`. A drop is never silent.
 | `reason` | `no_image_input` or `undecodable_video`. |
 | `detail` | The decoder's account of the failure. Absent on `no_image_input`. |
 
+#### `listen audio withheld from the model`
+
+| Field | Meaning |
+|---|---|
+| `audio` | The withheld recording's name. |
+| `model` | The brain's model. |
+| `reason` | `no_audio_input`, or `refused` when the vendor would not take the recording. |
+| `detail` | The vendor's own words. Absent on `no_audio_input`. |
+
 #### `image degraded to text`
 
 | Field | Meaning |
@@ -459,6 +468,7 @@ What the request the model is about to read is made of, in characters, summing e
 | `history` | Characters of the transcript. |
 | `history_*` | Characters of one transcript section: `charter`, `summary`, `steps`, `user`, `assistant`, `tool`, `server_tools`, `other`. |
 | `images` | Characters the images cost. |
+| `audio` | Characters the recordings cost. |
 
 #### `context limit`
 

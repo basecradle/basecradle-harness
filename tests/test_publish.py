@@ -219,6 +219,22 @@ def test_a_clean_file_is_uploaded(context):
     assert captured == ["notes.md"]
 
 
+def test_a_file_published_by_path_is_compared_like_any_upload(
+    context, tmp_path, monkeypatch, caplog
+):
+    """`create` with a `path` reaches a timeline through the one upload, so through its one check."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "take.wav").write_bytes(b"RIFF\x00\xff" + VALUE.encode() + b"\x00")
+    tool = _bound(AssetsTool(home=True), context)
+
+    with respx.mock(assert_all_called=False) as mock:
+        result = run_through_engine(tool, action="create", path="take.wav")
+
+    assert result == refusal("this file")
+    assert not mock.calls
+    assert len(refused_lines(caplog)) == 1
+
+
 def test_a_clean_direct_message_is_sent(context):
     tool = _bound(DirectMessageTool(), context)
     with respx.mock(assert_all_called=True) as mock:

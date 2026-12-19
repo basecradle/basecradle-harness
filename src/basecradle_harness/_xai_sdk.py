@@ -145,7 +145,7 @@ from basecradle_harness._observability import (
     serving_endpoint,
     token_counts,
 )
-from basecradle_harness._openai_wire import format_citations, tool_arguments
+from basecradle_harness._openai_wire import NO_AUDIO_SURFACE, format_citations, tool_arguments
 from basecradle_harness._schema import UnrepresentableSchema, normalize_object_root
 from basecradle_harness._secret import Secret
 from basecradle_harness._server_tools import record, summarize
@@ -861,6 +861,8 @@ class XaiSdkProvider:
                 "is a harness wiring bug: only a provider whose supports_video() is True should "
                 "ever be handed a video."
             )
+        if message.audios:
+            raise ProviderError(NO_AUDIO_SURFACE.format(surface="the native xai-sdk surface"))
         if message.images:
             parts = []
             if message.content:

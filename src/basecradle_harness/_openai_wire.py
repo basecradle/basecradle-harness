@@ -46,6 +46,12 @@ _NO_VIDEO_SURFACE = (
     "a provider whose supports_video() is True should ever be handed a video."
 )
 
+#: The same loud failure for audio: only a provider that declares `audio_input` is handed any.
+NO_AUDIO_SURFACE = (
+    "audio reached {surface}, which has no audio input part here. This is a harness wiring bug: "
+    "only a provider whose audio_input() declares it should ever be handed a recording."
+)
+
 
 # === Chat Completions =========================================================
 
@@ -59,6 +65,8 @@ def chat_message_to_wire(message: Message) -> dict[str, Any]:
             "content": message.content or "",
         }
 
+    if message.audios:
+        raise ProviderError(NO_AUDIO_SURFACE.format(surface="Chat Completions"))
     wire: dict[str, Any] = {"role": message.role}
     if message.images or message.videos:
         # A turn carrying images (the synthetic vision turn the engine injects) becomes a parts
@@ -246,7 +254,7 @@ def message_to_input(message: Message) -> list[dict[str, Any]]:
         ]
 
     items: list[dict[str, Any]] = []
-    if message.content is not None or message.images or message.videos:
+    if message.content is not None or message.images or message.videos or message.audios:
         items.append({"role": _input_role(message.role), "content": _input_content(message)})
     for call in message.tool_calls:
         items.append(
@@ -265,18 +273,22 @@ def _input_content(message: Message) -> str | list[dict[str, Any]]:
 
     Without images it stays a string — every existing turn serializes exactly as before.
     With images it becomes a parts list: the text (if any) as an ``input_text`` part, then one
-    ``input_image`` part per image. In the Responses API ``image_url`` is the reference string
+    ``input_image`` part per image and one ``input_audio`` part per recording. In the Responses API ``image_url`` is the reference string
     itself (an ``https://`` or ``data:`` URL), not a nested object as in Chat Completions.
     """
     if message.videos:
         raise ProviderError(_NO_VIDEO_SURFACE.format(surface="the Responses surface"))
-    if not message.images:
+    if not message.images and not message.audios:
         return message.content or ""
     parts: list[dict[str, Any]] = []
     if message.content:
         parts.append({"type": "input_text", "text": message.content})
     for image in message.images:
         parts.append({"type": "input_image", "image_url": image.url})
+    for audio in message.audios:
+        # Inline, as the guide documents it: the data URL is the reference string itself
+        # (https://developers.openai.com/api/docs/guides/audio-understanding).
+        parts.append({"type": "input_audio", "audio_url": audio.url})
     return parts
 
 

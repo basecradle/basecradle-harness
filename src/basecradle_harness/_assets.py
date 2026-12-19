@@ -18,7 +18,8 @@ The actions, the file equivalent of what a human peer does on a timeline:
   vision-capable model actually sees it. This is the on-demand "look at this
   asset" step — images are never inlined eagerly, only when the agent chooses to look.
 - **watch** — *watch* a video file, the same shape one tier down (`_video.py`).
-- **listen** — *hear* an audio file, transcribed to text (`_audio.py`).
+- **listen** — *hear* an audio file: the sound itself on a model that takes audio
+  (`_hearing.py`, issue #1122), a transcript of its speech on any other (`_audio.py`).
 - **create** — upload content the agent produced (the common path: text → file),
   with an optional description.
 - **post_image** — put an image another tool returned (a browser screenshot) on the timeline.
@@ -41,8 +42,12 @@ Ops default to the **current** timeline (the one the agent is engaged on); an
 explicit `timeline` uuid handles the rare cross-timeline case.
 
 I/O discipline (safe-by-construction): the SDK is the only platform I/O, and
-nothing touches the filesystem. A read decodes the downloaded bytes in memory; a
+nothing is ever written to the filesystem. A read decodes the downloaded bytes in memory; a
 create streams the produced text straight to the SDK from an in-memory buffer.
+One thing reads from it: on an agent with a shell, the senses and `create` also take the `path` of a
+file in the agent's own home (`LocalFile`, issue #1122), so a file it just made can be heard, seen,
+watched or published without pasting it through a tool call. That reaches nothing the shell does not
+already reach, and an agent without one is never offered it (`open_home`).
 There are no temp files to confine or clean up — the strongest version of "keep
 scratch under `HARNESS_HOME` and clean up" is to never write scratch at all.
 """
@@ -53,6 +58,10 @@ import base64
 import io
 import itertools
 import logging
+import mimetypes
+import os
+import stat
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -66,12 +75,14 @@ from basecradle_harness._idempotency import ASSET
 from basecradle_harness._messages import FrameSampling, ImageContent, ToolResult, VideoContent
 from basecradle_harness._observability import tool_failed, tool_target
 from basecradle_harness._platform import PlatformTool
+from basecradle_harness._policy import SHELL
 from basecradle_harness._publish import refuse_secrets
 
 if TYPE_CHECKING:  # type-only: neither is a runtime dependency of this module
     # `_audio` reaches the model provider, which reaches back here — so the transcriber is
     # imported at the one call that needs it (`_listen`), never at module scope.
     from basecradle_harness._audio import Transcriber
+    from basecradle_harness._hearing import AudioInput
     from basecradle_harness._plugins import ActivationContext
 
 _log = logging.getLogger("basecradle_harness")
@@ -162,6 +173,10 @@ _ALL_ACTIONS = ("list", "read", "view", "watch", "listen", "create", "post_image
 #: ``uuid`` parameter's wording, which is the one place all four are named together.
 _UUID_ACTIONS = ("read", "view", "watch", "listen")
 
+#: The actions that take a `path` to a file in the agent's home, where the agent has one open
+#: (`open_home`). `read` is not one: an agent with a shell reads its own text files there.
+_PATH_ACTIONS = ("view", "watch", "listen", "create")
+
 #: One clause per action, for the description built at construction. Kept as data rather than a
 #: paragraph so a configuration-dependent action can be dropped without leaving a dangling
 #: half-sentence behind it — the "don't show a locked door" rule applies to the prose the model
@@ -183,6 +198,10 @@ _ACTION_TEXT = {
     ),
     "listen": (
         "action='listen' hears an audio file by uuid and returns a transcript of what was said"
+    ),
+    "hear": (
+        "action='listen' plays an audio file to you by uuid, so you hear the sound itself — pitch, "
+        "timbre, rhythm and mix, not only any words in it"
     ),
     "create": (
         "action='create' uploads a new file from the text content you provide, with a filename "
@@ -206,14 +225,41 @@ def assets_options(ctx: ActivationContext) -> dict[str, Any]:
     action is absent from the schema and the description rather than present and failing. That is
     the "don't show a locked door" rule, and any future gated verb is decided here beside this one.
 
+    ``hears`` is added only where the configured model takes audio itself (`_hearing.declared`): the
+    same declaration its adapter makes, so the tool's words and the engine's gate cannot disagree.
+
     The gate is `OpenAIKey`, **the same requirement object** the retired ``hear_audio`` plugin
     declared, evaluated against the same `ActivationContext` — never a second reading of the
     environment that could drift from it. It is imported at the call rather than at module scope so
     the tool module does not depend on the resolution machinery that configures it.
     """
+    from basecradle_harness._hearing import declared
     from basecradle_harness._plugins import OpenAIKey
 
-    return {"listen": OpenAIKey().met(ctx)}
+    options: dict[str, Any] = {"listen": OpenAIKey().met(ctx)}
+    limits = declared(ctx)
+    if limits is not None:
+        options["hears"] = limits
+    return options
+
+
+def open_home(tools: Iterable[Any]) -> None:
+    """Offer `path` on the assets tool of an agent that holds a shell, and on no other.
+
+    One question decides it, the one `_brief.render_your_home` asks: does a registered tool require
+    ``SHELL``? An agent with a shell can already read every file its OS user can, so a `path` gives
+    it no new reach. Without one, `path` would let an agent that is tool-less by design publish any
+    readable file on its box, its own memory and transcripts included, on a peer's say-so.
+
+    Scoped to shell holders by the capital on 2026-12-19, pending @origin's ruling on whether an agent
+    with no shell gets `path` too (issue #1122). If he widens it, the test below is the one line.
+    """
+    tools = list(tools)
+    if not any(SHELL in getattr(tool, "requires", frozenset()) for tool in tools):
+        return
+    for tool in tools:
+        if isinstance(tool, AssetsTool):
+            tool.offer(home=True)
 
 
 class AssetsTool(PlatformTool):
@@ -230,21 +276,37 @@ class AssetsTool(PlatformTool):
         transcriber: The transcription collaborator (`_audio.Transcriber`) — pass one to tune the
             model, base URL or timeout. Passing one implies `listen`, so a caller never has to say
             the same thing twice.
+        hears: What the model takes as audio, when it takes any (`_hearing.AudioInput`). `listen`
+            then plays the file to the model rather than transcribing it.
+        home: Whether the senses and ``create`` also take a `path` (`open_home`).
     """
 
     name = "assets"
 
-    def __init__(self, *, listen: bool = False, transcriber: Transcriber | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        listen: bool = False,
+        transcriber: Transcriber | None = None,
+        hears: AudioInput | None = None,
+        home: bool = False,
+    ) -> None:
         self._transcriber = transcriber
-        can_hear = listen or transcriber is not None
+        self._hears = hears
+        can_hear = listen or transcriber is not None or hears is not None
         #: The actions this instance actually offers, in `_ALL_ACTIONS` order — and the **single**
         #: answer to "does this agent have that sense?", read by `run`, by `_read`'s hint and by
         #: `_unknown`. Instance state, not class state: two agents in one process (a test, a future
         #: sub-agent) must be able to have different senses, and `Tool.to_spec` reads
         #: `self.description`/`self.parameters`, which are built from this.
         self.actions = tuple(a for a in _ALL_ACTIONS if a != "listen" or can_hear)
-        self.description = _description(self.actions)
-        self.parameters = _parameters(self.actions)
+        self.offer(home=home)
+
+    def offer(self, *, home: bool) -> None:
+        """Write the tool's description and schema, with `path` or without it."""
+        self._home = home
+        self.description = _description(self.actions, hears=self._hears is not None, home=home)
+        self.parameters = _parameters(self.actions, home=home)
 
     def run(
         self,
@@ -258,16 +320,33 @@ class AssetsTool(PlatformTool):
         every: float | None = None,
         start: float | None = None,
         end: float | None = None,
+        path: str | None = None,
     ) -> str | ToolResult:
         """Dispatch on `action`. Returns a message written for the model to read.
 
-        `view` and `watch` may return a `ToolResult` carrying the picture or the clip for the model
+        A sense may return a `ToolResult` carrying the picture, the clip or the sound for the model
         to perceive; every other action returns a plain string.
         """
         # Validate before reaching for the platform: an unknown action and a missing uuid are
         # answerable without a client, and an unbound tool should say what is actually wrong.
         if action not in self.actions:
             return _unknown(action, self.actions)
+        # A model may send every optional argument on every call, blank where it means none (OpenAI's
+        # does), so blank is absent on both sides of each either/or below.
+        path = path if path and path.strip() else None
+        if path is not None and not (self._home and action in _PATH_ACTIONS):
+            return tool_failed(
+                f"Error: {action!r} does not take a 'path' here.", reason="invalid_arguments"
+            )
+        if action in _UUID_ACTIONS and path is not None:
+            if uuid and uuid.strip():
+                return tool_failed(
+                    "Error: pass 'uuid' or 'path', not both.", reason="invalid_arguments"
+                )
+            file = _local(path)
+            if isinstance(file, str):
+                return file
+            return self._sense(action, file, file.described, every, start, end)
         if action in _UUID_ACTIONS and (not uuid or not uuid.strip()):
             return tool_failed(
                 f"Error: {action!r} needs the asset's uuid. Use 'list' to find it.",
@@ -284,21 +363,30 @@ class AssetsTool(PlatformTool):
                 return f"No files on this timeline yet — nothing to {action}."
             if action == "read":
                 return self._read(resolved)
-            if action == "view":
-                return self._view(resolved)
-            if action == "watch":
-                return self._watch(resolved, every, start, end)
-            return self._listen(resolved)
+            tool_target("asset", resolved)
+            asset = self.context.client.assets.get(resolved)
+            return self._sense(action, asset.content.file, _describe(asset), every, start, end)
         if action == "create":
             # Minted before the validation, never after: the ordinal is counted off the
             # transcript, which records this call either way (issue #297 — see `PlatformTool.key`).
             key = self.key(ASSET)
+            if path is not None:
+                if content:
+                    return tool_failed(
+                        "Error: pass 'content' or 'path', not both.", reason="invalid_arguments"
+                    )
+                file = _local(path)
+                if isinstance(file, str):
+                    return file
+                return self._create(
+                    target, file.read(), filename or file.filename, description, key
+                )
             if content is None or not filename:
                 return tool_failed(
                     "Error: 'create' needs both 'content' and a 'filename'.",
                     reason="invalid_arguments",
                 )
-            return self._create(target, content, filename, description, key)
+            return self._create(target, content.encode("utf-8"), filename, description, key)
         return self._post_image(target, image, filename, description)
 
     # --- uuid resolution -----------------------------------------------------
@@ -348,7 +436,11 @@ class AssetsTool(PlatformTool):
             elif _is_video(file.content_type):
                 hint = " Use action='watch' to watch it."
             elif _is_audio(file.content_type) and "listen" in self.actions:
-                hint = " Use action='listen' to hear what it says."
+                hint = (
+                    " Use action='listen' to hear it."
+                    if self._hears is not None
+                    else " Use action='listen' to hear what it says."
+                )
             else:
                 hint = ""
             return f"{meta}\n({why} — not inlined. The file is on the timeline by that uuid.{hint})"
@@ -363,8 +455,28 @@ class AssetsTool(PlatformTool):
 
     # --- view ----------------------------------------------------------------
 
-    def _view(self, uuid: str) -> str | ToolResult:
-        """Fetch an image asset and hand it back for the model to actually see.
+    def _sense(
+        self,
+        action: str,
+        file: Any,
+        meta: str,
+        every: float | None,
+        start: float | None,
+        end: float | None,
+    ) -> str | ToolResult:
+        """Open one file with one sense: the single seam under `view`, `watch` and `listen`.
+
+        `file` is an asset's file or a `LocalFile`, which carry the same facts, so no sense knows or
+        asks which it was handed. `meta` is the line that says what the file is.
+        """
+        if action == "view":
+            return self._view(file, meta)
+        if action == "watch":
+            return self._watch(file, meta, every, start, end)
+        return self._hear(file, meta) if self._hears is not None else self._listen(file, meta)
+
+    def _view(self, file: Any, meta: str) -> str | ToolResult:
+        """Fetch an image file and hand it back for the model to actually see.
 
         Returns a `ToolResult` whose `images` the engine routes into the model's
         input as a data URL — self-contained, so it does not depend on the model's
@@ -380,10 +492,7 @@ class AssetsTool(PlatformTool):
         a text-only model, says plainly they were described, not shown — issue #316).
         Claiming "looking at it now" here would promise vision the tool cannot verify.
         """
-        tool_target("asset", uuid)
-        asset = self.context.client.assets.get(uuid)
-        meta = _describe(asset)
-        result = image_input(asset.content.file)
+        result = image_input(file)
         if isinstance(result, str):
             # A reason it can't be shown — not raw bytes.
             return tool_failed(f"{meta}\n({result})", reason="invalid_arguments", error=result)
@@ -392,9 +501,14 @@ class AssetsTool(PlatformTool):
     # --- watch ---------------------------------------------------------------
 
     def _watch(
-        self, uuid: str, every: float | None, start: float | None, end: float | None
+        self,
+        file: Any,
+        meta: str,
+        every: float | None,
+        start: float | None,
+        end: float | None,
     ) -> str | ToolResult:
-        """Fetch a video asset and hand it back for the model to actually watch.
+        """Fetch a video file and hand it back for the model to actually watch.
 
         `view`'s video sibling, and the same division of labour: this fetches, and the **engine**
         decides what the model receives — the clip itself (trimmed to `start`/`end`), sampled
@@ -412,13 +526,10 @@ class AssetsTool(PlatformTool):
         """
         from basecradle_harness._video import DEFAULT_EVERY, clip_facts
 
-        tool_target("asset", uuid)
-        asset = self.context.client.assets.get(uuid)
-        meta = _describe(asset)
         sampling = FrameSampling(
             every=every if every and every > 0 else DEFAULT_EVERY, start=start, end=end
         )
-        result = video_input(asset.content.file, sampling)
+        result = video_input(file, sampling)
         if isinstance(result, str):
             # A reason it can't be watched — never raw bytes.
             return tool_failed(f"{meta}\n({result})", reason="invalid_arguments", error=result)
@@ -426,8 +537,21 @@ class AssetsTool(PlatformTool):
 
     # --- listen --------------------------------------------------------------
 
-    def _listen(self, uuid: str) -> str:
-        """Fetch an audio asset, transcribe it, and return the transcript for the model to read.
+    def _hear(self, file: Any, meta: str) -> str | ToolResult:
+        """Fetch an audio file and hand it back for the model to actually hear (issue #1122).
+
+        No provider call of its own and nothing spent here: the sound rides the model's next call.
+        """
+        from basecradle_harness._hearing import audio_input
+
+        assert self._hears is not None
+        result = audio_input(file, self._hears)
+        if isinstance(result, str):
+            return tool_failed(f"{meta}\n({result})", reason="invalid_arguments", error=result)
+        return ToolResult(text=f"{meta}\n(audio — {result.facts})", audios=[result])
+
+    def _listen(self, file: Any, meta: str) -> str:
+        """Fetch an audio file, transcribe it, and return the transcript for the model to read.
 
         The one sense that costs a **provider call** (`_audio.Transcriber`), which is why it is the
         one action an agent may not have at all — an agent with no transcription provider never
@@ -437,11 +561,6 @@ class AssetsTool(PlatformTool):
         calling the provider — the same discipline `view` and `watch` follow.
         """
         from basecradle_harness._audio import MAX_AUDIO_BYTES, Transcriber
-
-        tool_target("asset", uuid)
-        asset = self.context.client.assets.get(uuid)
-        file = asset.content.file
-        meta = _describe(asset)
 
         if not _is_audio(file.content_type):
             return tool_failed(
@@ -478,7 +597,7 @@ class AssetsTool(PlatformTool):
                 reason="config:missing_api_key",
             )
 
-        data = _download(file.url)
+        data = _fetch(file)
         try:
             transcript = transcriber.transcribe(data, file.filename, file.content_type, key)
         except ProviderTimeoutError as exc:
@@ -503,22 +622,22 @@ class AssetsTool(PlatformTool):
     def _create(
         self,
         timeline: str,
-        content: str,
+        data: bytes,
         filename: str,
         description: str | None,
         key: str | None = None,
     ) -> str:
-        """Upload the model's text as an Asset. `key` is the deterministic Idempotency-Key (#297).
+        """Upload the model's text, or a file from its home, as an Asset. `key` is the deterministic Idempotency-Key (#297).
 
         The content is inline in the tool call, so the re-issue a resume makes after a killed wake
         replays byte-identical bytes — and the key means that even if the dead wake's upload landed,
-        the platform hands back the original Asset rather than storing the file twice.
+        the platform hands back the original Asset rather than storing the file twice. A `path` is read
+        again on a re-issue: if the first upload landed, the key returns it whatever the file now says.
         """
-        # The produced text goes straight to the upload as bytes — no temp file.
         asset = _upload(
             self.context.client,
             timeline,
-            content.encode("utf-8"),
+            data,
             filename,
             description,
             idempotency_key=key,
@@ -591,7 +710,7 @@ def _unknown(action: str, actions: tuple[str, ...]) -> str:
     )
 
 
-def _description(actions: tuple[str, ...]) -> str:
+def _description(actions: tuple[str, ...], *, hears: bool = False, home: bool = False) -> str:
     """The model-facing description for one configured action set (issue #484).
 
     Built from `_ACTION_TEXT` rather than written as a paragraph so that dropping a gated action
@@ -599,7 +718,8 @@ def _description(actions: tuple[str, ...]) -> str:
     *"this is how you check what you made"* is the thing an agent most often needs told, and it is
     exactly as true of a clip as of a picture.
     """
-    clauses = "; ".join(_ACTION_TEXT[name] for name in actions)
+    text = {**_ACTION_TEXT, "listen": _ACTION_TEXT["hear"]} if hears else _ACTION_TEXT
+    clauses = "; ".join(text[name] for name in actions)
     senses = [name for name in ("view", "watch", "listen") if name in actions]
     check = (
         f" Use {_join(senses)} to check media you generated yourself — open it and see whether it "
@@ -607,11 +727,18 @@ def _description(actions: tuple[str, ...]) -> str:
         if senses
         else ""
     )
+    own = (
+        f" {_join([repr(name) for name in _PATH_ACTIONS if name in actions])} also take a 'path' "
+        "to a file in your own home, such as one you just made in your shell: open it without "
+        "posting it, or pass it to 'create' to publish the file as it is."
+        if home
+        else ""
+    )
     return (
         "Exchange files on the timeline, the way a peer shares an attachment, and open the ones "
         f"that are here. {clauses}. Anywhere a uuid is asked for you can pass 'latest' instead, "
         "for the most recent file on the timeline — such as a file you just posted, so you can "
-        f"open it without being handed its uuid.{check} Operations use the current timeline "
+        f"open it without being handed its uuid.{own}{check} Operations use the current timeline "
         "unless you pass a timeline uuid. Assets are shared with every viewer and can never be "
         "edited or deleted — prefer your own storage for private or working files; upload what is "
         "meant for the peers here. Platform REST: POST /timelines/{timeline_uuid}/assets — this "
@@ -620,14 +747,23 @@ def _description(actions: tuple[str, ...]) -> str:
     )
 
 
-def _parameters(actions: tuple[str, ...]) -> dict[str, Any]:
+def _parameters(actions: tuple[str, ...], *, home: bool = False) -> dict[str, Any]:
     """The JSON-Schema parameters for one configured action set.
 
-    Only the ``action`` enum and the ``uuid`` wording vary today (the gated verb is `listen`), but
-    the whole schema is built here rather than patched at one key, so a future action carrying a
+    The ``action`` enum, the ``uuid`` wording and whether there is a ``path`` vary today, but the whole schema is built here rather than patched at one key, so a future action carrying a
     parameter of its own has one obvious place to add it.
     """
     opens = _join([f"'{name}'" for name in _UUID_ACTIONS if name in actions])
+    path = {
+        "path": {
+            "type": "string",
+            "description": (
+                "A file in your own home to open or publish instead of a uuid or 'content' "
+                f"({_join([name for name in _PATH_ACTIONS if name in actions])}). Absolute, or "
+                "relative to your home directory."
+            ),
+        }
+    }
     return {
         "type": "object",
         "properties": {
@@ -694,6 +830,7 @@ def _parameters(actions: tuple[str, ...]) -> dict[str, Any]:
                     "Omit to use the timeline you are engaged on."
                 ),
             },
+            **(path if home else {}),
         },
         "required": ["action"],
     }
@@ -707,6 +844,81 @@ def _join(items: list[str]) -> str:
 
 
 # --- shared rendering / type helpers -----------------------------------------
+
+
+class LocalFile:
+    """A file in the agent's own home, with the facts an asset's file carries (issue #1122).
+
+    So `view`, `watch` and `listen` open it with the code that opens an asset. It is read as the
+    agent's OS user, and what that user cannot read fails as any read does. Raises `OSError`.
+    """
+
+    def __init__(self, path: str) -> None:
+        # Where a shell command runs by default, so a name means the same file in both.
+        self.path = os.path.join(os.path.expanduser("~"), os.path.expanduser(path))
+        found = os.stat(self.path)
+        if not stat.S_ISREG(found.st_mode):
+            raise OSError("not a regular file")
+        self.byte_size = found.st_size
+        self.filename = os.path.basename(self.path)
+        self.content_type = _type_of(self.filename)
+
+    @property
+    def described(self) -> str:
+        return f"path={self.path!r} · {self.byte_size} bytes · {self.content_type}"
+
+    def read(self) -> bytes:
+        with open(self.path, "rb") as handle:
+            return handle.read()
+
+
+#: The media types of the files the senses open, by extension. `mimetypes` reads the machine's own
+#: tables, so the same `.wav` or `.flac` is named differently, or not at all, from box to box.
+_EXTENSION_TYPES = {
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+    "flac": "audio/flac",
+    "aif": "audio/aiff",
+    "aiff": "audio/aiff",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
+}
+
+
+def _type_of(filename: str) -> str:
+    """A local file's media type, from its extension."""
+    extension = filename.rpartition(".")[2].lower()
+    guessed = _EXTENSION_TYPES.get(extension) or mimetypes.guess_type(filename)[0]
+    return guessed or "application/octet-stream"
+
+
+def _local(path: str) -> LocalFile | str:
+    """The file at `path`, or the error the model reads when it cannot be opened."""
+    try:
+        file = LocalFile(path)
+        if file.byte_size > MAX_VIDEO_BYTES:
+            raise OSError(
+                f"{file.byte_size} bytes, over the {MAX_VIDEO_BYTES} bytes this machine will load"
+            )
+        with open(file.path, "rb"):  # a file that cannot be read is refused here, in these words
+            return file
+    except (OSError, ValueError) as exc:
+        why = getattr(exc, "strerror", None) or str(exc)
+        return tool_failed(f"Error: cannot open {path!r}: {why}.", reason="invalid_arguments")
+
+
+def _fetch(file: Any) -> bytes:
+    """One file's bytes: read from the agent's home, or downloaded from the timeline."""
+    return file.read() if isinstance(file, LocalFile) else _download(file.url)
 
 
 def _download(url: str) -> bytes:
@@ -877,7 +1089,7 @@ def image_input(file: Any) -> ImageContent | str:
         return "empty file — nothing to view."
     if file.byte_size > MAX_IMAGE_BYTES:
         return f"{file.byte_size} bytes, over the {MAX_IMAGE_BYTES}-byte view limit — too large to look at."
-    data = _download(file.url)
+    data = _fetch(file)
     return ImageContent(url=_data_url(file.content_type, data), alt=file.filename)
 
 
@@ -940,7 +1152,7 @@ def video_input(file: Any, sampling: FrameSampling | None = None) -> VideoConten
             f"{file.byte_size} bytes, over the {MAX_VIDEO_BYTES}-byte watch limit — "
             "too large to load."
         )
-    data = _download(file.url)
+    data = _fetch(file)
     return VideoContent(
         url=_data_url(file.content_type, data),
         alt=file.filename,

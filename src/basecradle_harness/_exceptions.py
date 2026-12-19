@@ -286,6 +286,15 @@ class ProviderRequestError(ProviderAPIError):
     """
 
 
+class ProviderAudioRefusedError(ProviderAPIError):
+    """The vendor would not take a recording in the request: unreadable, or too much audio (#1122).
+
+    Not a `ProviderRequestError`: the recording is something the agent chose to play, never the
+    peer's message, so it is not reported to a timeline. The engine takes the newest recording back
+    out of the request, tells the model why, and asks again (`_engine._ask`).
+    """
+
+
 class ProviderPayloadTooLargeError(ProviderRequestError):
     """The request body was too large for the provider to accept (issue #336).
 

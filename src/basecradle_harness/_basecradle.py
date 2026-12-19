@@ -101,6 +101,7 @@ from basecradle_harness._anthropic import (
     AnthropicProvider,
     validated_params,
 )
+from basecradle_harness._assets import open_home
 from basecradle_harness._code import CODE_EXECUTION_BUILTIN, CodeExecutionBridge
 from basecradle_harness._context import Compactor, ContextBudget
 from basecradle_harness._engine import (
@@ -2064,6 +2065,8 @@ def _resolve_tools(
     # (`_profile_from_env`) drives both. Absent/`locked`/unrecognized → locked, exactly as before.
     _, policy = _profile_from_env()
     resolved = _apply_safe_policy(resolved, policy)
+    # After the policy, so `path` follows the shell this agent really has (issue #1122).
+    open_home(resolved.tools)
     # Surface any broken *shipped-default* plugin loudly in the Turn-0 brief — a defect, never
     # a silent swallow (issue #160). Last, so it rides whatever the merges/policy produced.
     resolved = _surface_broken_defaults(resolved, loaded.broken_defaults)

@@ -239,7 +239,7 @@ from basecradle_harness._observability import (
     token_counts,
     usage_reported,
 )
-from basecradle_harness._openai_wire import format_citations
+from basecradle_harness._openai_wire import NO_AUDIO_SURFACE, format_citations
 from basecradle_harness._secret import Sealed
 from basecradle_harness._server_tools import mark_failed, record, summarize
 
@@ -848,6 +848,8 @@ class AnthropicProvider:
                 if message.content:
                     blocks.append({"type": "text", "text": message.content})
                 blocks.extend(_image_block(image) for image in message.images)
+                if message.audios:
+                    raise ProviderError(NO_AUDIO_SURFACE.format(surface="the Anthropic adapter"))
                 if message.videos:
                     raise ProviderError(
                         "Claude takes no video input, and a clip reached the Anthropic adapter "
