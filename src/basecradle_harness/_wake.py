@@ -218,6 +218,7 @@ from basecradle_harness._mcp import (
     _timeout_from_env,
     load_mcp_configs_report,
 )
+from basecradle_harness._mcp_oauth import status as sign_in_status
 from basecradle_harness._memory_provider import (
     MemoryExchange,
     MemoryProvider,
@@ -6530,6 +6531,9 @@ def resolved_config() -> dict[str, object]:
       are called. Read from disk as ``mcp_publish_tools`` is, but only the listed names the entry
       has (`McpServerConfig.protected_keys`): a misspelled one protects nothing, so it is missing
       here and a WARNING in the log, and a value listed by mistake for its name is never printed.
+    - ``mcp_oauth`` — ``server name → signed_in | signed_out | revoked | unreadable``, for every server whose file
+      has an ``oauth`` block (issue #1123): what the files say, never a token. A sign-in the service
+      itself has ended still reads ``signed_in`` here, and the server is in ``skipped``.
     - ``mcp_request_timeout`` — the **resolved** per-request MCP timeout in seconds
       (`_timeout_from_env`: ``HARNESS_MCP_TIMEOUT`` if set to a positive number, else the ``20.0``
       default), the ceiling a wake gives any single MCP request — the handshake, ``tools/list``, or
@@ -6739,6 +6743,7 @@ def resolved_config() -> dict[str, object]:
         "mcp_withheld_tools": sorted(resolved.withheld),
         "mcp_publish_tools": _listed_per_server(mcp_configs, "publish_tools"),
         "mcp_secret_keys": _listed_per_server(mcp_configs, "protected_keys"),
+        "mcp_oauth": {c.name: sign_in_status(c.oauth) for c in mcp_configs if c.oauth},
         "mcp_request_timeout": _timeout_from_env(),
         "model_params": model_params,
         "model_params_stripped": stripped,

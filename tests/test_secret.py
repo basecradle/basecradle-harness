@@ -23,6 +23,7 @@ import logging
 import pickle
 import pprint
 import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
@@ -40,6 +41,7 @@ from basecradle_harness._mcp import (
     StdioMcpClient,
     revealed,
 )
+from basecradle_harness._mcp_oauth import McpOAuth, SignIn, parse_oauth
 from basecradle_harness._openrouter_account import OpenRouterAccountBalanceTool
 from basecradle_harness._platform import PlatformContext
 from basecradle_harness._refuseless_account import RefuselessAccountBalanceTool
@@ -72,6 +74,8 @@ REFUSELESS = "sk-rl-FAKEfakeFAKEfake0123456789abcd"
 NTFY = "tk_fakefakefakefake0123456789"
 MCP_ENV = "ghp_FAKEfakeFAKEfake0123456789abcdef"
 MCP_HEADER = "Bearer mcp-FAKEfakeFAKE0123456789"
+MCP_REFRESH = "mcp-refresh-FAKEfakeFAKE0123456789"
+MCP_CLIENT = "mcp-client-FAKEfakeFAKE0123456789"
 FAKES = (
     PLATFORM,
     PASSWORD,
@@ -84,6 +88,8 @@ FAKES = (
     NTFY,
     MCP_ENV,
     MCP_HEADER,
+    MCP_REFRESH,
+    MCP_CLIENT,
 )
 
 
@@ -155,6 +161,22 @@ def _mcp_config(**overrides) -> McpServerConfig:
     return McpServerConfig(**{**fields, **overrides})
 
 
+def _mcp_sign_in() -> McpOAuth:
+    """A hosted server's OAuth sign-in (issue #1123), with both of its credentials."""
+    return parse_oauth(
+        {
+            "issuer": "https://auth.example",
+            "resource": "https://h/mcp",
+            "client_id": "client-0001",
+            "refresh_token": MCP_REFRESH,
+            "client_secret": MCP_CLIENT,
+        },
+        server="suno",
+        url="https://h/mcp",
+        folder=Path("/nonexistent/mcp-oauth"),
+    )
+
+
 def _self_healing() -> SelfHealingBaseCradle:
     return SelfHealingBaseCradle(PLATFORM, email="nova@example.com", password=PASSWORD)
 
@@ -216,6 +238,12 @@ HOLDERS = {
     "McpServerConfig": _mcp_config,
     "StdioMcpClient": lambda: StdioMcpClient(_mcp_config(), 5.0),
     "HttpMcpClient": lambda: HttpMcpClient(_mcp_config(command=None, url="https://h/mcp"), 5.0),
+    "McpOAuth": _mcp_sign_in,
+    "ClientIdentity": lambda: _mcp_sign_in().client,
+    "SignIn": lambda: SignIn(_mcp_sign_in(), 5.0),
+    "HttpMcpClient(oauth)": lambda: HttpMcpClient(
+        _mcp_config(command=None, url="https://h/mcp", headers={}, oauth=_mcp_sign_in()), 5.0
+    ),
 }
 
 

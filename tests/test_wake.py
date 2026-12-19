@@ -2126,6 +2126,7 @@ def test_main_resolved_config_prints_ground_truth_json_and_exits_zero(wake_env, 
     assert report["opt_in_tools"] == []
     # The MCP manifest (issue #261) is empty too — the default `mcp/` dir ships empty.
     assert report["mcp_servers"] == []
+    assert report["mcp_oauth"] == {}  # no server here signs in with OAuth (issue #1123)
     # The resolved per-request MCP timeout (issue #320): unset env → the 20.0-second default, so
     # the NOC can audit an `mcp_timeout` axis off-box. A number, never null.
     assert report["mcp_request_timeout"] == 20.0

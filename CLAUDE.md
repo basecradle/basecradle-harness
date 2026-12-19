@@ -619,6 +619,14 @@ The floor, and it is not negotiable: **no capability may be claimed without some
   tool that declares `SHELL` is **filtered out and surfaced** (`_apply_safe_policy`), never crashing
   and never running. Secrets in an MCP server's `env` are passed to the subprocess **literally** via
   `Popen(env=…)` — never shell-sourced (`shell=False` always; the basecradle-router#109 lesson).
+- **A hosted MCP server's OAuth refresh token is state, and the provisioned one is spent by the first
+  wake** (issue #1123, `_mcp_oauth.py`). A server rotates it at every use and ends the whole sign-in
+  when a spent one comes back, so the live pair is kept in `mcp-oauth/` in the config home, never
+  written into `mcp/<name>.json`, and spent only under the directory's lock, with the disk space for
+  the new one reserved first. **A kept state that cannot be read stops the renewal**; falling back to
+  the provisioned token is the lockout. A refresh token goes only to the issuer recorded with it. The tests are
+  against a local authorization server that rotates; a change here that passes only against a mock
+  has proven nothing.
 - **Memory persists across timeline deletion; the orphan sweep purges only on a clean 404.** The
   `basecradle-harness-cleanup` sweep GCs a deleted timeline's on-box artifacts (`sessions/`,
   `marks/`, `seen/`, `claims/`, `breaker/`, `billing/`, `outage/`) but **never touches** `memory.db` (+ `-wal`/`-shm`) or

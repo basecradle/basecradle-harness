@@ -27,6 +27,9 @@ drops in unmodified:
 - **stdio** — ``{"command": "uvx", "args": ["some-mcp"], "env": {"API_KEY": "…"}}``
 - **HTTP** (Streamable HTTP) — ``{"url": "https://host/mcp", "headers": {"Authorization": "…"}}``
 
+- **HTTP, signed in with OAuth** (issue #1123) — ``{"url": "https://host/mcp", "oauth": {…}}``, for a
+  hosted server that has no API key: `_mcp_oauth` has the block's keys and how a sign-in is kept.
+
 A single-entry ``{"mcpServers": {"<name>": {…}}}`` wrapper (the shape copied from a
 Claude-Desktop-style config) is unwrapped for convenience. Drop-to-add / delete-to-disable,
 consistent with the ``tools/`` overlay; ``mcp/`` ships empty so there is nothing for the
@@ -131,6 +134,14 @@ from basecradle_harness._assets import (
 )
 from basecradle_harness._install import config_home
 from basecradle_harness._mcp_fee import stated_fee
+from basecradle_harness._mcp_oauth import (
+    STATE_DIR,
+    BearerAuth,
+    McpOAuth,
+    SignIn,
+    SignInError,
+    parse_oauth,
+)
 from basecradle_harness._media import sniff_media_ext
 from basecradle_harness._messages import ImageContent, ToolResult
 from basecradle_harness._observability import (
@@ -337,6 +348,9 @@ class McpServerConfig:
     ``note`` is the operator's own words to the model about this server — what it is and what backs
     it — shown beside whatever the server says about itself.
 
+    ``oauth`` is an HTTP server's sign-in (issue #1123, `_mcp_oauth.McpOAuth`), or ``None`` for one
+    whose ``headers`` are all it needs.
+
     Every value of ``env`` and ``headers`` is held as a `Secret` (issue #599): they are where an
     operator puts a server's credentials, and this dataclass's generated ``repr`` printed them in
     full. A plain string is accepted and wrapped, so building one is unchanged; the names stay
@@ -355,6 +369,7 @@ class McpServerConfig:
     publish_tools: tuple[str, ...] = ()
     secret_keys: tuple[str, ...] = ()
     note: str | None = None
+    oauth: McpOAuth | None = None
 
     def __post_init__(self) -> None:
         for name in ("env", "headers"):
@@ -441,7 +456,7 @@ def _parse_config(path: Path) -> McpServerConfig:
     if isinstance(servers, dict):
         if len(servers) != 1:
             raise ValueError("a 'mcpServers' wrapper must hold exactly one server")
-        misplaced = sorted(set(data) & _OPERATOR_KEYS)
+        misplaced = sorted(set(data) & (_OPERATOR_KEYS | {"oauth"}))
         if misplaced:
             # Outside the wrapper they would be silently ignored — and a waiver that does not land,
             # or a withholding that does not, is exactly what an operator must be told about.
@@ -466,7 +481,24 @@ def _parse_config(path: Path) -> McpServerConfig:
         publish_tools=_publish_tools(data.get("publish_tools", [])),
         secret_keys=_secret_keys(data.get("secret_keys", [])),
         note=_note(data.get("note")),
+        oauth=_oauth(path, str(name), data),
     )
+
+
+def _oauth(path: Path, name: str, data: dict) -> McpOAuth | None:
+    """The entry's ``oauth`` block (issue #1123), its state kept beside ``mcp/``.
+
+    It belongs to an HTTP server, and it is the one thing that sets ``Authorization``: an entry that
+    says otherwise is rejected, rather than loaded on a guess at which of the two was meant.
+    """
+    if "oauth" not in data:
+        return None
+    if not data.get("url"):
+        raise ValueError("'oauth' is for a 'url' (http) server; a stdio server signs itself in")
+    if any(str(key).lower() == "authorization" for key in data.get("headers") or {}):
+        raise ValueError("set 'oauth' or an 'Authorization' header, not both")
+    folder = path.parent.parent / STATE_DIR
+    return parse_oauth(data["oauth"], server=name, url=str(data["url"]), folder=folder)
 
 
 def _withheld_tools(value: object) -> tuple[str, ...]:
@@ -851,6 +883,9 @@ class HttpMcpClient(McpClient):
     we take the one carrying the matching id). The ``Mcp-Session-Id`` the server returns on
     ``initialize`` is echoed on every later request. Uses the SDK's HTTP client stack
     (httpx) so there is no new dependency.
+
+    A server whose config carries ``oauth`` is sent its sign-in's access token, renewed when it ends
+    (`_mcp_oauth.BearerAuth`). Any other is sent its ``headers`` and nothing else.
     """
 
     def __init__(self, config: McpServerConfig, timeout: float) -> None:
@@ -863,6 +898,7 @@ class HttpMcpClient(McpClient):
             base_url="",
             headers=revealed(config.headers),
             timeout=timeout,
+            auth=BearerAuth(SignIn(config.oauth, timeout)) if config.oauth else None,
         )
         self._url = config.url
 
@@ -882,6 +918,8 @@ class HttpMcpClient(McpClient):
             response = self._client.post(self._url, json=payload, headers=headers)
         except httpx.HTTPError as exc:
             raise McpError(f"HTTP request to {self._url} failed: {exc}") from exc
+        except SignInError as exc:
+            raise McpError(str(exc)) from exc
         session_id = response.headers.get("mcp-session-id")
         if session_id:
             self._session_id = session_id
