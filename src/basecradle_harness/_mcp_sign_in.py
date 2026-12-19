@@ -62,7 +62,6 @@ from basecradle_harness._mcp_oauth import (
     fetch_document,
     is_credential,
     is_secure,
-    is_token,
     oauth_http,
     parse_url,
     refusal,
@@ -410,30 +409,30 @@ def sign_in(
         }
         try:
             body = request_tokens(http, endpoint(metadata, "token_endpoint"), client, form)
-        except BaseException:  # a Ctrl-C too: the code is sent, and what it bought is not in hand
+        except SignInError:  # the code is sent, and what it bought is not in hand
             show(_MAY_STAND)
             raise
 
     def undo() -> bool:
         """Revoke what this sign-in was issued; whether the service said it is gone."""
         issued = [(body.get(kind), kind) for kind in ("refresh_token", "access_token")]
-        token, kind = next(((t, k) for t, k in issued if is_token(t)), ("", ""))
+        token, kind = next(((t, k) for t, k in issued if isinstance(t, str) and t), ("", ""))
         if not token or not metadata.get("revocation_endpoint"):
             return False
         try:
             with oauth_http(timeout) as http:
                 place = endpoint(metadata, "revocation_endpoint")
                 revoke_token(http, place, client, token, kind)
-        except SignInError as error:
-            show(str(error))
+        except (SignInError, KeyboardInterrupt) as error:
+            show(str(error) or "Stopped.")
             return False
         return True
 
     try:
         access_token(body)
-        if not is_token(body.get("refresh_token")):
+        if not is_credential(body.get("refresh_token")):
             raise SignInError(
-                "refused: the authorization server issued no refresh token, so a wake could not "
+                "refused: the authorization server issued no usable refresh token, so a wake could not "
                 "renew this sign-in"
             )
     except SignInError:
@@ -509,7 +508,7 @@ def _run_sign_in(args: argparse.Namespace) -> int:
         except (OSError, KeyboardInterrupt) as error:
             # First, so closing `out` has nowhere to fail: what it still holds goes nowhere.
             os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
-            _show(f"The sign-in could not be written to stdout ({error or 'stopped'}).")
+            _show(f"The sign-in could not be written to stdout ({str(error) or 'stopped'}).")
             _show(_withdrawn(undo()))
             return 1
     _show(f"Signed in. Wrote {', '.join(name for name, _ in lines)}.")
@@ -603,7 +602,9 @@ def main(argv: list[str] | None = None) -> int:
         _show(str(error))
         return 1
     except KeyboardInterrupt:
-        _show("Stopped. No sign-in was written.")
+        _show("Stopped.")
+        if args.run is _run_sign_in:
+            _show(_MAY_STAND)
         return 1
 
 

@@ -95,7 +95,7 @@ _log = logging.getLogger("basecradle_harness")
 #: one is the operator's, and everything in it is a server.
 STATE_DIR = "mcp-oauth"
 
-#: What a pair is staged as before it replaces the last one: one fixed name per server, written only
+#: What a pair is staged as before it replaces the last one: one fixed name per sign-in, written only
 #: under the directory's lock, so a killed writer's leftover is overwritten by the next renewal.
 STAGED_SUFFIX = ".new"
 
@@ -114,11 +114,12 @@ AUTH_METHODS = ("none", "client_secret_basic", "client_secret_post")
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
-#: What a token is made of: visible ASCII, so one is a legal header value (an HTTP library quotes an
-#: illegal one whole in its error) and a ``NAME=value`` line.
+#: What an access token is made of: visible ASCII, so one is a legal header value. An HTTP library
+#: quotes an illegal one whole in its error.
 _TOKEN = re.compile(r"[\x21-\x7e]+")
 
-#: The same for a client's id and secret, where RFC 6749 and real servers allow a space inside.
+#: The same for what is never a header and is written as a ``NAME=value`` line: a refresh token, and a
+#: client's id and secret. RFC 6749 allows a space inside one.
 _CREDENTIAL = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?")
 
 #: What is reserved on disk before a token is spent: more than any state, so keeping one needs no more.
@@ -240,7 +241,7 @@ def is_secure(url: str) -> bool:
     """Whether `url` is https, or a loopback address, where there is no wire to listen on."""
     try:
         parsed = httpx.URL(url)
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, UnicodeError):
         return False
     return parsed.scheme == "https" or (parsed.scheme == "http" and parsed.host in _LOOPBACK)
 
@@ -249,7 +250,7 @@ def covers(resource: str, url: str) -> bool:
     """Whether the resource a token was issued for is `url`, or a path above it on the same origin."""
     try:
         outer, inner = httpx.URL(resource), httpx.URL(url)
-    except httpx.InvalidURL:
+    except (httpx.InvalidURL, UnicodeError):
         return False
     if (outer.scheme, outer.host, outer.port) != (inner.scheme, inner.host, inner.port):
         return False
@@ -322,8 +323,11 @@ def strings(document: Mapping[str, object], key: str) -> tuple[str, ...] | None:
 def well_known(url: str, suffix: str) -> str:
     """`url` with ``/.well-known/<suffix>`` between its host and its path (RFC 8414, RFC 9728)."""
     parsed = parse_url(url)
-    path = parsed.path.rstrip("/")
-    return str(parsed.copy_with(path=f"/.well-known/{suffix}{path}", query=None, fragment=None))
+    path = f"/.well-known/{suffix}{parsed.path.rstrip('/')}"
+    try:
+        return str(parsed.copy_with(path=path, query=None, fragment=None))
+    except (httpx.InvalidURL, UnicodeError) as error:
+        raise SignInError(f"refused: {url!r} is not a URL: {error}") from error
 
 
 def authorization_server(http: httpx.Client, issuer: str) -> dict:
@@ -576,9 +580,10 @@ class SignIn:
                         f"{error}. The sign-in has ended, or was revoked at the service. "
                         f"{config.remedy}"
                     ) from error
-                # A server that does not rotate leaves the token out: the one sent is still good.
+                # A server that does not rotate leaves the token out: the one sent is still good. One
+                # that sends any is kept as sent: judging it unusable would keep the spent one.
                 rotated = body.get("refresh_token")
-                refresh = rotated if is_token(rotated) else spent
+                refresh = rotated if isinstance(rotated, str) and rotated else spent
                 try:
                     access, fault = access_token(body), None
                 except SignInError as error:
@@ -639,8 +644,10 @@ def read_state(config: McpOAuth) -> dict:
         raise SignInError(
             f"signed out: the sign-in kept in {path} is damaged ({error}). {config.remedy}"
         ) from error
-    if isinstance(state, dict) and (state.get("revoked") or is_token(state.get("refresh_token"))):
-        return state
+    if isinstance(state, dict):
+        token = state.get("refresh_token")
+        if state.get("revoked") or (isinstance(token, str) and token):
+            return state
     raise SignInError(f"signed out: the file {path} holds no sign-in. {config.remedy}")
 
 
@@ -648,8 +655,9 @@ def read_state(config: McpOAuth) -> dict:
 def _staged(path: Path) -> Iterator:
     """Make the place the next state is written **before** anything is spent; yields the writer.
 
-    The space is written and synced too, and `keep` writes over it, so a disk that fills in between
-    does not cost the token. Called with the directory locked, so the one staged name has one writer.
+    The space is written and synced too, so a disk already full is found here, and `keep` writes over
+    it, so one that fills in between costs nothing where a file is overwritten in place (ext4, not a
+    copy-on-write filesystem). Called with the directory locked, so the one staged name has one writer.
     """
     staged = path.with_name(path.name + STAGED_SUFFIX)
     try:

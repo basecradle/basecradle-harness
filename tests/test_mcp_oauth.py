@@ -58,12 +58,14 @@ class Service:
         self._lock = threading.Lock()
         # How this service behaves, changed by a test.
         self.rotates = True
+        self.token_form = "refresh-token-{:04d}"
         self.lifetime: object = 3600
         self.issues_refresh = True
         self.token_status: int | None = None
         self.token_delay = 0.0
         self.answer_overrides: dict[str, object] = {}  # what a token answer says instead
         self.revoke_status = 200
+        self.revoke_delay = 0.0
         self.client_secret: str | None = None
         self.issued_method = "client_secret_basic"
         self.deny: str | None = None
@@ -123,7 +125,7 @@ class Service:
         if self.rotates or grant["refresh"] is None:
             if grant["refresh"]:
                 self.spent[grant["refresh"]] = grant_id
-            grant["refresh"] = f"refresh-token-{self._count:04d}"
+            grant["refresh"] = self.token_form.format(self._count)
         grant["access"] = f"access-token-{self._count:04d}"
         body = {"access_token": grant["access"], "token_type": "Bearer"}
         if self.lifetime is not None:
@@ -262,6 +264,7 @@ class Service:
 
     def _revoke(self, request, body: bytes) -> None:
         token = dict(parse_qsl(body.decode()))["token"]
+        time.sleep(self.revoke_delay)
         if self.revoke_status != 200:
             return self._send(request, self.revoke_status, {"error": "temporarily_unavailable"})
         self.revoked.append(token)
@@ -586,6 +589,7 @@ def test_a_full_disk_is_found_before_the_token_is_spent(home, service):
         ({"token_type": "mac"}, False),
         ({"access_token": None}, False),
         ({"access_token": "trailing-space "}, False),
+        ({"access_token": None, "token_type": 7}, False),
     ],
 )
 def test_a_fault_in_the_rest_of_an_answer_never_costs_its_refresh_token(
@@ -602,6 +606,18 @@ def test_a_fault_in_the_rest_of_an_answer_never_costs_its_refresh_token(
     service.end_access_tokens()
     assert Wake(home).call() == "2500 credits"
     assert not any(grant["dead"] for grant in service.grants.values())
+
+
+@pytest.mark.parametrize("rotates", [True, False])
+def test_a_refresh_token_with_a_space_in_it_is_kept_like_any_other(home, service, rotates):
+    """RFC 6749 allows one. Judged unusable, it would be dropped and the spent token kept."""
+    service.token_form, service.rotates = "refresh token {:04d} ", rotates
+    provision(home, service)
+    for grant in service.grants.values():  # a provisioned value is read without its outer spaces
+        grant["refresh"] = grant["refresh"].strip()
+    for _ in range(3):
+        assert Wake(home).call() == "2500 credits"
+        service.end_access_tokens()
 
 
 def test_a_call_the_sign_in_does_not_cover_names_the_scope(home, service):
@@ -893,12 +909,14 @@ def test_a_published_client_document_is_used_only_where_the_server_takes_one(ser
         ({"overrides": {"registration_endpoint": None}}, "--client-id"),
         ({"resource_overrides": {"resource": "https://o.example"}}, "as another resource"),
         ({"resource_overrides": {"authorization_servers": []}}, "names no authorization server"),
-        ({"issues_refresh": False}, "issued no refresh token"),
+        ({"issues_refresh": False}, "issued no usable refresh token"),
         ({"client_secret": "s-0001", "issued_method": "private_key_jwt"}, "by 'private_key_jwt'"),
         ({"overrides": {"code_challenge_methods_supported": 7}}, "does not offer PKCE"),
         ({"overrides": {"code_challenge_methods_supported": "xS256x"}}, "does not offer PKCE"),
         ({"overrides": {"authorization_endpoint": "https://a\x00b/"}}, "is not a URL"),
         ({"resource_overrides": {"authorization_servers": ["https://a\x00b/"]}}, "is not a URL"),
+        ({"resource_overrides": {"authorization_servers": ["https://a/%0a"]}}, "is not"),
+        ({"resource_overrides": {"resource": "https://\ud800/mcp"}}, "as another resource"),
         ({"resource_overrides": {"authorization_servers": 7}}, "names no authorization server"),
     ],
 )
@@ -1023,6 +1041,22 @@ def test_an_approval_that_could_not_be_revoked_is_said_to_stand(service, fault):
     assert child.returncode == 1
     assert "could NOT be revoked, so it stands" in said
     assert "Traceback" not in said
+
+
+def test_an_interrupt_while_revoking_still_says_the_approval_stands(service):
+    service.revoke_delay = 1.0
+    reading, writing = os.pipe()
+    child = _command("sign-in", "suno", service.url, "--no-browser", stdout=writing)
+    os.close(writing)
+    os.close(reading)
+    approve(_page(child))
+    deadline = time.monotonic() + 20
+    while not service.hits("/auth/revoke") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    child.send_signal(signal.SIGINT)
+    _out, said = child.communicate(timeout=20)
+    assert child.returncode == 1
+    assert "could NOT be revoked, so it stands" in said
 
 
 def test_an_interrupt_after_the_code_is_sent_says_the_approval_may_stand(service):

@@ -661,9 +661,10 @@ def prune_orphaned_sign_ins(*, blocked: list[Path], now: float | None = None) ->
     """Remove each kept MCP sign-in that no server has used for `SIGN_IN_KEPT_FOR` (issue #1123).
 
     A kept sign-in's own age says when it was last renewed, not when it was last wanted, so the first
-    sweep that finds one unused **marks** it, and the month runs from the mark. A sweep that finds it
-    used again takes the mark away, and so does one that cannot tell: no ``mcp/`` at all, or a file in
-    it that does not parse and may be the very one.
+    sweep that finds one unused **marks** it, and the month runs from the mark, or from a renewal after
+    it. A sweep that finds it used again takes the mark away, and so does one that cannot tell: a
+    ``mcp/`` that is not there or cannot be listed, or a file in it that does not parse and may be the
+    very one.
     """
     now = time.time() if now is None else now
     folder = config_home() / STATE_DIR
@@ -671,7 +672,11 @@ def prune_orphaned_sign_ins(*, blocked: list[Path], now: float | None = None) ->
     if not entries:
         return []
     configs, rejected = load_mcp_configs_report()
-    known = not rejected and os.path.isdir(config_home() / "mcp")
+    try:
+        os.listdir(config_home() / "mcp")
+        known = not rejected
+    except OSError:
+        known = False
     used = {config.oauth.state.name for config in configs if config.oauth}
     removed = []
     for name in sorted({_sign_in_of(entry) for entry in entries} - {None}):
@@ -688,10 +693,12 @@ def prune_orphaned_sign_ins(*, blocked: list[Path], now: float | None = None) ->
                 _note_blocked(mark, error, blocked=blocked)
             continue
         try:
-            unused_for = now - mark.stat().st_mtime
+            since = mark.stat().st_mtime
+            if name in entries:
+                since = max(since, entries[name].stat().st_mtime)
         except OSError:
             continue  # gone already, or unreadable: nothing to decide
-        if unused_for < SIGN_IN_KEPT_FOR:
+        if now - since < SIGN_IN_KEPT_FOR:
             continue
         # The mark goes last, so a refusal on the way leaves the month already counted.
         for path in (folder / name, folder / (name + STAGED_SUFFIX), mark):

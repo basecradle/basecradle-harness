@@ -6531,7 +6531,7 @@ def resolved_config() -> dict[str, object]:
       are called. Read from disk as ``mcp_publish_tools`` is, but only the listed names the entry
       has (`McpServerConfig.protected_keys`): a misspelled one protects nothing, so it is missing
       here and a WARNING in the log, and a value listed by mistake for its name is never printed.
-    - ``mcp_oauth`` — ``server name → signed_in | signed_out | revoked``, for every server whose file
+    - ``mcp_oauth`` — ``server name → signed_in | signed_out | revoked | unreadable``, for every server whose file
       has an ``oauth`` block (issue #1123): what the files say, never a token. A sign-in the service
       itself has ended still reads ``signed_in`` here, and the server is in ``skipped``.
     - ``mcp_request_timeout`` — the **resolved** per-request MCP timeout in seconds

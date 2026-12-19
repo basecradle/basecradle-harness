@@ -2522,7 +2522,7 @@ A service that issues this client a secret adds `SUNO_OAUTH_CLIENT_SECRET` and `
 - **Run every BaseCradle Harness command as the agent's own user**, so that user can always write there.
 - **Rewriting `mcp/suno.json` with the same values is harmless**: the live token is kept. To replace a sign-in, make a new one and write its values in the file.
 
-**When a sign-in stops working the wake runs without that server.** One `MCP server 'suno' did not load` line gives the reason, which starts with `signed out` (nobody signed in, or it was revoked here), `refused` (the service said no, in its own words, or what it served cannot be trusted) or `unreachable` (an outage, or a file or disk problem on the box; the next wake tries again). When a new sign-in is what fixes it, the reason names the command.
+**When a sign-in stops working the wake runs without that server.** One `MCP server 'suno' did not load` line gives the reason, which starts with `signed out` (nobody signed in, it was revoked here, or the kept sign-in is damaged), `refused` (the service said no, in its own words, or what it served cannot be trusted) or `unreachable` (an outage, or a file that cannot be read or written on the box; the next wake tries again). When a new sign-in is what fixes it, the reason names the command.
 
 **To end a sign-in**, run this where the agent is, as its user, then delete the server's file:
 

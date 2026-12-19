@@ -651,7 +651,8 @@ def test_a_sign_in_goes_a_month_after_the_first_sweep_that_found_it_unused(tmp_p
 
 
 @pytest.mark.parametrize(
-    "back", ["its file returns", "a file that does not parse", "no mcp/ at all"]
+    "back",
+    ["its file returns", "a file that does not parse", "no mcp/ at all", "an unreadable mcp/"],
 )
 def test_a_sign_in_that_may_be_wanted_starts_its_month_again(tmp_path, back):
     server = config_home() / "mcp" / "suno.json"
@@ -662,15 +663,32 @@ def test_a_sign_in_that_may_be_wanted_starts_its_month_again(tmp_path, back):
     _prune(after=0)
     if back == "no mcp/ at all":
         server.parent.rmdir()
+    elif back == "an unreadable mcp/":
+        server.parent.chmod(0)
     else:
         server.write_text(text if back == "its file returns" else text[:-9])
     assert _prune(after=month + 60) == []
     assert list(kept.parent.iterdir()) == [kept]
 
+    if server.parent.exists():
+        server.parent.chmod(0o700)
     server.parent.mkdir(exist_ok=True)
     server.unlink(missing_ok=True)
     _prune(after=month + 60)
     assert kept.exists()
+
+
+def test_a_renewal_after_the_mark_starts_the_month_again(tmp_path):
+    """No sweep ran while the server was back, so the mark still stands; its renewal says otherwise."""
+    server = config_home() / "mcp" / "suno.json"
+    kept = _kept_sign_in(server, "refresh-token-0001")
+    server.unlink()
+    _prune(after=0)
+    month = cleanup.SIGN_IN_KEPT_FOR
+    _age(kept, -(month - 60))  # renewed a minute before the mark turns a month old
+    assert _prune(after=month + 60) == []
+    assert kept.exists()
+    assert kept in _prune(after=month * 2)
 
 
 # --- settled claims are pruned on live timelines (issue #526) ------------------------------
