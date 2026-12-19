@@ -1,5 +1,8 @@
 """Let the agent hear: transcribe an audio asset so it can read what was said.
 
+This is hearing for a brain that takes no audio. One that does is played the sound itself, and nothing
+here runs (`_hearing`, issue #1122).
+
 The audio third of the three senses the assets tool carries — `view` an image, `watch` a video,
 `listen` to audio (issue #484). On a platform that carries audio — TTS, music, voice notes — a peer
 that cannot hear is half-deaf; `listen` closes that gap by turning an audio asset into text the
@@ -16,7 +19,7 @@ the same vendor-SDK rule the model loop follows (issue #158), keeping the brain/
 (the platform SDK never reaches the model provider, and vice versa).
 
 That difference is also why `listen` is the one assets action that can be **absent**: an agent with
-no transcription provider configured never sees it in the schema at all (`_assets.assets_options`,
+no transcription provider configured, and a brain that takes no audio, never sees it in the schema at all (`_assets.assets_options`,
 the "don't show a locked door" rule). The other two senses cost no provider call, so they are
 always there.
 

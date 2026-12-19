@@ -730,7 +730,9 @@ model that takes audio `listen` returns the sound.
 - **The request limit is the one a working session meets.** OpenAI bounds the *decoded* audio of a whole
   request at 64 MiB. Measured on 2026-12-18 it decodes to 24 kHz mono 16-bit whatever the file is: files
   totalling 1,380 s were taken and 1,416 s refused, and 64 MiB at that rate is 1,398 s. So the engine
-  drops the oldest recording first and says so in its caption. Dropping one changes the prefix, so the
+  drops the oldest recording first and says so in its caption, which says "was played" only of a
+  recording an answered request carried (`AudioContent.heard`). A refused request names no recording, so
+  when several were new they leave together and none is blamed. Dropping one changes the prefix, so the
   next step is sent whole instead of continuing OpenAI's stored response, which is what takes the old
   audio out of the request.
 - **The type is read off the bytes.** OpenAI answers 400 `invalid_audio_data` for a WAV labelled MP3, and

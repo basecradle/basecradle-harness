@@ -38,6 +38,10 @@ capabilities — never from a vendor name: a model that takes video gets the vid
 a model that takes images gets sampled frames, a model that takes neither gets an
 honest caption saying so. Whichever tier fires, the payload is evicted after the
 turn exactly as pixels are.
+
+And it may carry **audio** (the assets `listen` action on a model that hears, issue #1122), by the
+same seam and the same eviction. There is one tier: a model that takes no audio is never handed any,
+because its `listen` answers with a transcript.
 """
 
 from __future__ import annotations
@@ -108,6 +112,7 @@ UNDECODABLE_VIDEO = "undecodable_video"
 #: Why a recording did not reach the model: it takes no audio, or its vendor refused this one.
 NO_AUDIO_INPUT = "no_audio_input"
 AUDIO_REFUSED = "refused"
+OVER_REQUEST_LIMIT = "over_request_limit"
 
 #: The most audio, in characters of data URL, one turn keeps in hearing. A bound on this machine's
 #: memory, not a vendor's: every step re-sends what is held, and an uncompressed recording is large
@@ -710,10 +715,9 @@ class Engine:
             or sum(len(a.url) for m in held for a in m.audios) > HELD_AUDIO_CHARS
         ):
             oldest = held.pop(0)
-            oldest.content = (
-                f"({_sound_name(oldest.audios[0])} was played to you here. It is no longer in "
-                "hearing, to make room for newer audio. Listen again to hear it.)"
-            )
+            if not oldest.audios[0].heard:  # several at once: no request ever carried this one
+                self._log_audio_withheld(oldest.audios[0], OVER_REQUEST_LIMIT)
+            oldest.content = _out_of_hearing(oldest.audios[0])
             oldest.audios = []
 
     def _ask(
@@ -725,24 +729,29 @@ class Engine:
     ) -> Message:
         """`_chat`, where a recording the vendor refuses costs that recording and not the wake.
 
-        The newest recording leaves the request first, being the one no call has carried yet. The
-        model is told what the vendor said, and the call is made again, until it is answered or there
-        is no audio left to take out.
+        The refusal names no recording, so the suspects are the ones no answered request has carried.
+        One is the culprit. Several leave together, each told that the vendor refused them as a group
+        and to be listened to alone: blaming any one would be a guess the agent reads as a fact. The
+        call is then made again. With no suspect (a request that only grew), the newest leaves.
         """
         while True:
             try:
-                return self._chat(messages, tools, deferrable=deferrable)
+                reply = self._chat(messages, tools, deferrable=deferrable)
             except ProviderAudioRefusedError as exc:
-                turn = next((m for m in reversed(messages) if m.audios), None)
-                if turn is None:
+                playing = [m for m in messages if m.audios]
+                if not playing:
                     raise
-                recording = turn.audios[0]
-                self._log_audio_withheld(recording, AUDIO_REFUSED, detail=str(exc))
-                turn.content = (
-                    f"({_sound_name(recording)} was not played: the model's vendor refused it, "
-                    f"saying: {exc})"
-                )
-                turn.audios = []
+                suspects = [m for m in playing if not m.audios[0].heard] or playing[-1:]
+                for turn in suspects:
+                    recording = turn.audios[0]
+                    self._log_audio_withheld(recording, AUDIO_REFUSED, detail=str(exc))
+                    turn.content = _refused_sound(recording, exc, among=len(suspects))
+                    turn.audios = []
+            else:
+                for turn in messages:
+                    for recording in turn.audios:
+                        recording.heard = True
+                return reply
 
     def _log_audio_withheld(
         self, recording: AudioContent, reason: str, detail: str | None = None
@@ -1344,6 +1353,8 @@ class Engine:
                     error=str(exc),
                     use=use,
                 )
+            if reissue and meter.reissued is not None:
+                result = meter.reissued
             return result, self._log_tool(name, started, executor=executor, meter=meter, use=use)
 
     def _log_tool(
@@ -1614,6 +1625,36 @@ def _withheld_caption(media: list[ImageContent] | list[VideoContent]) -> str:
 def _sound_name(recording: AudioContent) -> str:
     """A recording's name for a caption or a log line."""
     return recording.alt or "audio"
+
+
+def _out_of_hearing(recording: AudioContent) -> str:
+    """The caption of a recording taken out to make room, true to whether it was ever played."""
+    name = _sound_name(recording)
+    if recording.heard:
+        return (
+            f"({name} was played to you here. It is no longer in hearing, to make room for newer "
+            "audio. Listen again to hear it.)"
+        )
+    return (
+        f"({name} was not played: with the audio after it, it is more than this model hears at once. "
+        "Listen to it on its own.)"
+    )
+
+
+def _refused_sound(recording: AudioContent, exc: Exception, *, among: int) -> str:
+    """The caption of a recording taken out on the vendor's refusal, blaming it only where it is known."""
+    name = _sound_name(recording)
+    if among > 1:
+        return (
+            f"({name} was not played: the model's vendor refused {among} recordings sent together, "
+            f"saying: {exc} It did not say which. Listen to each on its own, one call at a time.)"
+        )
+    if recording.heard:
+        return (
+            f"({name} was played to you here. It is no longer in hearing: the model's vendor refused "
+            f"to take it again, saying: {exc})"
+        )
+    return f"({name} was not played: the model's vendor refused it, saying: {exc})"
 
 
 def _media_name(clip: VideoContent) -> str:

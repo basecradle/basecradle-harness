@@ -101,13 +101,16 @@ class AudioContent:
 
     `url` is a data URL, as on `ImageContent`. `seconds` is the measured length, which is what the
     engine bounds a request's audio by, and `facts` is the one line saying what the file is. Only a
-    provider that declares `audio_input` is ever handed one (`_hearing.hearing` fails closed).
+    provider that declares `audio_input` is ever handed one (`_hearing.hearing` fails closed). `heard`
+    is set by the engine once the model has answered a request carrying it, so nothing the agent reads
+    later says a recording was played when none was.
     """
 
     url: str
     alt: str | None = None
     seconds: float = 0.0
     facts: str = ""
+    heard: bool = False
 
 
 @dataclass

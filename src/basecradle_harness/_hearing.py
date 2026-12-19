@@ -100,10 +100,11 @@ class Sound:
 def measure(data: bytes, *, ceiling: float) -> Sound:
     """Read a file's length, container, sample rate and channels, or raise `ValueError`.
 
-    The header's length settles a file it puts over `ceiling`. Any other file is decoded and counted,
-    because a header can be missing or wrong (a WAV streamed to disk states none) and a file that
-    does not decode should be refused here, in words, rather than by the vendor. Counting stops past
-    `ceiling`, so a long file costs no more than a file at the limit.
+    The sound is decoded and counted, whatever the header says: a header can be missing (a WAV or an
+    MP3 streamed to disk states none, and FFmpeg's guess at an MP3's can be five times too long), and a
+    file that does not decode should be refused here, in words, rather than by the vendor. A damaged
+    stretch is stepped over, since the sound after it still plays. Counting stops past `ceiling`, so a
+    long file costs no more than a file at the limit.
     """
     import av
 
@@ -120,21 +121,26 @@ def measure(data: bytes, *, ceiling: float) -> Sound:
         stream = container.streams.audio[0]
         stated = float(container.duration) / av.time_base if container.duration else 0.0
         counted = 0.0
-        if stated <= ceiling:
-            try:
-                for frame in container.decode(stream):
-                    counted += frame.samples / frame.sample_rate
-                    if counted > ceiling:
-                        break
-            except Exception as exc:
-                # A damaged tail still has a playable head, and the vendor judges that for itself.
-                if not counted:
-                    raise ValueError(f"it would not decode: {exc}") from exc
-            if not counted:
-                raise ValueError("there is no sound in it")
+        fault: Exception | None = None
+        try:
+            for packet in container.demux(stream):
+                try:
+                    frames = packet.decode()
+                except Exception as exc:  # noqa: BLE001 - a damaged packet is stepped over
+                    fault = exc
+                    continue
+                counted += sum(frame.samples / frame.sample_rate for frame in frames)
+                if counted > ceiling:
+                    break
+        except Exception as exc:  # noqa: BLE001 - the container broke off; what came before counts
+            fault = exc
+        if not counted:
+            raise ValueError(
+                f"it would not decode: {fault}" if fault else "there is no sound in it"
+            )
         return Sound(
             # A count that stopped at the ceiling is a floor; the header may know the whole length.
-            seconds=max(counted, stated) if counted > ceiling else counted or stated,
+            seconds=max(counted, stated) if counted > ceiling else counted,
             container=container.format.name,
             rate=int(stream.codec_context.sample_rate or 0),
             channels=int(stream.codec_context.channels or 0),
@@ -167,7 +173,7 @@ def audio_input(file: Any, limits: AudioInput) -> AudioContent | str:
         return "empty file — nothing to hear."
     most = (
         f"this model hears at most {length(limits.max_seconds)} and {limits.max_bytes} bytes a "
-        "file. Cut it or encode it smaller (MP3, for example), then listen again."
+        "file. Cut it a little under that or encode it smaller (MP3, for example), then listen again."
     )
     if file.byte_size > MAX_VIDEO_BYTES:  # what this machine will hold, as for a clip
         return f"{file.byte_size} bytes, too large to load, so its length was not read — {most}"

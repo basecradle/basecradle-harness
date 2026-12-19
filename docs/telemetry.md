@@ -436,8 +436,8 @@ An item abandoned at `ERROR`. A drop is never silent.
 |---|---|
 | `audio` | The withheld recording's name. |
 | `model` | The brain's model. |
-| `reason` | `no_audio_input`, or `refused` when the vendor would not take the recording. |
-| `detail` | The vendor's own words. Absent on `no_audio_input`. |
+| `reason` | `no_audio_input`; `refused` when the vendor would not take the request (every recording new to it has a line, because the vendor does not say which); or `over_request_limit` for one of several played at once, over what the model hears in one request. |
+| `detail` | The vendor's own words, on `refused` only. |
 
 #### `image degraded to text`
 

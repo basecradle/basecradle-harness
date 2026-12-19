@@ -97,6 +97,11 @@ A fifth belongs to perception (issue #228):
   vision-capable agent; only a *definite* ``False`` degrades. A text-only model on an OpenAI/xAI
   surface is thus the future gap that owns implementing this for its adapter, the same way an
   explicit-cache vendor owns `cache_mode`.
+- **`audio_input() -> AudioInput | None`** — what the configured model takes as audio, in its vendor's
+  published terms, or ``None`` (`_hearing`, issue #1122). The assets tool's `listen` plays a recording
+  to a model that declares it and transcribes it for any other. It **fails closed**: an audio part sent
+  to a model that takes none is a 400 that fails the wake. `OpenAIProvider` answers it, for the model
+  OpenAI names; the tool reads the same declaration before the adapter exists (`_hearing.declared`).
 
 And five describe the brain to the agent running on it (issue #564) — plain attributes, read into
 the brief's ``brain`` part every wake (`_brief.render_brain`), so an agent asked which model it runs
@@ -122,7 +127,7 @@ this part exists to stop.
 An adapter that implements none of them still works: the budget falls back to a conservative floor,
 with no usage to read it never triggers compaction, a truncated turn goes undetected exactly as it
 did before #490, its own timeout stands, nothing is placed on the wire, no conversation is bound,
-every image is shown, and the brief simply names no brain. A capability is a question, not a contract.
+every image is shown, no recording is played, and the brief simply names no brain. A capability is a question, not a contract.
 """
 
 from __future__ import annotations

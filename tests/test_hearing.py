@@ -23,6 +23,7 @@ from basecradle_harness import (
     Engine,
     Message,
     OpenAIProvider,
+    PlatformContext,
     Tool,
     ToolCall,
     ToolRegistry,
@@ -41,6 +42,7 @@ from basecradle_harness._policy import SHELL
 from .conftest import FAKE_KEY, out_function_call, out_message, plain, responses_body
 
 MODEL = "gpt-6.3-astra"
+TIMELINE = "019e7754-2f87-7b0c-a6a5-c69bb4f4f5c8"
 DEAF_MODEL = "gpt-6.2-sol"
 OPENAI = "https://api.openai.com/v1"
 LIMITS = audio_input_for("openai", "responses", MODEL)
@@ -218,7 +220,7 @@ def test_a_file_too_large_for_this_machine_is_refused_unread(home):
 
 def test_a_blank_argument_is_no_argument(home):
     (home / "take.wav").write_bytes(tone())
-    blanks = {"uuid": "", "content": "", "filename": "", "every": 1, "start": 0, "end": 7}
+    blanks = {"uuid": " ", "content": " ", "filename": " ", "every": 1, "start": 0, "end": 7}
     assert hearing_tool().run(action="listen", path="take.wav", **blanks).audios
     # And a blank path beside a uuid, or beside an action that takes none, changes nothing.
     assert hearing_tool().run(action="view", path="") == AssetsTool().run(action="view")
@@ -229,6 +231,21 @@ def test_a_path_beside_what_it_replaces_is_refused(home):
     tool = hearing_tool()
     assert "not both" in tool.run(action="listen", path="take.wav", uuid="019e7754")
     assert "does not take a 'path'" in tool.run(action="read", path="take.wav")
+
+
+@pytest.mark.parametrize("home_offered", [True, False])
+def test_a_create_made_again_never_says_a_vanished_file_was_not_uploaded(home, home_offered):
+    """The wake that first made the call may have uploaded it before it died."""
+    registry = ToolRegistry()
+    tool = AssetsTool(home=home_offered)
+    tool.bind(PlatformContext(client=None, timeline=TIMELINE))
+    registry.register(tool)
+    engine = Engine(Scripted(), registry)
+    asked = {"action": "create", "path": "gone.wav"}
+
+    again = engine.run_tool("assets", asked)  # only the recovery calls this
+    assert "may already be on the timeline" in again and "'list'" in again
+    assert "already" not in tool.run(**asked)  # a first call is told plainly
 
 
 # --- limits, said ------------------------------------------------------------------------------
@@ -249,6 +266,43 @@ def opened(monkeypatch):
 
 def narrow(**limits):
     return AudioInput(**{**vars(LIMITS), **limits})
+
+
+def mp3(seconds, **options):
+    """An MP3 of noise after a silent start, whose first frames say little about its bitrate."""
+    import av
+
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="mp3", options=options) as out:
+        stream = out.add_stream("libmp3lame", rate=8_000, layout="mono")
+        stream.codec_context.qscale = True
+        stream.codec_context.global_quality = 0
+        for block in range(int(seconds * 10)):
+            frame = av.AudioFrame(format="s16", layout="mono", samples=800)
+            size = frame.planes[0].buffer_size
+            frame.planes[0].update(bytes(size) if block < 20 else os.urandom(size))
+            frame.sample_rate, frame.pts = 8_000, block * 800
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode(None))
+    return buffer.getvalue()
+
+
+def test_a_length_is_counted_and_never_taken_from_a_guess():
+    """An MP3 written to a pipe states no length, and FFmpeg's guess runs far over the truth."""
+    import av
+
+    data = mp3(20, write_xing="0")
+    with av.open(io.BytesIO(data)) as container:
+        guess = container.duration / av.time_base
+    assert guess > 25  # or this proves nothing
+    assert measure(data, ceiling=25).seconds == pytest.approx(20, abs=0.5)
+
+
+def test_a_damaged_stretch_does_not_end_the_count():
+    data = mp3(20)
+    middle = len(data) // 2
+    damaged = data[:middle] + b"\x00\xff" * 200 + data[middle + 400 :]
+    assert measure(damaged, ceiling=60).seconds == pytest.approx(20, abs=1)
 
 
 def test_a_recording_too_long_is_described_with_the_limit_its_size_and_its_length(opened):
@@ -361,6 +415,13 @@ def calls(count=1):
     ]
 
 
+def together(count):
+    """One reply that plays several recordings at once."""
+    return Message.assistant(
+        tool_calls=[ToolCall(id=f"both_{i}", name="play", arguments={}) for i in range(count)]
+    )
+
+
 def run(provider, *sounds, history=None, max_steps=24):
     registry = ToolRegistry()
     registry.register(Player(*sounds))
@@ -395,6 +456,38 @@ def test_the_newest_recordings_stay_and_the_oldest_leaves_saying_so():
 
     assert provider.heard[-1] == ["take2.wav", "take3.wav"]  # 1,398 s fit and 1,500 do not
     assert any("take1.wav was played to you here" in (said or "") for said in provider.said[-1])
+
+
+def test_a_recording_no_request_carried_is_never_said_to_have_been_played(caplog):
+    """Three opened in one step hold more than a request: the first was never in any of them."""
+    provider = Scripted(together(3), Message.assistant(content="ok"))
+    with caplog.at_level(logging.WARNING, logger="basecradle_harness"):
+        run(provider, *(sound(f"mix{n}.wav", seconds=600) for n in (1, 2, 3)))
+
+    assert provider.heard[-1] == ["mix2.wav", "mix3.wav"]
+    (said,) = [m for m in provider.said[-1] if m and "mix1.wav" in m]
+    assert "mix1.wav was not played" in said and "on its own" in said
+    assert "reason=over_request_limit" in plain(caplog.text)
+
+
+def test_a_refusal_of_several_recordings_blames_none_of_them(caplog):
+    """The vendor does not say which, so the agent is told that, and what to do about it."""
+    provider = Scripted(
+        *calls(),
+        together(3),
+        ProviderAudioRefusedError("We couldn't read the audio input.", status_code=400),
+        Message.assistant(content="One of them is broken."),
+    )
+    names = ["earlier.wav", "bad.wav", "good1.wav", "good2.wav"]
+    with caplog.at_level(logging.WARNING, logger="basecradle_harness"):
+        run(provider, *map(sound, names))
+
+    # What an answered request already carried is no suspect and stays; the new ones leave together.
+    assert provider.heard[-2:] == [names, ["earlier.wav"]]
+    for name in names[1:]:
+        (said,) = [m for m in provider.said[-1] if m and name in m]
+        assert "refused 3 recordings sent together" in said and "did not say which" in said
+    assert plain(caplog.text).count("reason=refused") == 3
 
 
 def test_what_is_held_is_bounded_for_this_machine_too(monkeypatch):

@@ -336,7 +336,9 @@ class AssetsTool(PlatformTool):
         path = path if path and path.strip() else None
         if path is not None and not (self._home and action in _PATH_ACTIONS):
             return tool_failed(
-                f"Error: {action!r} does not take a 'path' here.", reason="invalid_arguments"
+                f"Error: {action!r} does not take a 'path' here.",
+                reason="invalid_arguments",
+                reissued=_not_sent_again(path, "this tool takes no 'path' now"),
             )
         if action in _UUID_ACTIONS and path is not None:
             if uuid and uuid.strip():
@@ -371,7 +373,7 @@ class AssetsTool(PlatformTool):
             # transcript, which records this call either way (issue #297 — see `PlatformTool.key`).
             key = self.key(ASSET)
             if path is not None:
-                if content:
+                if content and content.strip():
                     return tool_failed(
                         "Error: pass 'content' or 'path', not both.", reason="invalid_arguments"
                     )
@@ -379,7 +381,7 @@ class AssetsTool(PlatformTool):
                 if isinstance(file, str):
                     return file
                 return self._create(
-                    target, file.read(), filename or file.filename, description, key
+                    target, file.read(), (filename or "").strip() or file.filename, description, key
                 )
             if content is None or not filename:
                 return tool_failed(
@@ -913,7 +915,20 @@ def _local(path: str) -> LocalFile | str:
             return file
     except (OSError, ValueError) as exc:
         why = getattr(exc, "strerror", None) or str(exc)
-        return tool_failed(f"Error: cannot open {path!r}: {why}.", reason="invalid_arguments")
+        return tool_failed(
+            f"Error: cannot open {path!r}: {why}.",
+            reason="invalid_arguments",
+            reissued=_not_sent_again(path, why),
+        )
+
+
+def _not_sent_again(path: str, why: str) -> str:
+    """What a `create` the recovery is making again says when its file can no longer be sent."""
+    return (
+        f"{path!r} was not sent again: {why}. The wake that first made this call was killed "
+        "before its result was recorded, so the file may already be on the timeline. Check with "
+        "'list' before you create it again."
+    )
 
 
 def _fetch(file: Any) -> bytes:

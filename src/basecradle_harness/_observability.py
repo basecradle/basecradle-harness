@@ -1943,7 +1943,7 @@ class ToolMeter:
     count that is not a positive ``int`` likewise.
     """
 
-    __slots__ = ("_units", "cut_at", "failure", "status", "target", "verdict")
+    __slots__ = ("_units", "cut_at", "failure", "reissued", "status", "target", "verdict")
 
     def __init__(self) -> None:
         self._units: list[
@@ -1952,6 +1952,8 @@ class ToolMeter:
         self.failure: Exception | None = None
         #: ``(reason, error)`` from `tool_failed`: this run failed, with no vendor work to blame.
         self.verdict: tuple[str, str] | None = None
+        #: What the model reads instead when the call is the recovery making it again (`tool_failed`).
+        self.reissued: str | None = None
         #: The length, in characters, the run's result was cut at, from `tool_cut` (issue #892).
         self.cut_at: int | None = None
         #: What the far end answered with, from `tool_answered` (issue #892).
@@ -2052,7 +2054,9 @@ def meter_failure(exc: Exception, *, provider: str, kind: str, model: str) -> No
         meter.failure = exc
 
 
-def tool_failed(text: str, *, reason: str, error: str | None = None) -> str:
+def tool_failed(
+    text: str, *, reason: str, error: str | None = None, reissued: str | None = None
+) -> str:
     """Record that the running tool failed, and hand back ``text`` for the model, unchanged.
 
     **A tool that answers the model with its failure has still failed.** Feeding the failure back
@@ -2064,12 +2068,19 @@ def tool_failed(text: str, *, reason: str, error: str | None = None) -> str:
     ``reason`` is a slug from the `tool end` line's vocabulary (`telemetry/contract.md` →
     ``tool end``). ``error`` is what the line carries as ``error=``, the text itself when not given.
     Vendor work that recorded its own failure on the meter outranks this, since it knows the fault's
-    precise slug. A no-op outside a tool run, so a tool author can write
+    precise slug.
+
+    ``reissued`` is what the model reads instead when the call is one the recovery is making again: a
+    dead wake may have done the work already, so a refusal that reads as "it did not happen" would
+    invite a second create (issue #1122; `PublishRefused.reissued` is the same rule).
+
+    A no-op outside a tool run, so a tool author can write
     ``return tool_failed("Error: …", reason="…")`` freely.
     """
     meter = _METER.get()
     if meter is not None:
         meter.verdict = (reason, text.removeprefix("Error: ") if error is None else error)
+        meter.reissued = reissued
     return text
 
 
