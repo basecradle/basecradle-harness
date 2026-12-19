@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.236.0] - 2026-12-19
+
+### Added: a hosted MCP server that signs in with OAuth (issue #1123)
+
+- **An HTTP server's file in `mcp/` can carry an `oauth` block.** A wake trades its refresh token for an access token and sends that as the bearer. An access token that ends inside a wake is renewed once and the call made again. Nothing in the code is about any one vendor: everything is found from the server's URL, as the MCP specification says.
+- **`basecradle-harness-mcp-oauth sign-in <name> <url>`** makes the sign-in: once, where a browser is, with the account's owner doing nothing but approving. It writes `NAME=value` lines to stdout and nothing else, refuses to run with a terminal there, and revokes the sign-in if the lines could not be written.
+- **The agent is not locked out by rotation.** A server replaces the refresh token at every use, so the live one is kept in `mcp-oauth/<name>.json` in the config home, under a lock and written before anything else happens. Rewriting the server's config with the sign-in it already had changes nothing; a new sign-in there replaces the kept one.
+- **A sign-in that stopped working costs the server, never the wake.** Its tools are absent and the reason says which it was: `signed out`, `refused` (in the service's own words) or `unreachable`.
+- **`basecradle-harness-mcp-oauth revoke <name>`**, run as the agent, ends a sign-in at the service and forgets it.
+- **The tokens are secrets like any other**: a publish that carries the refresh token, the access token or a client secret is refused.
+- **`--resolved-config` reports `mcp_oauth`**: each such server as `signed_in`, `signed_out` or `revoked`, never a token.
+- **The cleanup sweep removes a kept sign-in** 30 days after its server's file is gone.
+- A server with static `headers` behaves exactly as before.
+
 ## [0.235.0] - 2026-12-19
 
 ### Added: an agent hears audio itself, and opens files in its own home (issue #1122)

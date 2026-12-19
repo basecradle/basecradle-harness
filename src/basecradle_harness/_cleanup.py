@@ -56,6 +56,11 @@ dead — so no live writer's temp is ever touched. It reaches outside ``$HARNESS
 and only by name: the env file's directory and the top level of the directory MemPalace reads its
 config from (`_mempalace.cli_config_dir`, never the palace beneath it).
 
+**A hosted MCP server's kept sign-in goes a month after its server does** (issue #1123). The harness
+keeps a rotated refresh token per server (``<config home>/mcp-oauth/``, `_mcp_oauth`); one whose
+``mcp/<name>.json`` has been gone for `SIGN_IN_KEPT_FOR` belongs to nothing
+(`prune_orphaned_sign_ins`).
+
 **A refused write fails the run, loudly** (issue #536). The fleet unit sandboxes this sweep to
 exactly the places it writes — ``ProtectHome=read-only`` plus a ``ReadWritePaths`` for each, so
 the OS enforces the founder's boundary that an agent's own property in its home is never ours to
@@ -94,6 +99,7 @@ from basecradle._exceptions import BaseCradleError, ForbiddenError, NotFoundErro
 
 from basecradle_harness._basecradle import _as_uuid, _client_from_env, _configure_logging
 from basecradle_harness._install import config_home
+from basecradle_harness._mcp_oauth import STAGED_SUFFIX, STATE_DIR
 from basecradle_harness._mempalace import _CLI_CONFIG_FILE, cli_config_dir
 from basecradle_harness._observability import RED, Rendered, head, kv, last_word
 from basecradle_harness._token import TEMP_PREFIX, TEMP_SUFFIX
@@ -161,6 +167,12 @@ _ENV_TEMP = re.compile(rf"^{re.escape(TEMP_PREFIX)}.+{re.escape(TEMP_SUFFIX)}$")
 #: ``<MemPalace's config dir>/.config.json.<hex>.tmp`` — `_mempalace._write_cli_config`. It holds
 #: the MemPalace CLI config, which can carry an embeddings API key.
 _MEMPALACE_TEMP = re.compile(rf"^\.{re.escape(_CLI_CONFIG_FILE)}\.[0-9a-f]+\.tmp$")
+
+
+#: How long a sign-in outlives its server's config file. Not shorter: a file taken away and put back
+#: carries the provisioned refresh token, which the first renewal spent, so only the kept one can
+#: still sign that server in.
+SIGN_IN_KEPT_FOR = 30 * 24 * 60 * 60
 
 
 @dataclass
@@ -641,6 +653,32 @@ def prune_stranded_temps(
     return removed
 
 
+def prune_orphaned_sign_ins(*, blocked: list[Path], now: float | None = None) -> list[Path]:
+    """Remove each kept MCP sign-in whose server's config file is gone (issue #1123).
+
+    ``mcp-oauth/<stem>.json`` (and the ``.new`` it is staged as) belongs to ``mcp/<stem>.json``. It is
+    removed only when that file is **known** to be absent and the sign-in was last renewed more than
+    `SIGN_IN_KEPT_FOR` ago; a ``mcp/`` that cannot be looked into, or is not there, keeps them all.
+    """
+    now = time.time() if now is None else now
+    servers = config_home() / "mcp"
+    if not os.path.isdir(servers):
+        return []
+    removed = []
+    for path in _entries(config_home() / STATE_DIR):
+        name = path.name.removesuffix(STAGED_SUFFIX)
+        if not name.endswith(".json") or _present(servers / name):
+            continue
+        try:
+            age = now - path.lstat().st_mtime
+        except OSError:
+            continue  # gone already, or unreadable: nothing to decide
+        if age >= SIGN_IN_KEPT_FOR and _remove(path, blocked=blocked):
+            removed.append(path)
+            _log.info("cleanup: removed the sign-in %s, whose MCP server is gone", path)
+    return removed
+
+
 def _mempalace_temps() -> list[Path]:
     """The publisher's staged temps, in the directory it publishes to: upstream's, never ours.
 
@@ -738,6 +776,7 @@ def sweep(home: Path, client: object) -> SweepSummary:
             summary.kept += 1
     summary.pruned_claims = prune_settled_claims(home, blocked=summary.blocked)
     summary.stranded_temps = len(prune_stranded_temps(home, blocked=summary.blocked))
+    prune_orphaned_sign_ins(blocked=summary.blocked)
     return summary
 
 

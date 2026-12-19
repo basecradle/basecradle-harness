@@ -422,6 +422,8 @@ def _model_facing_strings():
     other surface — the brief, the nudges, the guidance the engine feeds back — where the word
     would be a lie the model then reasons from.
     """
+    from pathlib import Path
+
     from basecradle_harness import (
         AssetsTool,
         _arguments,
@@ -453,6 +455,7 @@ def _model_facing_strings():
     from basecradle_harness._handling import TEST_NOTICE
     from basecradle_harness._install import prompt_text
     from basecradle_harness._mcp import McpServerConfig, _about, _withholding, withheld_refusal
+    from basecradle_harness._mcp_oauth import McpOAuth
     from basecradle_harness._messages import ServerToolRecord, ServerToolUse
     from basecradle_harness._openai import audio_input_for
     from basecradle_harness._openrouter_account import OpenRouterAccountBalanceTool
@@ -507,6 +510,8 @@ def _model_facing_strings():
             "pw", "browser_run_code_unsafe", waivable=True, offered=["browser_evaluate"]
         ),
         "withheld disclosure": " ".join(_withholding(noted, unsafe, unsafe)),
+        # Issue #1123: how a failed call's error says what makes a server's ended sign-in good again.
+        "MCP sign-in remedy": McpOAuth("suno", "https://h/mcp", Path("suno.json")).remedy,
         "handed-back disclosure": " ".join(_withholding(handed_back, unsafe, [])),
         "reserve nudge": _RESERVE_NUDGE,
         "brain-check user turn": _brain_check.USER_TURN,

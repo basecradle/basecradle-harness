@@ -596,6 +596,42 @@ def test_a_pid_no_process_could_hold_and_an_unreadable_dir_never_stop_the_pass(t
         locked.chmod(0o700)
 
 
+# --- an MCP sign-in whose server is gone (issue #1123) -------------------------------------
+
+
+def _kept_sign_in(name: str, *, age: float) -> Path:
+    path = config_home() / "mcp-oauth" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    _age(path, age)
+    return path
+
+
+def test_a_sign_in_is_removed_only_once_its_server_has_been_gone_a_month(tmp_path, caplog):
+    servers = config_home() / "mcp"
+    servers.mkdir(parents=True)
+    (servers / "suno.json").write_text("{}")
+    month = cleanup.SIGN_IN_KEPT_FOR
+    in_use = _kept_sign_in("suno.json", age=month * 12)
+    in_use_staged = _kept_sign_in("suno.json.new", age=month * 12)
+    recent = _kept_sign_in("recent.json", age=month - 60)
+    not_ours = _kept_sign_in("notes.txt", age=month * 12)
+    gone = {_kept_sign_in(name, age=month + 60) for name in ("gone.json", "gone.json.new")}
+
+    with caplog.at_level(logging.INFO, logger="basecradle_harness"):
+        sweep(tmp_path, _FakeClient({}))
+
+    assert not any(path.exists() for path in gone)
+    assert all(path.exists() for path in (in_use, in_use_staged, recent, not_ours))
+    assert caplog.text.count("whose MCP server is gone") == 2
+
+
+def test_sign_ins_are_all_kept_when_the_servers_cannot_be_looked_for(tmp_path):
+    kept = _kept_sign_in("suno.json", age=cleanup.SIGN_IN_KEPT_FOR * 2)
+    assert cleanup.prune_orphaned_sign_ins(blocked=[]) == []  # there is no `mcp/` at all
+    assert kept.exists()
+
+
 # --- settled claims are pruned on live timelines (issue #526) ------------------------------
 #
 # The prune is only as safe as the refusal behind it: `ClaimStore.claim` must never hand a
