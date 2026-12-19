@@ -96,11 +96,29 @@ class VideoContent:
 
 
 @dataclass
+class AudioContent:
+    """A recording placed in the model's input, for a model that hears (issue #1122).
+
+    `url` is a data URL, as on `ImageContent`. `seconds` is the measured length, which is what the
+    engine bounds a request's audio by, and `facts` is the one line saying what the file is. Only a
+    provider that declares `audio_input` is ever handed one (`_hearing.hearing` fails closed). `heard`
+    is set by the engine once the model has answered a request carrying it, so nothing the agent reads
+    later says a recording was played when none was.
+    """
+
+    url: str
+    alt: str | None = None
+    seconds: float = 0.0
+    facts: str = ""
+    heard: bool = False
+
+
+@dataclass
 class ToolResult:
     """A tool's return when plain text is not enough: text plus media to show.
 
     `text` is what a `tool` turn carries back to the model, exactly as a `str`
-    return would. `images` and `videos` are placed into the model's *input* on the
+    return would. `images`, `videos` and `audios` are placed into the model's *input* on the
     next turn — the mechanism behind seeing an asset, since a function-tool *result*
     is text-only on every provider. A tool with nothing to show just returns a `str`.
 
@@ -113,6 +131,7 @@ class ToolResult:
     text: str
     images: list[ImageContent] = field(default_factory=list)
     videos: list[VideoContent] = field(default_factory=list)
+    audios: list[AudioContent] = field(default_factory=list)
 
 
 @dataclass
@@ -217,7 +236,8 @@ class Message:
     `supports_video` with a definite yes** (`_assets.model_sees_video` fails closed) —
     a video part on a model without video input is a hard 400, so a surface that
     cannot serialize one raises rather than silently dropping it. Like `images`, it
-    is evicted once the model has answered.
+    is evicted once the model has answered. `audios` is the same again for a model that
+    hears, and it is never serialized: a recording lives for one run (`_engine._show_audio`).
 
     `code_execution` is set only on an assistant turn whose adapter ran a hosted
     code-execution tool; it is **transient** (used by the Asset bridge within the
@@ -274,6 +294,7 @@ class Message:
     tool_call_id: str | None = None
     images: list[ImageContent] = field(default_factory=list)
     videos: list[VideoContent] = field(default_factory=list)
+    audios: list[AudioContent] = field(default_factory=list)
     code_execution: CodeExecutionTrace | None = None
     cache_anchor: bool = False
     injected: bool = False

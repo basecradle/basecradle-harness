@@ -383,6 +383,17 @@ def test_a_clip_is_never_dropped_silently(provider):
         provider.chat([clip])
 
 
+def test_a_recording_is_never_dropped_silently(provider):
+    """This adapter is not taught audio, so one that reached it would be a wiring fault (#1122)."""
+    from basecradle_harness._messages import AudioContent
+
+    heard = Message(
+        role="user", content="hear", audios=[AudioContent("data:audio/wav;base64,AA==")]
+    )
+    with pytest.raises(ProviderError, match="audio reached the Anthropic adapter"):
+        provider.chat([heard])
+
+
 def test_the_call_carries_the_fitted_budget(router, provider):
     route = router.post(MESSAGES).mock(return_value=reply(text("ok")))
     provider.chat([Message.user("hi")])

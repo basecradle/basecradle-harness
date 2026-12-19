@@ -28,7 +28,7 @@ from basecradle import BaseCradle
 
 from basecradle_harness import Harness, MemoryTool, Message, MessagesTool, WakeAgent
 from basecradle_harness._engine import compose_hooks
-from basecradle_harness._messages import ToolCall
+from basecradle_harness._messages import AudioContent, ToolCall
 from basecradle_harness._observability import log_unspoken
 from basecradle_harness._unspoken import (
     MENTION_NUDGE,
@@ -422,7 +422,15 @@ def _model_facing_strings():
     other surface — the brief, the nudges, the guidance the engine feeds back — where the word
     would be a lie the model then reasons from.
     """
-    from basecradle_harness import _arguments, _brain_check, _mempalace, _repeats, _session
+    from basecradle_harness import (
+        AssetsTool,
+        _arguments,
+        _brain_check,
+        _mempalace,
+        _repeats,
+        _session,
+    )
+    from basecradle_harness._assets import _not_sent_again
     from basecradle_harness._brief import (
         render_brain,
         render_budget,
@@ -437,6 +445,8 @@ def _model_facing_strings():
     from basecradle_harness._engine import (
         _RESERVE_NUDGE,
         _TRUNCATED_NOTE,
+        _out_of_hearing,
+        _refused_sound,
         _server_builtin_guidance,
         _step_note,
     )
@@ -444,6 +454,7 @@ def _model_facing_strings():
     from basecradle_harness._install import prompt_text
     from basecradle_harness._mcp import McpServerConfig, _about, _withholding, withheld_refusal
     from basecradle_harness._messages import ServerToolRecord, ServerToolUse
+    from basecradle_harness._openai import audio_input_for
     from basecradle_harness._openrouter_account import OpenRouterAccountBalanceTool
     from basecradle_harness._policy import SHELL
     from basecradle_harness._refuseless_account import RefuselessAccountBalanceTool
@@ -518,6 +529,15 @@ def _model_facing_strings():
         # Issue #798: what a stopped wake leaves in the transcript for every later turn to read.
         "stopped result": _session.STOPPED,
         "stop note": _session.STOPPED_NOTE,
+        # Issue #1122: what a brain that takes audio reads of the assets tool, `path` included.
+        "assets description": AssetsTool(
+            hears=audio_input_for("openai", "responses", "gpt-6.3-astra"), home=True
+        ).description,
+        "sound out of hearing": _out_of_hearing(AudioContent("data:", heard=True)),
+        "sound never played": _out_of_hearing(AudioContent("data:")),
+        "sound refused": _refused_sound(AudioContent("data:"), ValueError("x"), among=1),
+        "sounds refused together": _refused_sound(AudioContent("data:"), ValueError("x"), among=3),
+        "file not sent again": _not_sent_again("take.wav", "No such file or directory"),
         "mention nudge": MENTION_NUDGE,
         "one-on-one nudge": ONE_ON_ONE_NUDGE,
         # Issue #733: how the model is told to read its recalled memories, on both surfaces.

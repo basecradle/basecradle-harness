@@ -944,7 +944,9 @@ def _payload(messages: list[Message]) -> str:
     payload: list[dict] = []
     for index, message in enumerate(messages):
         data = message.to_dict()
-        data.pop("images", None)  # a viewed image is seen once; base64 never lands in a transcript
+        # Media is perceived once; base64 never lands in a transcript (`to_dict` leaves audio out).
+        data.pop("images", None)
+        data.pop("videos", None)
         if index in capped:
             data["content"] = capped[index]
         if message.tool_calls:

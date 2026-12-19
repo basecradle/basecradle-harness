@@ -6078,7 +6078,7 @@ def _now_line() -> str:
 
 #: How each assets action reads in the hint. `read` is unconditional (every agent has it and it is
 #: the fallback for a file no sense opens); the three senses are named only where the agent has
-#: them — `listen` needs a transcription provider (issue #484).
+#: them — `listen` needs a brain that takes audio or a transcription provider (issues #484, #1122).
 _ASSET_VERBS = {
     "view": "'view' an image",
     "watch": "'watch' a video",

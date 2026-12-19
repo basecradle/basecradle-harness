@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.235.0] - 2026-12-19
+
+### Added: an agent hears audio itself, and opens files in its own home (issue #1122)
+
+- **`listen` hands the sound to a brain that takes audio**, as `view` hands over a picture, so the agent judges pitch, timbre, rhythm and mix rather than reading a transcript. Today that is `gpt-6.3-astra` on OpenAI's Responses surface, declared by the adapter (`audio_input()`) and never guessed from a name. On every other brain `listen` is unchanged.
+- **`view`, `watch`, `listen` and `create` take a `path`** on an agent that holds the `shell` tool: a file in its own home, opened without posting it, or published as it is, binary included. An agent without a shell is not offered it. Every upload by path is compared with the agent's secrets like any other.
+- **Limits are said.** A recording over 20 minutes or about 39 MB, or in a format OpenAI does not take, is described with the limit, its size and its length. When one turn plays more than OpenAI takes in a request, the oldest recording leaves first and the agent is told, including when it was never played.
+- **A recording OpenAI refuses costs that recording, not the wake** (`ProviderAudioRefusedError`, and the new line `listen audio withheld from the model`).
+- **The `llm` line's cost is right for a call carrying audio.** OpenAI's audio price is a new section of the prices file, `audio_understanding_models`. Its usage does not split audio from text, so the call is priced only while both cost the same, and is otherwise `cost_gap=unpriced_tier`.
+- **`context attribution` has an `audio` section**, included in `total`.
+
 ## [0.234.0] - 2026-12-18
 
 ### Changed: a message's handling turns off automatic memory, and the marker in the body goes (issue #1118)

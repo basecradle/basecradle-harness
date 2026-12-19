@@ -522,6 +522,48 @@ def test_latest_honors_an_explicit_timeline(tool):
 # --- create ------------------------------------------------------------------
 
 
+#: Every optional argument, blank: what OpenAI's model sends beside the ones it means (seen live on
+#: 2026-12-19, when a blank `content` beside a `path` was refused as "both" until the steps ran out).
+BLANKS = {
+    "uuid": "",
+    "every": 1,
+    "start": 0,
+    "end": 7,
+    "image": "",
+    "content": "",
+    "filename": "",
+    "description": "",
+    "timeline": "",
+}
+
+
+@pytest.mark.parametrize(
+    ("given", "name"),
+    [({}, "take.wav"), ({"filename": "song.wav"}, "song.wav"), (BLANKS, "take.wav")],
+)
+def test_create_by_path_publishes_the_files_own_bytes(client, tmp_path, monkeypatch, given, name):
+    """A binary file the agent made goes up as it is, with no text in between (issue #1122)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    data = b"RIFF\x00\xff\xfe\x80 not utf-8"
+    (tmp_path / "take.wav").write_bytes(data)
+    tool = AssetsTool(home=True)
+    tool.bind(PlatformContext(client=client, timeline=TIMELINE_UUID))
+    made = asset(uuid=A_BIN, filename=name, content_type="audio/wav", byte_size=len(data))
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
+            return_value=httpx.Response(200, json=_timeline_envelope())
+        )
+        upload = mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
+            return_value=httpx.Response(201, json={"asset": made})
+        )
+        result = tool.run(action="create", path="take.wav", **given)
+
+    assert result.startswith(f"Uploaded {name!r}")
+    sent = upload.calls.last.request.content
+    assert data in sent and f'filename="{name}"'.encode() in sent
+
+
 def test_create_uploads_the_produced_text_as_a_named_file(tool):
     captured = {}
 

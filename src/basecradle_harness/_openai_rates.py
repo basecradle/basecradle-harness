@@ -154,6 +154,27 @@ IMAGE_RATES: Mapping[str, ImageRates] = {
 
 
 @dataclass(frozen=True)
+class AudioRates:
+    """What a model that hears is priced at for audio input, per million tokens (issue #1122).
+
+    `tokens_per_second` is how many input tokens OpenAI **bills** for a second of audio, which is
+    what its usage block reports: measured on 2026-12-18, 60 s of audio read 1,231 input tokens and
+    120 s read 2,453.
+    """
+
+    input: float
+    cached: float
+    tokens_per_second: int
+
+
+#: From the page's "Audio understanding", stated at "the Standard rate for short context".
+AUDIO_RATES: Mapping[str, AudioRates] = {
+    model: _prices.row(AudioRates, row)
+    for model, row in _DATA["audio_understanding_models"].items()
+}
+
+
+@dataclass(frozen=True)
 class TranscriptionRates:
     """A transcription model's price: per minute of audio, and per million tokens where stated."""
 
@@ -219,11 +240,17 @@ def call_cost(
     *,
     served_tier: Any = None,
     asked_tier: Any = None,
+    audio: bool = False,
 ) -> ComputedCost | None:
     """What this model call cost in USD at OpenAI's Standard rates, or ``None``.
 
     `served_tier` is the response's ``service_tier`` (the tier OpenAI says it actually used);
     `asked_tier` is what the request asked for, consulted only when the response names none.
+
+    `audio` says the request carried audio. OpenAI's usage block does not split audio from text, so
+    such a call is priced only while the two cost the same, which makes the split irrelevant. A model
+    with no audio row, a prompt past the long-context threshold (the page states the audio rate for
+    short context only), or rates that have come apart are not priced: any split would be a guess.
     """
     if usage is None or not _standard(served_tier, asked_tier):
         return None
@@ -234,6 +261,10 @@ def call_cost(
     if over and rates.long is None and not _SHORT_ROW_WITHOUT_LONG:
         return None
     tier = rates.long if over and rates.long is not None else rates.short
+    if audio:
+        heard = AUDIO_RATES.get(_model_key(model))
+        if heard is None or over or (heard.input, heard.cached) != (tier.input, tier.cached):
+            return None
     cached = min(usage.cached, usage.input)
     written = min(usage.cache_write, usage.input - cached)
     write_rate = tier.input if tier.cache_write is None else tier.cache_write

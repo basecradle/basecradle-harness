@@ -322,6 +322,17 @@ def test_a_video_turn_raises_rather_than_reaching_the_wire_without_one(monkeypat
         provider.chat([turn])
 
 
+def test_a_recording_is_never_dropped_silently():
+    """This adapter is not taught audio, so one that reached it would be a wiring fault (#1122)."""
+    from basecradle_harness._messages import AudioContent
+
+    heard = Message(
+        role="user", content="hear", audios=[AudioContent("data:audio/wav;base64,AA==")]
+    )
+    with pytest.raises(ProviderError, match="audio reached the native xai-sdk surface"):
+        _provider(_response(content="never reached")).chat([heard])
+
+
 def test_the_adapter_declares_no_video_capability_so_the_gate_stays_closed():
     provider = _provider(_response(content="ok"))
 

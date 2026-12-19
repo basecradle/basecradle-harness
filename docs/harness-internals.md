@@ -714,6 +714,39 @@ touches a model or the network.
 
 ---
 
+### Hearing — the assets `listen` action on a brain that takes audio (issue #1122)
+
+Ordered by @origin on 2026-12-18: an agent makes music with instruments it builds in its shell, renders
+it, hears it, and revises. A transcript cannot answer "which of the three tones is highest", so on a
+model that takes audio `listen` returns the sound.
+
+- **`view`'s shape, with one declaration.** The tool returns an `AudioContent`, the engine plays it on an
+  injected user turn and evicts it, and the OpenAI Responses adapter writes `input_audio`. Which models
+  hear is `_openai.audio_input_for`, asked by the adapter's `audio_input()` and by `assets_options`, so
+  the tool's words and the engine's gate cannot disagree. The gate fails closed, as video's does.
+- **The limits are in code, by the issue's order**, which makes them the one exception to "no vendor cap
+  table". They sit beside the declaration, and the vendor's refusal is still handled, so a limit that
+  moves costs a file and never a wake.
+- **The request limit is the one a working session meets.** OpenAI bounds the *decoded* audio of a whole
+  request at 64 MiB. Measured on 2026-12-18 it decodes to 24 kHz mono 16-bit whatever the file is: files
+  totalling 1,380 s were taken and 1,416 s refused, and 64 MiB at that rate is 1,398 s. So the engine
+  drops the oldest recording first and says so in its caption, which says "was played" only of a
+  recording an answered request carried (`AudioContent.heard`). A refused request names no recording, so
+  when several were new they leave together and none is blamed. Dropping one changes the prefix, so the
+  next step is sent whole instead of continuing OpenAI's stored response, which is what takes the old
+  audio out of the request.
+- **The type is read off the bytes.** OpenAI answers 400 `invalid_audio_data` for a WAV labelled MP3, and
+  a file's label is whatever named it. The length is counted from the decoded samples, because a WAV
+  written to a pipe states none.
+- **The cost needs no split.** OpenAI's usage counts audio at its billed 20 tokens a second inside
+  `input_tokens` and does not say how many were audio. The audio row equals the model's text row, so the
+  arithmetic is exact without knowing; if the rows ever differ the call is unpriced, never estimated.
+- **One seam for a file in the agent's home.** `LocalFile` carries an asset file's facts, so `view`,
+  `watch` and `listen` open either with the same code. `path` is offered beside a `shell` tool and nowhere
+  else (`open_home`): the capital's scoping on 2026-12-19, pending @origin's ruling on agents without one.
+
+---
+
 ### The Blind-Model Describer — a second model's eyes (issue #472)
 
 **A text-only brain reaches the honest tier on everything, and honest is not the same as working.**

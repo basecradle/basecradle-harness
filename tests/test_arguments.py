@@ -327,7 +327,7 @@ def _schema_and_signature(cls: type[Tool]) -> tuple[dict, inspect.Signature]:
     if cls.__name__ == "AssetsTool":  # its schema is built per instance, from the actions it offers
         from basecradle_harness import _assets
 
-        return _assets._parameters(_assets._ALL_ACTIONS), inspect.signature(cls.run)
+        return _assets._parameters(_assets._ALL_ACTIONS, home=True), inspect.signature(cls.run)
     return inspect.getattr_static(cls, "parameters"), inspect.signature(cls.run)
 
 

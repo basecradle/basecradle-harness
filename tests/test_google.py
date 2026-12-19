@@ -762,6 +762,18 @@ def test_images_and_clips_travel_inline(router, provider):
     assert parts[2]["inlineData"] == {"data": mp4, "mime_type": "video/mp4"}
 
 
+def test_a_recording_is_never_dropped_silently(provider):
+    """This adapter is not taught audio, so one that reached it would be a wiring fault (#1122)."""
+    from basecradle_harness import ProviderError
+    from basecradle_harness._messages import AudioContent
+
+    heard = Message(
+        role="user", content="hear", audios=[AudioContent("data:audio/wav;base64,AA==")]
+    )
+    with pytest.raises(ProviderError, match="audio reached the Google adapter"):
+        provider.chat([heard])
+
+
 def test_model_params_reach_the_generation_config(router, key_file):
     route = router.post(GENERATE).mock(return_value=ok(text("hi")))
     with build(

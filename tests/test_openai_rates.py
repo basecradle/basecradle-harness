@@ -54,7 +54,7 @@ def _approx(value):
 
 def test_the_source_names_the_page_and_the_date_it_was_read():
     assert SOURCE.startswith("https://developers.openai.com/api/docs/pricing ")
-    assert "read 2026-12-15" in SOURCE
+    assert "read 2026-12-18" in SOURCE
 
 
 def test_every_model_the_fleet_has_run_is_priced():
@@ -64,7 +64,7 @@ def test_every_model_the_fleet_has_run_is_priced():
 
 
 def test_a_gpt_6_2_sol_call_is_priced_at_the_pages_rates_short_and_long():
-    """Read 2026-12-15: $2.00 / $0.10 cached / $2.50 written / $10.00 out; above 272K, doubled
+    """Read 2026-12-18: $2.00 / $0.10 cached / $2.50 written / $10.00 out; above 272K, doubled
     input-side rates and $15.00 out."""
     short = Usage(input=10_000, cached=6_000, cache_write=1_000, output=500)
     assert call_cost("gpt-6.2-sol", short) == _approx(

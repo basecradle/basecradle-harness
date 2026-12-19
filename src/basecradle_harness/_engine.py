@@ -38,6 +38,10 @@ capabilities — never from a vendor name: a model that takes video gets the vid
 a model that takes images gets sampled frames, a model that takes neither gets an
 honest caption saying so. Whichever tier fires, the payload is evicted after the
 turn exactly as pixels are.
+
+And it may carry **audio** (the assets `listen` action on a model that hears, issue #1122), by the
+same seam and the same eviction. There is one tier: a model that takes no audio is never handed any,
+because its `listen` answers with a transcript.
 """
 
 from __future__ import annotations
@@ -55,6 +59,7 @@ from basecradle_harness._elision import archive_marker, refusal
 from basecradle_harness._exceptions import (
     TRANSIENT_FAILURES,
     EngineError,
+    ProviderAudioRefusedError,
     ProviderConnectionError,
     ProviderError,
     ProviderRateLimitError,
@@ -62,7 +67,9 @@ from basecradle_harness._exceptions import (
     ProviderServerError,
     ProviderTruncatedError,
 )
+from basecradle_harness._hearing import hearing
 from basecradle_harness._messages import (
+    AudioContent,
     ImageContent,
     Message,
     ToolResult,
@@ -102,6 +109,15 @@ _log = logging.getLogger("basecradle_harness")
 OUTPUT_BUDGET = "output_budget"
 NO_IMAGE_INPUT = "no_image_input"
 UNDECODABLE_VIDEO = "undecodable_video"
+#: Why a recording did not reach the model: it takes no audio, or its vendor refused this one.
+NO_AUDIO_INPUT = "no_audio_input"
+AUDIO_REFUSED = "refused"
+OVER_REQUEST_LIMIT = "over_request_limit"
+
+#: The most audio, in characters of data URL, one turn keeps in hearing. A bound on this machine's
+#: memory, not a vendor's: every step re-sends what is held, and an uncompressed recording is large
+#: for its length. It holds two three-minute CD-quality WAV renders side by side.
+HELD_AUDIO_CHARS = 100 * 1024 * 1024
 
 #: How many **extra** times the engine re-requests a provider call that failed *transiently* — an
 #: unparseable body (`ProviderResponseError`, issue #259), the provider's own 5xx
@@ -509,7 +525,7 @@ class Engine:
                     # provider's prompt cache hot — so the counter rides a *trailing* system turn,
                     # re-appended each step, never a mutation of the head of the context.
                     messages.append(Message.system(_step_note(step, self.max_steps, started)))
-                    reply = _unique_call_ids(self._chat(messages, specs))
+                    reply = _unique_call_ids(self._ask(messages, specs))
                     # Read **here**, beside the call it describes, never at the return check below: the
                     # adapter's `last_finish_reason` is a *most recent call* field, and between this
                     # line and that check sits arbitrary work (tool dispatch, a turn hook) that a later
@@ -531,15 +547,17 @@ class Engine:
                         on_progress()
                     pictures: list[ImageContent] = []
                     clips: list[VideoContent] = []
+                    recordings: list[AudioContent] = []
                     for call in reply.tool_calls:
                         result = self._run_tool(call.name, call.arguments, repeats=repeats)
-                        text, images, videos = _split_result(result)
+                        text, images, videos, audios = _split_result(result)
                         messages.append(Message.tool(tool_call_id=call.id, content=text))
                         _progress(on_progress)
                         pictures.extend(images)
                         clips.extend(videos)
-                    if pictures or clips:
-                        self._show_media(pictures, clips, messages, shown)
+                        recordings.extend(audios)
+                    if pictures or clips or recordings:
+                        self._show_media(pictures, clips, recordings, messages, shown)
                         _progress(on_progress)
                     # A post-turn hook may append follow-up turns (e.g. the code-exec bridge
                     # storing output files as Assets and feeding their uuids back) and ask the loop
@@ -588,6 +606,7 @@ class Engine:
         self,
         pictures: list[ImageContent],
         clips: list[VideoContent],
+        recordings: list[AudioContent],
         messages: list[Message],
         shown: list[Message],
     ) -> None:
@@ -600,6 +619,8 @@ class Engine:
         """
         for clip in clips:
             self._show_video(clip, messages, shown)
+        for recording in recordings:
+            self._show_audio(recording, messages, shown)
         if pictures:
             self._show_images(pictures, messages, shown)
 
@@ -659,6 +680,88 @@ class Engine:
             return
         self._log_video_withheld(clip, NO_IMAGE_INPUT)
         messages.append(Message(role="user", content=_withheld_caption([clip]), injected=True))
+
+    def _show_audio(
+        self, recording: AudioContent, messages: list[Message], shown: list[Message]
+    ) -> None:
+        """Play one recording to a model that hears, and keep what is in hearing within its limit.
+
+        Fail-closed (`_hearing.hearing`): the tool hands back audio only where the adapter declares
+        it, so a recording that reaches any other model is a wiring fault. It is withheld and said,
+        never sent, because an audio part a model does not take is a 400 that fails the wake.
+
+        A render, listen, revise loop plays one recording after another inside **one** turn, and the
+        vendor bounds the audio of a whole request. So the newest stays and the oldest leaves first,
+        its caption saying so, which is what keeps a long session of listening from ending in a
+        refusal. `HELD_AUDIO_CHARS` bounds the same thing for this machine's memory.
+        """
+        limits = hearing(self.provider)
+        if limits is None:
+            self._log_audio_withheld(recording, NO_AUDIO_INPUT)
+            content = f"(No audio input on this model — {_sound_name(recording)} was not played.)"
+            messages.append(Message(role="user", content=content, injected=True))
+            return
+        turn = Message(
+            role="user",
+            content=f"(Playing audio: {_sound_name(recording)})",
+            audios=[recording],
+            injected=True,
+        )
+        messages.append(turn)
+        shown.append(turn)
+        held = [m for m in shown if m.audios]
+        while len(held) > 1 and (
+            sum(a.seconds for m in held for a in m.audios) > limits.max_request_seconds
+            or sum(len(a.url) for m in held for a in m.audios) > HELD_AUDIO_CHARS
+        ):
+            oldest = held.pop(0)
+            if not oldest.audios[0].heard:  # several at once: no request ever carried this one
+                self._log_audio_withheld(oldest.audios[0], OVER_REQUEST_LIMIT)
+            oldest.content = _out_of_hearing(oldest.audios[0])
+            oldest.audios = []
+
+    def _ask(
+        self,
+        messages: list[Message],
+        tools: Sequence[ToolSpec] | None,
+        *,
+        deferrable: bool = True,
+    ) -> Message:
+        """`_chat`, where a recording the vendor refuses costs that recording and not the wake.
+
+        The refusal names no recording, so the suspects are the ones no answered request has carried.
+        One is the culprit. Several leave together, each told that the vendor refused them as a group
+        and to be listened to alone: blaming any one would be a guess the agent reads as a fact. The
+        call is then made again. With no suspect (a request that only grew), the newest leaves.
+        """
+        while True:
+            try:
+                reply = self._chat(messages, tools, deferrable=deferrable)
+            except ProviderAudioRefusedError as exc:
+                playing = [m for m in messages if m.audios]
+                if not playing:
+                    raise
+                suspects = [m for m in playing if not m.audios[0].heard] or playing[-1:]
+                for turn in suspects:
+                    recording = turn.audios[0]
+                    self._log_audio_withheld(recording, AUDIO_REFUSED, detail=str(exc))
+                    turn.content = _refused_sound(recording, exc, among=len(suspects))
+                    turn.audios = []
+            else:
+                for turn in messages:
+                    for recording in turn.audios:
+                        recording.heard = True
+                return reply
+
+    def _log_audio_withheld(
+        self, recording: AudioContent, reason: str, detail: str | None = None
+    ) -> None:
+        """The record that a recording did not reach the model: `_log_video_withheld`'s sibling."""
+        _, model = describe_provider(self.provider)
+        _log.warning(
+            "listen audio withheld from the model %s",
+            kv(audio=_sound_name(recording), model=model, reason=reason, detail=detail),
+        )
 
     def _show_images(
         self, pictures: list[ImageContent], messages: list[Message], shown: list[Message]
@@ -1080,7 +1183,7 @@ class Engine:
         messages.append(Message.system(_RESERVE_NUDGE))
         try:
             # Its give-up is caught below, so it never defers the wake (issue #957).
-            reply = self._chat(messages, None, deferrable=False)
+            reply = self._ask(messages, None, deferrable=False)
         except Exception as exc:  # surface as EngineError; the wake posts the canned note
             _log.warning("Reserve summary call failed after the step budget was spent: %s", exc)
             raise EngineError(
@@ -1121,8 +1224,7 @@ class Engine:
         never as an exception — because the model reading it cannot tell, and must not need to tell,
         a call that failed live from one that failed on re-issue.
         """
-        text, _, _ = _split_result(self._run_tool(name, arguments, reissue=True))
-        return text
+        return _split_result(self._run_tool(name, arguments, reissue=True))[0]
 
     def _run_tool(
         self,
@@ -1251,6 +1353,8 @@ class Engine:
                     error=str(exc),
                     use=use,
                 )
+            if reissue and meter.reissued is not None:
+                result = meter.reissued
             return result, self._log_tool(name, started, executor=executor, meter=meter, use=use)
 
     def _log_tool(
@@ -1478,11 +1582,11 @@ def _server_builtin_guidance(name: str) -> str:
 
 def _split_result(
     result: str | ToolResult,
-) -> tuple[str, list[ImageContent], list[VideoContent]]:
-    """Normalize a tool's return into (text, images, videos) — a plain `str` has neither."""
+) -> tuple[str, list[ImageContent], list[VideoContent], list[AudioContent]]:
+    """Normalize a tool's return into (text, images, videos, audios) — a plain `str` has only text."""
     if isinstance(result, ToolResult):
-        return result.text, result.images, result.videos
-    return result, [], []
+        return result.text, result.images, result.videos, result.audios
+    return result, [], [], []
 
 
 def _image_names(images: list[ImageContent]) -> str:
@@ -1516,6 +1620,41 @@ def _withheld_caption(media: list[ImageContent] | list[VideoContent]) -> str:
     """
     names = ", ".join(item.alt or "file" for item in media)
     return f"(No image input on this model — {names} was described above, not shown.)"
+
+
+def _sound_name(recording: AudioContent) -> str:
+    """A recording's name for a caption or a log line."""
+    return recording.alt or "audio"
+
+
+def _out_of_hearing(recording: AudioContent) -> str:
+    """The caption of a recording taken out to make room, true to whether it was ever played."""
+    name = _sound_name(recording)
+    if recording.heard:
+        return (
+            f"({name} was played to you here. It is no longer in hearing, to make room for newer "
+            "audio. Listen again to hear it.)"
+        )
+    return (
+        f"({name} was not played: with the audio after it, it is more than this model hears at once. "
+        "Listen to it on its own.)"
+    )
+
+
+def _refused_sound(recording: AudioContent, exc: Exception, *, among: int) -> str:
+    """The caption of a recording taken out on the vendor's refusal, blaming it only where it is known."""
+    name = _sound_name(recording)
+    if among > 1:
+        return (
+            f"({name} was not played: the model's vendor refused {among} recordings sent together, "
+            f"saying: {exc} It did not say which. Listen to each on its own, one call at a time.)"
+        )
+    if recording.heard:
+        return (
+            f"({name} was played to you here. It is no longer in hearing: the model's vendor refused "
+            f"to take it again, saying: {exc})"
+        )
+    return f"({name} was not played: the model's vendor refused it, saying: {exc})"
 
 
 def _media_name(clip: VideoContent) -> str:
@@ -1600,3 +1739,4 @@ def _evict_images(shown: list[Message]) -> None:
     for turn in shown:
         turn.images = []
         turn.videos = []
+        turn.audios = []

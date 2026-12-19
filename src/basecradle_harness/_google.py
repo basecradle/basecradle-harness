@@ -172,7 +172,7 @@ from basecradle_harness._observability import (
     token_counts,
     usage_reported,
 )
-from basecradle_harness._openai_wire import format_citations
+from basecradle_harness._openai_wire import NO_AUDIO_SURFACE, format_citations
 from basecradle_harness._retry import diagnostics, fault_slug
 from basecradle_harness._secret import Sealed as _Sealed
 from basecradle_harness._server_tools import record
@@ -1045,6 +1045,8 @@ class GoogleProvider:
                 if message.content:
                     parts.append(types.Part(text=message.content))
                 parts.extend(self._media_part(image) for image in message.images)
+                if message.audios:
+                    raise ProviderError(NO_AUDIO_SURFACE.format(surface="the Google adapter"))
                 parts.extend(self._media_part(video) for video in message.videos)
             if parts:
                 contents.append(types.Content(role="user", parts=parts))

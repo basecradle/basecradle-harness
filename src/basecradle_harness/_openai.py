@@ -98,6 +98,7 @@ from basecradle_harness._context import is_context_overflow, request_chars
 from basecradle_harness._deadline import bound_attempts
 from basecradle_harness._exceptions import (
     ProviderAPIError,
+    ProviderAudioRefusedError,
     ProviderAuthError,
     ProviderBillingError,
     ProviderConnectionError,
@@ -110,6 +111,7 @@ from basecradle_harness._exceptions import (
     ProviderTimeoutError,
 )
 from basecradle_harness._faults import is_out_of_funds
+from basecradle_harness._hearing import AudioInput
 from basecradle_harness._messages import Message, ToolSpec
 from basecradle_harness._observability import (
     CONTAINER_TIME,
@@ -504,6 +506,42 @@ def require_openai_sdk():
     return openai
 
 
+#: The models OpenAI says take audio on the Responses API: "Only GPT-6.3 Astra currently supports audio
+#: understanding in the Responses API." Exact ids, declared here because OpenAI's models API states no
+#: modalities. Chat Completions is not declared, because the guide documents Responses alone.
+_HEARING_MODELS = frozenset({"gpt-6.3-astra"})
+
+#: OpenAI's published terms for inline audio
+#: (https://developers.openai.com/api/docs/guides/audio-understanding, read 2026-12-18): 20 minutes a
+#: recording, a 50 MiB data URL, and 64 MiB of *decoded* audio a request. The guide does not say what
+#: audio decodes to; measured the same day, it is 24 kHz mono 16-bit whatever the file is (two files
+#: totalling 1,380 s were taken and two totalling 1,416 s refused, and 64 MiB at 48,000 bytes a second
+#: is 1,398 s). Raw PCM is left out: it has no header, so nothing in the file says its rate.
+_HEARING = AudioInput(
+    containers={
+        "wav": "audio/wav",
+        "mp3": "audio/mpeg",
+        "mov,mp4,m4a,3gp,3g2,mj2": "audio/mp4",
+        "matroska,webm": "audio/webm",
+        "ogg": "audio/ogg",
+    },
+    formats="WAV, MP3, M4A, WebM and Ogg",
+    max_seconds=20 * 60,
+    max_url_chars=50 * 1024 * 1024,
+    max_request_seconds=64 * 1024 * 1024 / 48_000,
+)
+
+#: OpenAI's codes for a recording it will not take (both seen live, 2026-12-18, each a 400).
+_AUDIO_REFUSALS = frozenset({"audio_too_large", "invalid_audio_data"})
+
+
+def audio_input_for(provider: str, surface: str | None, model: str | None) -> AudioInput | None:
+    """What `model` takes as audio at this vendor and surface, or ``None``: the one declaration."""
+    if provider == "openai" and surface == "responses" and model in _HEARING_MODELS:
+        return _HEARING
+    return None
+
+
 class OpenAIProvider:
     """A `Provider` backed by the official ``openai`` SDK (Responses or Chat Completions).
 
@@ -871,7 +909,9 @@ class OpenAIProvider:
                 usage=data.get("usage"),
                 cap=output_cap(self._default_params),
             )
-            self._log_call(seconds, data, unreadable)
+            self._log_call(
+                seconds, data, unreadable, audio=any(message.audios for message in messages)
+            )
             self._log_server_tools(data)
             if unreadable is not None:
                 raise unreadable
@@ -970,7 +1010,12 @@ class OpenAIProvider:
         return reply  # type: ignore[return-value]
 
     def _log_call(
-        self, seconds: float, data: Mapping[str, Any], unreadable: Exception | None = None
+        self,
+        seconds: float,
+        data: Mapping[str, Any],
+        unreadable: Exception | None = None,
+        *,
+        audio: bool = False,
     ) -> None:
         """The one INFO line this call earns: provider, endpoint, model, duration, tokens, cost.
 
@@ -999,7 +1044,7 @@ class OpenAIProvider:
         self.last_finish_reason = reason
         cost, gap = reported_cost(usage), None
         if cost is None:
-            cost, gap = self._cost(data, usage)
+            cost, gap = self._cost(data, usage, audio=audio)
         log_answered_call(
             unreadable,
             provider=self.provider,
@@ -1019,7 +1064,9 @@ class OpenAIProvider:
             generation_id=generation_id(data),
         )
 
-    def _cost(self, data: Mapping[str, Any], usage: Any) -> tuple[float | None, str | None]:
+    def _cost(
+        self, data: Mapping[str, Any], usage: Any, *, audio: bool = False
+    ) -> tuple[float | None, str | None]:
         """This call's dollars at OpenAI's published rates — computed, never stated (issue #657).
 
         With the line's ``cost_gap``: the reason, on **every** call the table cannot price, beside
@@ -1028,7 +1075,8 @@ class OpenAIProvider:
         ``unknown_model`` for a model the table does not carry, ``not_reported`` for a usage block
         with no token count the table reads, and ``unpriced_tier`` for a call the table carries the
         model of and still cannot price: a non-Standard tier, which can change from one call to
-        the next, or a prompt past a long-context threshold the model has no row for. A call that
+        the next, a prompt past a long-context threshold the model has no row for, or a call carrying
+        audio the table cannot price apart from its text (`call_cost`). A call that
         reported no usage states no gap: it has no tokens a price is missing for. ``(None, None)``
         on a vendor this table says nothing about.
         """
@@ -1050,6 +1098,7 @@ class OpenAIProvider:
             tokens,
             served_tier=data.get("service_tier"),
             asked_tier=self._default_params.get("service_tier"),
+            audio=audio,
         )
         if cost is None:
             self._state_gap(TOKENS_CHARGE, UNPRICED_TIER)
@@ -1178,6 +1227,10 @@ class OpenAIProvider:
             return
         stated.add(key)
         log_cost_unpriced(provider=self.provider, model=model, charge=charge, reason=reason)
+
+    def audio_input(self) -> AudioInput | None:
+        """What this model takes as audio, or ``None`` (`_hearing`, issue #1122)."""
+        return audio_input_for(self.provider, self.surface, self.model)
 
     def context_limit(self) -> int | None:
         """This model's context ceiling, if the endpoint this adapter is aimed at states one (#276).
@@ -1330,6 +1383,10 @@ def _from_status_error(exc) -> ProviderError:
     status = exc.status_code
     body = _body_text(exc)
     message = getattr(exc, "message", None) or str(exc)
+    if status == 400 and _error_code(body, "code") in _AUDIO_REFUSALS:
+        # Before the overflow test, which reads prose: "The audio input is too long" is about a
+        # recording, and the structured code says so (issue #1122).
+        return ProviderAudioRefusedError(message, status_code=status, body=body)
     if status in (400, 413) and is_context_overflow(f"{message} {body}"):
         # The wall (issue #276): the transcript outgrew the model's context window. Deterministic —
         # every later wake would rebuild the same over-long request and fail identically — so it is
@@ -1390,8 +1447,11 @@ def _from_status_error(exc) -> ProviderError:
     return ProviderAPIError(message, status_code=status, body=body)
 
 
-def _error_code(body: str) -> str | None:
+def _error_code(body: str, *fields: str) -> str | None:
     """The ``error.type`` (or ``error.code``) from an OpenAI-shaped error body, if present.
+
+    `fields` names the fields to read instead, in order. A refused recording is told apart by its
+    ``code`` alone: its ``type`` is every bad request's ``invalid_request_error`` (issue #1122).
 
     OpenAI's out-of-funds 429 carries ``{"error": {"type": "insufficient_quota", ...}}`` — a
     structured signal, read here so the billing class does not rest on a message-text match. Any
@@ -1406,7 +1466,7 @@ def _error_code(body: str) -> str | None:
     error = data.get("error") if isinstance(data, dict) else None
     if not isinstance(error, dict):
         return None
-    code = error.get("type") or error.get("code")
+    code = next((error[f] for f in fields or ("type", "code") if error.get(f)), None)
     return code if isinstance(code, str) else None
 
 

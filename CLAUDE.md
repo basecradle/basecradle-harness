@@ -524,6 +524,17 @@ The floor, and it is not negotiable: **no capability may be claimed without some
   between a decision and an oversight is whether it is stated. `view` and `watch` are unaffected —
   they were never powerful (no provider call, nothing spent, in-process decode).
 
+  **On a brain that takes audio, `listen` plays the sound to the model instead** (issue #1122,
+  @origin, 2026-12-18). Which models do is the adapter's declaration (`audio_input()`), read by the
+  tool and the engine alike and failing closed. The vendor's audio limits are in code there, by that
+  issue's order: the one exception to "no vendor cap table", with the vendor's own refusal still
+  handled, so a limit that moves costs a file and never a wake.
+
+  **The assets tool takes a `path` only beside a `shell` tool** (`_assets.open_home`, issue #1122;
+  the capital, 2026-12-19, pending @origin's ruling on agents without one). `assets` is a benign
+  default every agent holds, so an unconditional `path` would let a tool-less agent publish its own
+  memory and transcripts on a peer's word. Widening it is a founder's decision.
+
   **The balance read at an agent's own LLM vendor left this set by founder decision too**
   (issue #862, @origin, 2026-11-10): *every agent can read the available balance at its main LLM
   vendor, as long as that read exposes no other sensitive account data; an agent whose reranker is
