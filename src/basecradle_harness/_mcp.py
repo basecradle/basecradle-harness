@@ -486,7 +486,7 @@ def _parse_config(path: Path) -> McpServerConfig:
 
 
 def _oauth(path: Path, name: str, data: dict) -> McpOAuth | None:
-    """The entry's ``oauth`` block (issue #1123), with its state file named after the config file.
+    """The entry's ``oauth`` block (issue #1123), its state kept beside ``mcp/``.
 
     It belongs to an HTTP server, and it is the one thing that sets ``Authorization``: an entry that
     says otherwise is rejected, rather than loaded on a guess at which of the two was meant.
@@ -497,8 +497,8 @@ def _oauth(path: Path, name: str, data: dict) -> McpOAuth | None:
         raise ValueError("'oauth' is for a 'url' (http) server; a stdio server signs itself in")
     if any(str(key).lower() == "authorization" for key in data.get("headers") or {}):
         raise ValueError("set 'oauth' or an 'Authorization' header, not both")
-    state = path.parent.parent / STATE_DIR / path.name
-    return parse_oauth(data["oauth"], server=name, url=str(data["url"]), state=state)
+    folder = path.parent.parent / STATE_DIR
+    return parse_oauth(data["oauth"], server=name, url=str(data["url"]), folder=folder)
 
 
 def _withheld_tools(value: object) -> tuple[str, ...]:

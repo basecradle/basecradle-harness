@@ -228,10 +228,10 @@ reverses the earlier "MCP is out of scope / deferred" stance — a founder decis
   (`_apply_safe_policy`) rather than crashing — the policy is never bypassed by activation.
 - **OAuth sign-in (issue #1123).** An HTTP server's `oauth` block is a provisioned sign-in
   (`_mcp_oauth.py`); `basecradle-harness-mcp-oauth` makes and revokes one (`_mcp_sign_in.py`).
-  Refresh tokens rotate, so the live pair is state, kept in `mcp-oauth/<file stem>.json` in the
+  Refresh tokens rotate, so the live pair is state, kept in `mcp-oauth/<fingerprint>.json` in the
   config home and never written back into the config: a provisioner that converges its file would
   restore a spent token. `_mcp_oauth.py`'s docstring has the rules (the fingerprint, the lock, the
-  place opened before the token is spent, the held stop) and how they differ from Hermes Agent's
+  space reserved before the token is spent, the held stop) and how they differ from Hermes Agent's
   and OpenClaw's. `tests/test_mcp_oauth.py` runs them against a local authorization server that
   rotates, and ends a sign-in whose spent token comes back.
 - **First consumer.** MemPalace's MCP server (its *tools* path, distinct from Group 4's
@@ -483,9 +483,11 @@ Rails change; we don't consume `timeline.deleted`.
   with its real writer, killed at the publish instant, so a writer that renames its temp fails
   them rather than escaping the sweep.
 
-- **MCP sign-ins whose server is gone (issue #1123).** `prune_orphaned_sign_ins` removes
-  `mcp-oauth/<stem>.json` once `mcp/<stem>.json` is absent and the sign-in was last renewed more
-  than `SIGN_IN_KEPT_FOR` (30 days) ago. A `mcp/` that is not there keeps them all.
+- **MCP sign-ins no server uses (issue #1123).** `prune_orphaned_sign_ins` marks a kept sign-in
+  (`mcp-oauth/<fingerprint>.json`) that no file in `mcp/` carries, with an empty `.unused` file
+  beside it, and removes it once the mark is `SIGN_IN_KEPT_FOR` (30 days) old. The file's own age is
+  never read: it says when the sign-in was last renewed. A sweep that finds it used again, or cannot
+  tell (no `mcp/`, or a file there that does not parse), removes the mark.
 
 **Boundary:** the schedule unit lives in `deploy/` (captain authors it); the **NOC deploys it**
 (sole deployer) per agent, scoped to that agent's `$HARNESS_HOME` + `BASECRADLE_TOKEN`. Live

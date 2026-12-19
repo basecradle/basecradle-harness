@@ -13,7 +13,9 @@ where the secret will live. Everything it says to a person goes to stderr, a bro
 included (`_stdout_alone`), and it refuses to start with a terminal on stdout, because the token would
 then be shown. The access token it was given along the way is not written: a wake gets its own.
 
-The client identity follows the specification's order: one registered beforehand (``--client-id``), a
+The client identity follows the specification's order: one registered beforehand (``--client-id``, with
+the ``--issuer`` it was registered at, because its secret is sent to whichever authorization server the
+MCP server names, and that must be no other), a
 Client ID Metadata Document (``--client-metadata-url``, when the server takes one), then dynamic
 registration. That document has to be published at an https address by whoever runs the client, and
 this package publishes none, so out of the box it registers.
@@ -47,23 +49,28 @@ import httpx
 
 from basecradle_harness._mcp import _PROTOCOL_VERSION, _timeout_from_env, load_mcp_configs_report
 from basecradle_harness._mcp_oauth import (
+    AUTH_METHODS,
     COMMAND,
     ClientIdentity,
     SignInError,
+    access_token,
     authorization_server,
     bearer_challenge,
     covers,
     endpoint,
     env_name,
     fetch_document,
+    is_credential,
     is_secure,
     is_token,
     oauth_http,
+    parse_url,
     refusal,
     request_tokens,
     revoke,
     revoke_token,
     send,
+    strings,
     well_known,
 )
 from basecradle_harness._observability import install_log_handler
@@ -108,13 +115,13 @@ def discover(http: httpx.Client, url: str) -> Discovery:
         with http.stream("POST", url, json=hello, headers=accept) as response:
             challenge = bearer_challenge(response) if response.status_code == 401 else {}
             answered = response.status_code
-    except httpx.HTTPError as error:
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as error:
         raise SignInError(f"unreachable: {url}: {error}") from error
 
     if "resource_metadata" in challenge:
         places = [challenge["resource_metadata"]]
     else:
-        root = str(httpx.URL(url).copy_with(path="/"))
+        root = str(parse_url(url).copy_with(path="/"))
         places = [well_known(at, "oauth-protected-resource") for at in (url, root)]
     for place in dict.fromkeys(places):
         resource_metadata = fetch_document(http, place)
@@ -129,18 +136,15 @@ def discover(http: httpx.Client, url: str) -> Discovery:
     resource = resource_metadata.get("resource")
     if not isinstance(resource, str) or not covers(resource, url):
         raise SignInError(f"refused: {url} describes itself as another resource, {resource!r}")
-    issuers = resource_metadata.get("authorization_servers")
-    if not isinstance(issuers, list) or not issuers:
+    issuers = strings(resource_metadata, "authorization_servers")
+    if not issuers:
         raise SignInError(f"refused: {url} names no authorization server")
-    metadata = authorization_server(http, str(issuers[0]))
-    if "S256" not in (metadata.get("code_challenge_methods_supported") or ()):
+    metadata = authorization_server(http, issuers[0])
+    if "S256" not in (strings(metadata, "code_challenge_methods_supported") or ()):
         raise SignInError(f"refused: the authorization server {issuers[0]} does not offer PKCE")
 
-    offered = resource_metadata.get("scopes_supported")
-    if challenge.get("scope"):
-        scopes: tuple[str, ...] | None = tuple(challenge["scope"].split())
-    else:
-        scopes = tuple(map(str, offered)) if isinstance(offered, list) and offered else None
+    named = tuple(challenge.get("scope", "").split())
+    scopes = named or strings(resource_metadata, "scopes_supported") or None
     return Discovery(resource=resource, scopes=scopes, metadata=metadata)
 
 
@@ -153,7 +157,7 @@ def requested_scopes(asked: Sequence[str] | None, found: Discovery) -> tuple[str
     scopes = tuple(dict.fromkeys(asked)) if asked else found.scopes
     if scopes is None or "offline_access" in scopes:
         return scopes
-    known = found.metadata.get("scopes_supported") or ()
+    known = strings(found.metadata, "scopes_supported") or ()
     return (*scopes, "offline_access") if "offline_access" in known else scopes
 
 
@@ -168,7 +172,7 @@ def identify(
 ) -> ClientIdentity:
     """Who this client is here, in the specification's order (see the module)."""
     metadata = found.metadata
-    offered = metadata.get("token_endpoint_auth_methods_supported")
+    offered = strings(metadata, "token_endpoint_auth_methods_supported")
     if registered is not None:
         if registered.secret is None:
             return registered
@@ -204,14 +208,19 @@ def identify(
         client_id = issued["client_id"]
     except (ValueError, KeyError, TypeError):
         client_id = None
-    if not is_token(client_id):
+    if not is_credential(client_id):
         raise SignInError(f"refused: registering this client, {url} issued no usable client_id")
     secret = issued.get("client_secret")
     if not secret:
         return ClientIdentity(client_id)
-    if not is_token(secret):
+    if not is_credential(secret):
         raise SignInError(f"refused: registering this client, {url} issued an unusable secret")
     given = issued.get("token_endpoint_auth_method") or method
+    if given not in AUTH_METHODS:
+        raise SignInError(
+            f"refused: registering this client, {url} asks it to prove itself by {given!r}, which "
+            f"is none of {list(AUTH_METHODS)}"
+        )
     if given == "none":
         return ClientIdentity(client_id)
     return ClientIdentity(client_id, Secret(secret), given)
@@ -311,29 +320,51 @@ def authorization_code(answer: dict[str, str], metadata: dict) -> str:
     return answer["code"]
 
 
+_MAY_STAND = (
+    "The approval may already stand at the service. The account's owner can remove it there."
+)
+
+
+def _withdrawn(revoked: bool) -> str:
+    """What became of an approval whose sign-in is not being kept."""
+    if revoked:
+        return "What was approved has been revoked at the service."
+    return (
+        "What was approved could NOT be revoked, so it stands at the service until the account's "
+        "owner removes it there."
+    )
+
+
 def sign_in(
     name: str,
     url: str,
     *,
     scopes: Sequence[str] | None = None,
     registered: ClientIdentity | None = None,
+    issuer: str | None = None,
     metadata_url: str | None = None,
     port: int = 0,
     show: Callable[[str], None],
     open_page: Callable[[str], object],
     timeout: float = 30.0,
     approval: float = APPROVAL_SECONDS,
-) -> tuple[list[tuple[str, str]], Callable[[], None]]:
+) -> tuple[list[tuple[str, str]], Callable[[], bool]]:
     """Sign in to the server at `url`: the ``(NAME, value)`` pairs, and what undoes the sign-in.
 
     `show` is told what the person needs to read and `open_page` is given the approval page's address.
-    The second value revokes what was issued, for a caller that could not put it anywhere.
+    `issuer`, when given, is the only authorization server this may be. The second value revokes what
+    was issued, for a caller that could not put it anywhere, and says whether the service took that.
     """
     if not is_secure(url):
         raise SignInError(f"refused: {url} is not https")
     with oauth_http(timeout) as http, _Loopback(port) as loopback:
         found = discover(http, url)
         metadata = found.metadata
+        if issuer is not None and metadata["issuer"] != issuer:
+            raise SignInError(
+                f"refused: {url} now signs in at {metadata['issuer']}, and this client is "
+                f"registered at {issuer}"
+            )
         asked = requested_scopes(scopes, found)
         client = identify(
             http,
@@ -360,7 +391,7 @@ def sign_in(
                 query["prompt"] = (
                     "consent"  # OpenID Connect issues offline access on no other terms
                 )
-        page = httpx.URL(endpoint(metadata, "authorization_endpoint")).copy_merge_params(query)
+        page = parse_url(endpoint(metadata, "authorization_endpoint")).copy_merge_params(query)
         if not is_secure(str(page)):
             raise SignInError(f"refused: the approval page {page.host} is not https")
         show(f"Server:               {found.resource}")
@@ -370,34 +401,44 @@ def sign_in(
         show(str(page))
         open_page(str(page))
         code = authorization_code(loopback.wait(approval), metadata)
-        body = request_tokens(
-            http,
-            endpoint(metadata, "token_endpoint"),
-            client,
-            {
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": loopback.redirect_uri,
-                "code_verifier": verifier,
-                "resource": found.resource,
-            },
-        )
+        form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": loopback.redirect_uri,
+            "code_verifier": verifier,
+            "resource": found.resource,
+        }
+        try:
+            body = request_tokens(http, endpoint(metadata, "token_endpoint"), client, form)
+        except BaseException:  # a Ctrl-C too: the code is sent, and what it bought is not in hand
+            show(_MAY_STAND)
+            raise
 
-    def undo() -> None:
-        """Revoke what this sign-in was issued, where the server can."""
-        if metadata.get("revocation_endpoint"):
-            kind = "refresh_token" if is_token(body.get("refresh_token")) else "access_token"
+    def undo() -> bool:
+        """Revoke what this sign-in was issued; whether the service said it is gone."""
+        issued = [(body.get(kind), kind) for kind in ("refresh_token", "access_token")]
+        token, kind = next(((t, k) for t, k in issued if is_token(t)), ("", ""))
+        if not token or not metadata.get("revocation_endpoint"):
+            return False
+        try:
             with oauth_http(timeout) as http:
                 place = endpoint(metadata, "revocation_endpoint")
-                revoke_token(http, place, client, body[kind], kind)
+                revoke_token(http, place, client, token, kind)
+        except SignInError as error:
+            show(str(error))
+            return False
+        return True
 
-    if not is_token(body.get("refresh_token")):
-        with contextlib.suppress(SignInError):
-            undo()
-        raise SignInError(
-            "refused: the authorization server issued no refresh token, so a wake could not renew "
-            "this sign-in"
-        )
+    try:
+        access_token(body)
+        if not is_token(body.get("refresh_token")):
+            raise SignInError(
+                "refused: the authorization server issued no refresh token, so a wake could not "
+                "renew this sign-in"
+            )
+    except SignInError:
+        show(_withdrawn(undo()))
+        raise
     granted = body.get("scope")
     if isinstance(granted, str) and asked and set(granted.split()) != set(asked):
         show(f"Granted:              {granted}")
@@ -441,6 +482,9 @@ def _run_sign_in(args: argparse.Namespace) -> int:
         )
         return 2
     registered = None
+    if args.client_id and not args.issuer:
+        _show("--client-id needs --issuer: the authorization server that client is registered at.")
+        return 2
     if args.client_id:
         secret = os.environ.get(args.client_secret_env, "") if args.client_secret_env else ""
         if args.client_secret_env and not secret:
@@ -453,6 +497,7 @@ def _run_sign_in(args: argparse.Namespace) -> int:
             args.url,
             scopes=args.scope,
             registered=registered,
+            issuer=args.issuer,
             metadata_url=args.client_metadata_url,
             port=args.port,
             show=_show,
@@ -461,11 +506,11 @@ def _run_sign_in(args: argparse.Namespace) -> int:
         try:
             out.writelines(f"{name}={value}\n" for name, value in lines)
             out.flush()
-        except OSError as error:
-            _show(f"The sign-in could not be written to stdout ({error}), so it is being revoked.")
-            undo()
-            # Nothing is left to flush into a pipe that has gone.
+        except (OSError, KeyboardInterrupt) as error:
+            # First, so closing `out` has nowhere to fail: what it still holds goes nowhere.
             os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
+            _show(f"The sign-in could not be written to stdout ({error or 'stopped'}).")
+            _show(_withdrawn(undo()))
             return 1
     _show(f"Signed in. Wrote {', '.join(name for name, _ in lines)}.")
     return 0
@@ -515,6 +560,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     one.add_argument("--client-id", help="a client registered with the service beforehand")
     one.add_argument(
+        "--issuer",
+        metavar="URL",
+        help="the only authorization server to sign in at; required with --client-id",
+    )
+    one.add_argument(
         "--client-secret-env",
         metavar="VAR",
         help="the environment variable holding that client's secret",
@@ -553,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
         _show(str(error))
         return 1
     except KeyboardInterrupt:
-        _show("Stopped. Nothing was written.")
+        _show("Stopped. No sign-in was written.")
         return 1
 
 

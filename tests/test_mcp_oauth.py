@@ -62,8 +62,10 @@ class Service:
         self.issues_refresh = True
         self.token_status: int | None = None
         self.token_delay = 0.0
+        self.answer_overrides: dict[str, object] = {}  # what a token answer says instead
         self.revoke_status = 200
         self.client_secret: str | None = None
+        self.issued_method = "client_secret_basic"
         self.deny: str | None = None
         self.iss: str | None = None  # what the redirect claims; None = says nothing
         self.needs_scope: str | None = None
@@ -204,7 +206,7 @@ class Service:
         issued = {"client_id": "client-0001"}
         if self.client_secret:
             issued["client_secret"] = self.client_secret
-            issued["token_endpoint_auth_method"] = "client_secret_basic"
+            issued["token_endpoint_auth_method"] = self.issued_method
         self._send(request, 201, issued)
 
     def _authorize(self, request, query: bytes) -> None:
@@ -229,8 +231,10 @@ class Service:
         with self._lock:
             self.forms.append(form)
             if self.token_status is not None:
-                return self._send(request, self.token_status, {})
-            answer = self._granted(form)
+                # A 5xx is an outage even when it carries an OAuth error; a firewall's 403 has none.
+                body = {"error": "server_error"} if self.token_status >= 500 else {}
+                return self._send(request, self.token_status, body)
+            answer = {**self._granted(form), **self.answer_overrides}
         time.sleep(self.token_delay)
         self._send(request, 400 if "error" in answer else 200, answer)
 
@@ -315,8 +319,13 @@ class Wake:
         return tool.run()
 
 
+def state_file(home):
+    (path,) = (home / "mcp-oauth").glob("*.json")
+    return path
+
+
 def state_of(home) -> dict:
-    return json.loads((home / "mcp-oauth" / "suno.json").read_text())
+    return json.loads(state_file(home).read_text())
 
 
 # --- every wake is signed in ------------------------------------------------------------------
@@ -346,9 +355,10 @@ def test_the_kept_token_is_the_agents_alone_and_leaves_nothing_staged(home, serv
     provision(home, service)
     Wake(home)
     folder = home / "mcp-oauth"
-    assert [path.name for path in folder.iterdir()] == ["suno.json"]
+    (kept,) = folder.iterdir()
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
-    assert stat.S_IMODE((folder / "suno.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert kept.stat().st_size < 1024  # the space reserved for it was given back
     assert (home / "mcp" / "suno.json").read_text().count("refresh-token-0001") == 1
 
 
@@ -482,6 +492,9 @@ def test_an_outage_is_not_a_refusal_and_the_next_wake_signs_in(home, service):
     provision(home, service)
     service.token_status = 503
     assert re.search(r"unreachable: \S+/token answered HTTP 503", Wake(home).reason)
+    service.token_status = 403  # a firewall's, with no OAuth error: not the service's word
+    reason = Wake(home).reason
+    assert "unreachable" in reason and "has ended" not in reason
     service.token_status = None
     assert Wake(home).call() == "2500 credits"
 
@@ -493,6 +506,102 @@ def test_a_token_the_server_never_accepts_is_renewed_once_and_given_up(home, ser
     )
     assert "does not accept a newly renewed access token" in Wake(home).reason
     assert len(service.forms) == 2
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "damaged", "empty"])
+def test_a_kept_sign_in_that_cannot_be_read_spends_nothing(home, service, fault, capsys):
+    """The provisioned token was spent long ago, and sending it again would end the live sign-in."""
+    provision(home, service)
+    Wake(home)
+    service.end_access_tokens()
+    kept = state_file(home)
+    text = kept.read_text()
+    if fault == "unreadable":
+        kept.chmod(0)
+    else:
+        kept.write_text("{" if fault == "damaged" else "{}")
+    ((config,), _rejected) = load_mcp_configs_report(home)
+    assert status(config.oauth) == "unreadable"
+    assert str(kept) in Wake(home).reason
+    assert main(["revoke", "suno", "--config-home", str(home)]) == 1
+    assert len(service.forms) == 1 and service.revoked == []
+
+    kept.chmod(0o600)
+    kept.write_text(text)
+    assert Wake(home).call() == "2500 credits"
+
+
+def test_a_wake_still_on_the_old_sign_in_never_touches_the_new_ones_token(home, service):
+    provision(home, service)
+    old = Wake(home)
+    provision(home, service)
+    Wake(home)  # spends the new sign-in's provisioned token
+    service.end_access_tokens()
+    assert old.call() == "2500 credits"
+    service.end_access_tokens()
+    assert Wake(home).call() == "2500 credits"
+    assert not any(grant["dead"] for grant in service.grants.values())
+
+
+def test_renaming_the_servers_file_keeps_its_sign_in(home, service):
+    provision(home, service)
+    Wake(home)
+    service.end_access_tokens()
+    (home / "mcp" / "suno.json").rename(home / "mcp" / "music.json")
+    assert [tool.name for tool in Wake(home).resolution.tools] == ["music__credits"]
+    assert not any(grant["dead"] for grant in service.grants.values())
+
+
+_FULL_DISK = """
+import resource, sys
+from basecradle_harness import load_mcp_tools
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, resource.RLIM_INFINITY))  # opens files, writes none
+((_name, reason),) = load_mcp_tools(sys.argv[1], timeout=10).skipped
+assert "could not be kept" in reason, reason
+"""
+
+
+def test_a_full_disk_is_found_before_the_token_is_spent(home, service):
+    provision(home, service)
+    script = textwrap.dedent(_FULL_DISK)
+    # Piped, because the limit would also refuse an stderr that is a file.
+    child = subprocess.run(
+        [sys.executable, "-c", script, str(home)],
+        env=child_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    assert service.forms == []
+    assert Wake(home).call() == "2500 credits"
+
+
+@pytest.mark.parametrize(
+    "answer, works",
+    [
+        ({"expires_in": 10**400}, True),
+        ({"expires_in": ["soon"]}, True),
+        ({"token_type": None}, True),
+        ({"token_type": "mac"}, False),
+        ({"access_token": None}, False),
+        ({"access_token": "trailing-space "}, False),
+    ],
+)
+def test_a_fault_in_the_rest_of_an_answer_never_costs_its_refresh_token(
+    home, service, answer, works
+):
+    provision(home, service)
+    service.answer_overrides = answer
+    wake = Wake(home)
+    if works:
+        assert wake.call() == "2500 credits"
+    else:
+        assert "refused" in wake.reason and "trailing-space" not in wake.reason
+    service.answer_overrides = {}
+    service.end_access_tokens()
+    assert Wake(home).call() == "2500 credits"
+    assert not any(grant["dead"] for grant in service.grants.values())
 
 
 def test_a_call_the_sign_in_does_not_cover_names_the_scope(home, service):
@@ -747,6 +856,21 @@ def test_a_client_registered_beforehand_is_used_as_it_is(service):
     assert service.forms[0]["client_secret"] == "mine-secret-0001"
 
 
+def test_a_client_registered_beforehand_is_shown_to_no_other_authorization_server(service):
+    """The MCP server chooses the authorization server, so it could choose one that collects secrets."""
+    mine = ClientIdentity("mine", Secret("mine-secret-0001"))
+    with pytest.raises(SignInError, match="registered at https://honest.example"):
+        signed_in(service, registered=mine, issuer="https://honest.example")
+    assert service.authorizations == [] and service.forms == []
+    assert main(["sign-in", "suno", service.url, "--client-id", "mine"]) == 2
+
+
+@pytest.mark.parametrize("key", ["scopes_supported", "token_endpoint_auth_methods_supported"])
+def test_a_list_that_is_not_one_is_read_as_absent(service, key):
+    service.overrides = {key: 7}
+    assert signed_in(service)["SUNO_OAUTH_REFRESH_TOKEN"]
+
+
 def test_a_published_client_document_is_used_only_where_the_server_takes_one(service):
     document = "https://client.example/mcp.json"
     assert signed_in(service, metadata_url=document)["SUNO_OAUTH_CLIENT_ID"] == "client-0001"
@@ -770,6 +894,12 @@ def test_a_published_client_document_is_used_only_where_the_server_takes_one(ser
         ({"resource_overrides": {"resource": "https://o.example"}}, "as another resource"),
         ({"resource_overrides": {"authorization_servers": []}}, "names no authorization server"),
         ({"issues_refresh": False}, "issued no refresh token"),
+        ({"client_secret": "s-0001", "issued_method": "private_key_jwt"}, "by 'private_key_jwt'"),
+        ({"overrides": {"code_challenge_methods_supported": 7}}, "does not offer PKCE"),
+        ({"overrides": {"code_challenge_methods_supported": "xS256x"}}, "does not offer PKCE"),
+        ({"overrides": {"authorization_endpoint": "https://a\x00b/"}}, "is not a URL"),
+        ({"resource_overrides": {"authorization_servers": ["https://a\x00b/"]}}, "is not a URL"),
+        ({"resource_overrides": {"authorization_servers": 7}}, "names no authorization server"),
     ],
 )
 def test_a_sign_in_that_cannot_be_trusted_or_kept_is_refused(service, changes, reason):
@@ -873,8 +1003,39 @@ def test_a_sign_in_nobody_could_receive_is_revoked(service):
     approve(_page(child))
     _out, said = child.communicate(timeout=20)
     assert child.returncode == 1
-    assert "is being revoked" in said
+    assert "could not be written to stdout" in said
+    assert "has been revoked at the service" in said
     assert service.revoked == ["refresh-token-0002"]
+
+
+@pytest.mark.parametrize("fault", ["no endpoint", "refuses"])
+def test_an_approval_that_could_not_be_revoked_is_said_to_stand(service, fault):
+    if fault == "no endpoint":
+        service.overrides = {"revocation_endpoint": None}
+    else:
+        service.revoke_status = 503
+    reading, writing = os.pipe()
+    child = _command("sign-in", "suno", service.url, "--no-browser", stdout=writing)
+    os.close(writing)
+    os.close(reading)
+    approve(_page(child))
+    _out, said = child.communicate(timeout=20)
+    assert child.returncode == 1
+    assert "could NOT be revoked, so it stands" in said
+    assert "Traceback" not in said
+
+
+def test_an_interrupt_after_the_code_is_sent_says_the_approval_may_stand(service):
+    service.token_delay = 1.0
+    child = _command("sign-in", "suno", service.url, "--no-browser", stdout=subprocess.PIPE)
+    approve(_page(child))
+    deadline = time.monotonic() + 20
+    while not service.forms and time.monotonic() < deadline:
+        time.sleep(0.01)
+    child.send_signal(signal.SIGINT)
+    out, said = child.communicate(timeout=20)
+    assert (child.returncode, out) == (1, "")
+    assert "may already stand at the service" in said
 
 
 def test_a_terminal_on_stdout_is_refused_before_anything_is_asked(service):
@@ -896,7 +1057,7 @@ def test_revoking_ends_the_live_token_and_every_later_wake_says_so(home, service
     live = state_of(home)
     assert main(["revoke", "suno", "--config-home", str(home)]) == 0
     assert service.revoked == [live["refresh_token"], live["access_token"]]
-    assert set(state_of(home)) == {"sign_in", "revoked"}
+    assert state_of(home) == {"server": "suno", "revoked": True}
     assert "signed out: its sign-in was revoked" in Wake(home).reason
     assert main(["revoke", "suno", "--config-home", str(home)]) == 0
     assert len(service.revoked) == 2

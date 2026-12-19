@@ -173,7 +173,7 @@ def _mcp_sign_in() -> McpOAuth:
         },
         server="suno",
         url="https://h/mcp",
-        state=Path("/nonexistent/mcp-oauth/suno.json"),
+        folder=Path("/nonexistent/mcp-oauth"),
     )
 
 

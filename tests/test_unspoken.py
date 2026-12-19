@@ -511,7 +511,7 @@ def _model_facing_strings():
         ),
         "withheld disclosure": " ".join(_withholding(noted, unsafe, unsafe)),
         # Issue #1123: how a failed call's error says what makes a server's ended sign-in good again.
-        "MCP sign-in remedy": McpOAuth("suno", "https://h/mcp", Path("suno.json")).remedy,
+        "MCP sign-in remedy": McpOAuth("suno", "https://h/mcp", Path("mcp-oauth")).remedy,
         "handed-back disclosure": " ".join(_withholding(handed_back, unsafe, [])),
         "reserve nudge": _RESERVE_NUDGE,
         "brain-check user turn": _brain_check.USER_TURN,

@@ -13,6 +13,7 @@ never enumerated, so a purge can never reach them.
 """
 
 import errno
+import json
 import logging
 import os
 import shutil
@@ -50,6 +51,7 @@ from basecradle_harness._cleanup import (
     sweep,
 )
 from basecradle_harness._install import config_home
+from basecradle_harness._mcp import load_mcp_configs_report
 from basecradle_harness._mempalace import _write_cli_config
 from basecradle_harness._observability import RED, RESET
 from basecradle_harness._report import BillingState
@@ -596,39 +598,78 @@ def test_a_pid_no_process_could_hold_and_an_unreadable_dir_never_stop_the_pass(t
         locked.chmod(0o700)
 
 
-# --- an MCP sign-in whose server is gone (issue #1123) -------------------------------------
+# --- an MCP sign-in no server uses (issue #1123) -------------------------------------------
 
 
-def _kept_sign_in(name: str, *, age: float) -> Path:
-    path = config_home() / "mcp-oauth" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{}")
-    _age(path, age)
-    return path
+def _sign_in_config(refresh_token: str) -> str:
+    oauth = {
+        "issuer": "https://auth.example",
+        "resource": "https://h.example/mcp",
+        "client_id": "client-0001",
+        "refresh_token": refresh_token,
+    }
+    return json.dumps({"url": "https://h.example/mcp", "oauth": oauth})
 
 
-def test_a_sign_in_is_removed_only_once_its_server_has_been_gone_a_month(tmp_path, caplog):
+def _kept_sign_in(server: Path, refresh_token: str) -> Path:
+    """A config and the sign-in kept for it, last renewed a year ago."""
+    server.parent.mkdir(parents=True, exist_ok=True)
+    server.write_text(_sign_in_config(refresh_token))
+    configs, _rejected = load_mcp_configs_report()
+    (kept,) = [c.oauth.state for c in configs if c.name == server.stem]
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("{}")
+    _age(kept, 365 * 24 * 60 * 60)
+    return kept
+
+
+def _prune(*, after: float) -> list[Path]:
+    blocked = []
+    removed = cleanup.prune_orphaned_sign_ins(blocked=blocked, now=time.time() + after)
+    assert blocked == []
+    return removed
+
+
+def test_a_sign_in_goes_a_month_after_the_first_sweep_that_found_it_unused(tmp_path, caplog):
     servers = config_home() / "mcp"
-    servers.mkdir(parents=True)
-    (servers / "suno.json").write_text("{}")
+    used = _kept_sign_in(servers / "used.json", "refresh-token-0001")
+    gone = _kept_sign_in(servers / "gone.json", "refresh-token-0002")
+    staged = gone.with_name(gone.name + ".new")
+    staged.write_text("")
+    theirs = gone.parent / "notes.txt"
+    theirs.write_text("x")
+    (servers / "gone.json").unlink()
     month = cleanup.SIGN_IN_KEPT_FOR
-    in_use = _kept_sign_in("suno.json", age=month * 12)
-    in_use_staged = _kept_sign_in("suno.json.new", age=month * 12)
-    recent = _kept_sign_in("recent.json", age=month - 60)
-    not_ours = _kept_sign_in("notes.txt", age=month * 12)
-    gone = {_kept_sign_in(name, age=month + 60) for name in ("gone.json", "gone.json.new")}
 
+    sweep(tmp_path, _FakeClient({}))  # a year since its last renewal, and it is only marked
+    assert gone.exists()
+    assert _prune(after=month - 60) == []
     with caplog.at_level(logging.INFO, logger="basecradle_harness"):
-        sweep(tmp_path, _FakeClient({}))
-
-    assert not any(path.exists() for path in gone)
-    assert all(path.exists() for path in (in_use, in_use_staged, recent, not_ours))
-    assert caplog.text.count("whose MCP server is gone") == 2
+        assert set(_prune(after=month + 60)) >= {gone, staged}
+    assert sorted(gone.parent.iterdir()) == sorted([used, theirs])
+    assert "unused by any MCP server" in caplog.text
 
 
-def test_sign_ins_are_all_kept_when_the_servers_cannot_be_looked_for(tmp_path):
-    kept = _kept_sign_in("suno.json", age=cleanup.SIGN_IN_KEPT_FOR * 2)
-    assert cleanup.prune_orphaned_sign_ins(blocked=[]) == []  # there is no `mcp/` at all
+@pytest.mark.parametrize(
+    "back", ["its file returns", "a file that does not parse", "no mcp/ at all"]
+)
+def test_a_sign_in_that_may_be_wanted_starts_its_month_again(tmp_path, back):
+    server = config_home() / "mcp" / "suno.json"
+    kept = _kept_sign_in(server, "refresh-token-0001")
+    text = server.read_text()
+    server.unlink()
+    month = cleanup.SIGN_IN_KEPT_FOR
+    _prune(after=0)
+    if back == "no mcp/ at all":
+        server.parent.rmdir()
+    else:
+        server.write_text(text if back == "its file returns" else text[:-9])
+    assert _prune(after=month + 60) == []
+    assert list(kept.parent.iterdir()) == [kept]
+
+    server.parent.mkdir(exist_ok=True)
+    server.unlink(missing_ok=True)
+    _prune(after=month + 60)
     assert kept.exists()
 
 

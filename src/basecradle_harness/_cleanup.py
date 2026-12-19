@@ -56,9 +56,9 @@ dead — so no live writer's temp is ever touched. It reaches outside ``$HARNESS
 and only by name: the env file's directory and the top level of the directory MemPalace reads its
 config from (`_mempalace.cli_config_dir`, never the palace beneath it).
 
-**A hosted MCP server's kept sign-in goes a month after its server does** (issue #1123). The harness
-keeps a rotated refresh token per server (``<config home>/mcp-oauth/``, `_mcp_oauth`); one whose
-``mcp/<name>.json`` has been gone for `SIGN_IN_KEPT_FOR` belongs to nothing
+**A hosted MCP server's kept sign-in goes a month after the last config that used it** (issue #1123).
+The harness keeps the live refresh token of each sign-in (``<config home>/mcp-oauth/``,
+`_mcp_oauth`); one that no file in ``mcp/`` has carried for `SIGN_IN_KEPT_FOR` belongs to nothing
 (`prune_orphaned_sign_ins`).
 
 **A refused write fails the run, loudly** (issue #536). The fleet unit sandboxes this sweep to
@@ -99,6 +99,7 @@ from basecradle._exceptions import BaseCradleError, ForbiddenError, NotFoundErro
 
 from basecradle_harness._basecradle import _as_uuid, _client_from_env, _configure_logging
 from basecradle_harness._install import config_home
+from basecradle_harness._mcp import load_mcp_configs_report
 from basecradle_harness._mcp_oauth import STAGED_SUFFIX, STATE_DIR
 from basecradle_harness._mempalace import _CLI_CONFIG_FILE, cli_config_dir
 from basecradle_harness._observability import RED, Rendered, head, kv, last_word
@@ -169,10 +170,13 @@ _ENV_TEMP = re.compile(rf"^{re.escape(TEMP_PREFIX)}.+{re.escape(TEMP_SUFFIX)}$")
 _MEMPALACE_TEMP = re.compile(rf"^\.{re.escape(_CLI_CONFIG_FILE)}\.[0-9a-f]+\.tmp$")
 
 
-#: How long a sign-in outlives its server's config file. Not shorter: a file taken away and put back
-#: carries the provisioned refresh token, which the first renewal spent, so only the kept one can
-#: still sign that server in.
+#: How long a sign-in outlives the last config that used it, counted from the first sweep that found it
+#: unused. Not shorter: a config taken away and put back carries the provisioned refresh token, which
+#: the first renewal spent, so only the kept one can still sign that server in.
 SIGN_IN_KEPT_FOR = 30 * 24 * 60 * 60
+
+#: The empty file beside an unused sign-in whose age is how long it has been unused.
+_UNUSED_SUFFIX = ".unused"
 
 
 @dataclass
@@ -654,29 +658,61 @@ def prune_stranded_temps(
 
 
 def prune_orphaned_sign_ins(*, blocked: list[Path], now: float | None = None) -> list[Path]:
-    """Remove each kept MCP sign-in whose server's config file is gone (issue #1123).
+    """Remove each kept MCP sign-in that no server has used for `SIGN_IN_KEPT_FOR` (issue #1123).
 
-    ``mcp-oauth/<stem>.json`` (and the ``.new`` it is staged as) belongs to ``mcp/<stem>.json``. It is
-    removed only when that file is **known** to be absent and the sign-in was last renewed more than
-    `SIGN_IN_KEPT_FOR` ago; a ``mcp/`` that cannot be looked into, or is not there, keeps them all.
+    A kept sign-in's own age says when it was last renewed, not when it was last wanted, so the first
+    sweep that finds one unused **marks** it, and the month runs from the mark. A sweep that finds it
+    used again takes the mark away, and so does one that cannot tell: no ``mcp/`` at all, or a file in
+    it that does not parse and may be the very one.
     """
     now = time.time() if now is None else now
-    servers = config_home() / "mcp"
-    if not os.path.isdir(servers):
+    folder = config_home() / STATE_DIR
+    entries = {path.name: path for path in _entries(folder)}
+    if not entries:
         return []
+    configs, rejected = load_mcp_configs_report()
+    known = not rejected and os.path.isdir(config_home() / "mcp")
+    used = {config.oauth.state.name for config in configs if config.oauth}
     removed = []
-    for path in _entries(config_home() / STATE_DIR):
-        name = path.name.removesuffix(STAGED_SUFFIX)
-        if not name.endswith(".json") or _present(servers / name):
+    for name in sorted({_sign_in_of(entry) for entry in entries} - {None}):
+        mark = entries.get(name + _UNUSED_SUFFIX)
+        if not known or name in used:
+            if mark is not None:
+                _remove(mark, blocked=blocked)
+            continue
+        if mark is None:
+            mark = folder / (name + _UNUSED_SUFFIX)
+            try:
+                mark.touch(mode=0o600)
+            except OSError as error:
+                _note_blocked(mark, error, blocked=blocked)
             continue
         try:
-            age = now - path.lstat().st_mtime
+            unused_for = now - mark.stat().st_mtime
         except OSError:
             continue  # gone already, or unreadable: nothing to decide
-        if age >= SIGN_IN_KEPT_FOR and _remove(path, blocked=blocked):
-            removed.append(path)
-            _log.info("cleanup: removed the sign-in %s, whose MCP server is gone", path)
+        if unused_for < SIGN_IN_KEPT_FOR:
+            continue
+        # The mark goes last, so a refusal on the way leaves the month already counted.
+        for path in (folder / name, folder / (name + STAGED_SUFFIX), mark):
+            if path.name in entries and not _remove(path, blocked=blocked):
+                break
+            if path.name in entries:
+                removed.append(path)
+        else:
+            _log.info("cleanup: removed the sign-in %s, unused by any MCP server", folder / name)
     return removed
+
+
+#: ``<fingerprint>.json``, and the two names that go with it.
+_SIGN_IN = re.compile(
+    rf"^([0-9a-f]{{64}}\.json)(?:{re.escape(STAGED_SUFFIX)}|{re.escape(_UNUSED_SUFFIX)})?$"
+)
+
+
+def _sign_in_of(entry: str) -> str | None:
+    match = _SIGN_IN.match(entry)
+    return match[1] if match else None
 
 
 def _mempalace_temps() -> list[Path]:

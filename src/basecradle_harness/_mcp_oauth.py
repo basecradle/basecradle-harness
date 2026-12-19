@@ -19,29 +19,37 @@ that was issued a secret ``client_secret`` and ``token_endpoint_auth_method``. `
 to a ``url`` the recorded ``resource`` covers. A server that changes its authorization server, or an
 operator who edits ``url`` to another host, gets a refusal to sign in again and never a credential.
 
-The rotated token (``mcp-oauth/<file stem>.json`` in the config home)
----------------------------------------------------------------------
+The rotated token (``mcp-oauth/<fingerprint>.json`` in the config home)
+-----------------------------------------------------------------------
 An authorization server **must** rotate a public client's refresh token: each use spends it and
 returns the next. So the token in the config file is dead after the first renewal, and an agent that
 kept only that one would work for one wake and be locked out on the next. The live pair is therefore
 kept in a file of the harness's own, never written back into the operator's config, because a
 provisioner that converges its config file would put the dead token back.
 
-- **The state names the sign-in it descends from** (`McpOAuth.fingerprint`). While the config carries
-  that sign-in, the state's newer token is used; a new sign-in in the config replaces it.
+- **The state's name is the sign-in it descends from** (`McpOAuth.fingerprint`). While a config carries
+  that sign-in, whatever the file is called, the state's newer token is used. A new sign-in has a
+  state of its own, so a wake still holding the old one can never write over it.
+- **A state that is there and cannot be read stops the renewal** (`read_state`). It exists only
+  because the provisioned token was spent, and sending that one again ends the whole sign-in: a
+  fault someone can repair would have become a lockout.
 - **One process spends a refresh token at a time**: the directory is locked (`_locked`) across the
   read, the request and the write, because spending it twice is what a server reads as theft, and it
   then revokes the whole sign-in. No lock, no renewal.
-- **The place to keep the new token is opened before the old one is spent**, so a home that cannot be
-  written to is found while the sign-in is still good.
+- **The place to keep the new token is made before the old one is spent**, its disk space included
+  (`_staged`), so a home that cannot be written to, or is full, is found while the sign-in is good.
+- **The new refresh token is kept before anything else in the answer is judged**: a fault in the rest
+  of it costs one wake the server.
 - **A stop cannot land between the two** (`_stop.holding`). A ``SIGKILL`` or a power loss there can:
   the new token was then issued to nobody, and the sign-in has to be made again. Nothing a client
-  does closes that; the window is one request and one file write.
+  does closes that; the window is one request and one file write. A stop that comes in it waits for
+  the answer, so an authorization server slower than the router's grace turns that stop into a kill.
 - **A live access token is reused across wakes**, so a sign-in is renewed once per access token's
   lifetime and not once per wake.
 
 A sign-in that has stopped working never kills a wake: `SignInError` says why, beginning with one of
-three words (``signed out``, ``refused``, ``unreachable``), and the server is absent for that wake.
+three words (``signed out``, ``refused``, ``unreachable``), and the server is absent for that wake. It
+names the command that makes a new sign-in only where that is what helps.
 
 How this differs from the two public runtimes read first (Hermes Agent and OpenClaw)
 ------------------------------------------------------------------------------------
@@ -106,9 +114,15 @@ AUTH_METHODS = ("none", "client_secret_basic", "client_secret_post")
 
 _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
-#: RFC 6749's own alphabet for a token or a secret: printable ASCII. It is also what lets one be
-#: written as a ``NAME=value`` line.
-_VSCHAR = re.compile(r"[\x20-\x7e]+")
+#: What a token is made of: visible ASCII, so one is a legal header value (an HTTP library quotes an
+#: illegal one whole in its error) and a ``NAME=value`` line.
+_TOKEN = re.compile(r"[\x21-\x7e]+")
+
+#: The same for a client's id and secret, where RFC 6749 and real servers allow a space inside.
+_CREDENTIAL = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?")
+
+#: What is reserved on disk before a token is spent: more than any state, so keeping one needs no more.
+_RESERVED = 64 * 1024
 
 _REQUIRED = ("issuer", "resource", "client_id", "refresh_token")
 _KEYS = (*_REQUIRED, "client_secret", "token_endpoint_auth_method")
@@ -119,7 +133,11 @@ class SignInError(Exception):
 
 
 class SignInRefused(SignInError):
-    """The authorization server itself said no: asking again with the same tokens cannot help."""
+    """The authorization server itself said no, with an OAuth error, whose code is `code`."""
+
+    def __init__(self, response: httpx.Response, code: str) -> None:
+        super().__init__(f"refused: the authorization server said {refusal(response)}")
+        self.code = code
 
 
 # --- the config ---------------------------------------------------------------
@@ -129,13 +147,13 @@ class SignInRefused(SignInError):
 class McpOAuth:
     """One server's ``oauth`` block: the sign-in as it was provisioned, and where its state lives.
 
-    `refresh_token` is ``None`` when nobody has signed in. `state` is the file the live pair is kept
-    in. `server` and `url` are the server's own, for what a reason says.
+    `refresh_token` is ``None`` when nobody has signed in. `folder` holds the state of every sign-in,
+    this one's in `state`. `server` and `url` are the server's own, for what a reason says.
     """
 
     server: str
     url: str
-    state: Path
+    folder: Path
     issuer: str = ""
     resource: str = ""
     client_id: str = ""
@@ -145,10 +163,14 @@ class McpOAuth:
 
     @property
     def fingerprint(self) -> str:
-        """Which sign-in this is: a one-way hash, so the state can name it without repeating it."""
+        """Which sign-in this is: a one-way hash, so a file's name can say it without the token."""
         token = self.refresh_token.reveal() if self.refresh_token else ""
         parts = [self.issuer, self.resource, self.client_id, token]
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    @property
+    def state(self) -> Path:
+        return self.folder / f"{self.fingerprint}.json"
 
     @property
     def client(self) -> ClientIdentity:
@@ -159,7 +181,7 @@ class McpOAuth:
         return f"A new sign-in is made with `{COMMAND} sign-in {self.server} {self.url}`."
 
 
-def parse_oauth(value: object, *, server: str, url: str, state: Path) -> McpOAuth:
+def parse_oauth(value: object, *, server: str, url: str, folder: Path) -> McpOAuth:
     """An ``oauth`` block, validated. Anything wrong with it rejects the file, naming what.
 
     An empty string is an absent key, which is how a template renders a secret nobody has provisioned.
@@ -192,7 +214,7 @@ def parse_oauth(value: object, *, server: str, url: str, state: Path) -> McpOAut
     return McpOAuth(
         server=server,
         url=url,
-        state=state,
+        folder=folder,
         issuer=given.get("issuer", ""),
         resource=given.get("resource", ""),
         client_id=given.get("client_id", ""),
@@ -247,6 +269,7 @@ def oauth_http(timeout: float) -> httpx.Client:
     """
     client = httpx.Client(
         timeout=timeout,
+        max_redirects=5,
         headers={"Accept": "application/json", "User-Agent": f"basecradle-harness/{__version__}"},
         event_hooks={"request": [_refuse_insecure], "response": []},
     )
@@ -260,7 +283,7 @@ def send(http: httpx.Client, method: str, url: str, **kwargs: object) -> httpx.R
         return http.request(method, url, **kwargs)  # type: ignore[arg-type]
     except httpx.TimeoutException as error:
         raise SignInError(f"unreachable: {url} did not answer in time") from error
-    except (httpx.HTTPError, httpx.InvalidURL) as error:
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as error:
         raise SignInError(f"unreachable: {url}: {error}") from error
 
 
@@ -280,9 +303,25 @@ def _json_object(response: httpx.Response) -> dict | None:
     return body if isinstance(body, dict) else None
 
 
+def parse_url(url: str) -> httpx.URL:
+    """`url`, or a `SignInError`: a server's document can hold anything where a URL belongs."""
+    try:
+        return httpx.URL(url)
+    except (httpx.InvalidURL, UnicodeError) as error:
+        raise SignInError(f"refused: {url!r} is not a URL: {error}") from error
+
+
+def strings(document: Mapping[str, object], key: str) -> tuple[str, ...] | None:
+    """The list of strings at `key`, or ``None`` when the document has no such list there."""
+    value = document.get(key)
+    if not isinstance(value, list):
+        return None
+    return tuple(item for item in value if isinstance(item, str))
+
+
 def well_known(url: str, suffix: str) -> str:
     """`url` with ``/.well-known/<suffix>`` between its host and its path (RFC 8414, RFC 9728)."""
-    parsed = httpx.URL(url)
+    parsed = parse_url(url)
     path = parsed.path.rstrip("/")
     return str(parsed.copy_with(path=f"/.well-known/{suffix}{path}", query=None, fragment=None))
 
@@ -311,7 +350,7 @@ def authorization_server(http: httpx.Client, issuer: str) -> dict:
             f"refused: the metadata for the authorization server {issuer} names another one, "
             f"{claimed!r}"
         )
-    raise SignInError(f"refused: the authorization server {issuer} publishes no metadata")
+    raise SignInError(f"unreachable: the authorization server {issuer} served no metadata")
 
 
 def endpoint(metadata: Mapping[str, object], key: str) -> str:
@@ -355,22 +394,45 @@ def refusal(response: httpx.Response) -> str:
 def request_tokens(
     http: httpx.Client, url: str, client: ClientIdentity, form: Mapping[str, str]
 ) -> dict:
-    """A token endpoint's answer to `form`, checked to be a bearer token this client can send."""
+    """A token endpoint's answer to `form`; `access_token` then judges the token in it.
+
+    Refused means an OAuth error. Any other failure, a firewall's ``403`` say, is not the
+    authorization server's word about this sign-in, so it is an outage.
+    """
     response = send(http, "POST", url, **client.authenticated(form))
     if response.status_code >= 500 or response.status_code in (408, 429):
         raise SignInError(f"unreachable: {url} answered HTTP {response.status_code}")
     body = _json_object(response)
-    if not response.is_success or (body is not None and "error" in body):
-        raise SignInRefused(f"refused: the authorization server said {refusal(response)}")
-    if body is None or not is_token(body.get("access_token")):
-        raise SignInError(f"refused: {url} answered without an access token")
-    if str(body.get("token_type", "bearer")).lower() != "bearer":
-        raise SignInError(f"refused: {url} issued a {body['token_type']!r} token, not a bearer one")
+    if body is not None and body.get("error"):
+        raise SignInRefused(response, str(body["error"]))
+    if not response.is_success:
+        raise SignInError(f"unreachable: {url} answered HTTP {response.status_code}")
+    if body is None:
+        raise SignInError(f"unreachable: {url} answered with no JSON object")
     return body
 
 
+def access_token(body: Mapping[str, object]) -> str:
+    """The bearer token in a token endpoint's answer, or a `SignInError` saying it has none."""
+    token = body.get("access_token")
+    if not isinstance(token, str) or not is_token(token):
+        raise SignInError(
+            "refused: the authorization server answered without a usable access token"
+        )
+    kind = body.get("token_type") or "bearer"
+    if str(kind).lower() != "bearer":
+        raise SignInError(
+            f"refused: the authorization server issued a {kind!r} token, not a bearer"
+        )
+    return token
+
+
 def is_token(value: object) -> bool:
-    return isinstance(value, str) and _VSCHAR.fullmatch(value) is not None
+    return isinstance(value, str) and _TOKEN.fullmatch(value) is not None
+
+
+def is_credential(value: object) -> bool:
+    return isinstance(value, str) and _CREDENTIAL.fullmatch(value) is not None
 
 
 def revoke_token(
@@ -459,7 +521,7 @@ class SignIn:
         config = self.config
         if config.refresh_token is None:
             raise SignInError(f"signed out: nobody has signed in to it yet. {config.remedy}")
-        with _locked(config.state.parent):
+        with _locked(config.folder):
             self._read()  # under the lock, so a renewal another process just made is the one used
             return self._live(refused) or self._renew()
 
@@ -508,6 +570,8 @@ class SignIn:
                         },
                     )
                 except SignInRefused as error:
+                    if error.code not in ("invalid_grant", "invalid_client"):
+                        raise
                     raise SignInError(
                         f"{error}. The sign-in has ended, or was revoked at the service. "
                         f"{config.remedy}"
@@ -515,16 +579,20 @@ class SignIn:
                 # A server that does not rotate leaves the token out: the one sent is still good.
                 rotated = body.get("refresh_token")
                 refresh = rotated if is_token(rotated) else spent
+                try:
+                    access, fault = access_token(body), None
+                except SignInError as error:
+                    access, fault = None, error  # said once the new refresh token is safe
                 renew_at = _renew_at(asked, body.get("expires_in"))
                 self._pair = _Pair(
                     refresh=_held(config.server, "refresh_token", refresh) or self._pair.refresh,
-                    access=_held(config.server, "access_token", body["access_token"]),
+                    access=_held(config.server, "access_token", access),
                     renew_at=renew_at,
                 )
                 state = {
-                    "sign_in": config.fingerprint,
+                    "server": config.server,
                     "refresh_token": refresh,
-                    "access_token": body["access_token"],
+                    "access_token": access,
                     "renew_at": renew_at,
                 }
                 try:
@@ -539,58 +607,61 @@ class SignIn:
                         str(config.state),
                         error,
                     )
+        if fault is not None:
+            raise fault
         _log.info("MCP server %r: its sign-in was renewed.", config.server)
-        return body["access_token"]
+        assert access is not None
+        return access
 
 
 def _renew_at(asked: float, lifetime: object) -> float | None:
     """When to renew a token that lives `lifetime` seconds from `asked`; ``None`` when none is stated."""
     try:
         seconds = float(lifetime)  # type: ignore[arg-type]  # some servers send it as a string
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return asked + seconds - min(_EARLY, seconds / 10) if 0 < seconds < float("inf") else None
 
 
 def read_state(config: McpOAuth) -> dict:
-    """The state kept for **this** sign-in, or ``{}``: none yet, another sign-in's, or unreadable."""
+    """What is kept for this sign-in; ``{}`` only when there is **no** file, so it was never renewed.
+
+    Anything else raises: see the module for why a state that cannot be read is never passed over.
+    """
+    path = config.state
     try:
-        state = json.loads(config.state.read_text(encoding="utf-8"))
+        state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as error:
-        _log.warning(
-            "MCP server %r: the sign-in kept in %s could not be read (%s); the provisioned one is "
-            "used, which works only if it was never renewed.",
-            config.server,
-            str(config.state),
-            error,
-        )
-        return {}
-    if not isinstance(state, dict) or state.get("sign_in") != config.fingerprint:
-        return {}
-    return state
+    except OSError as error:
+        raise SignInError(f"unreachable: the sign-in kept in {path}: {error}") from error
+    except ValueError as error:
+        raise SignInError(
+            f"signed out: the sign-in kept in {path} is damaged ({error}). {config.remedy}"
+        ) from error
+    if isinstance(state, dict) and (state.get("revoked") or is_token(state.get("refresh_token"))):
+        return state
+    raise SignInError(f"signed out: the file {path} holds no sign-in. {config.remedy}")
 
 
 @contextlib.contextmanager
 def _staged(path: Path) -> Iterator:
-    """Open the place the next state is written **before** anything is spent; yields the writer.
+    """Make the place the next state is written **before** anything is spent; yields the writer.
 
-    Called with the directory locked, so the one staged name has one writer.
+    The space is written and synced too, and `keep` writes over it, so a disk that fills in between
+    does not cost the token. Called with the directory locked, so the one staged name has one writer.
     """
     staged = path.with_name(path.name + STAGED_SUFFIX)
     try:
         descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     except OSError as error:
-        raise SignInError(
-            f"unreachable: a renewed sign-in could not be kept in {path.parent}: {error}"
-        ) from error
+        raise _cannot_keep(path, error) from error
 
     def keep(state: Mapping[str, object]) -> None:
-        with open(descriptor, "w", encoding="utf-8", closefd=False) as handle:
-            json.dump(state, handle)
-            handle.flush()
-            os.fsync(descriptor)
+        raw = json.dumps(state).encode()
+        _write_at_start(descriptor, raw)
+        os.ftruncate(descriptor, len(raw))
+        os.fsync(descriptor)
         os.replace(staged, path)
         folder = os.open(path.parent, os.O_RDONLY)
         try:
@@ -599,11 +670,30 @@ def _staged(path: Path) -> Iterator:
             os.close(folder)
 
     try:
+        try:
+            _write_at_start(descriptor, b" " * _RESERVED)
+            os.fsync(descriptor)
+        except OSError as error:
+            raise _cannot_keep(path, error) from error
         yield keep
     finally:
         os.close(descriptor)
         with contextlib.suppress(OSError):  # it is gone once kept
             staged.unlink()
+
+
+def _cannot_keep(path: Path, error: OSError) -> SignInError:
+    return SignInError(
+        f"unreachable: a renewed sign-in could not be kept in {path.parent}: {error}"
+    )
+
+
+def _write_at_start(descriptor: int, data: bytes) -> None:
+    """Write all of `data` from the file's first byte, over whatever is there."""
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view) :]
 
 
 def revoke(config: McpOAuth, timeout: float) -> bool:
@@ -615,7 +705,7 @@ def revoke(config: McpOAuth, timeout: float) -> bool:
     """
     if config.refresh_token is None:
         raise SignInError("signed out: nobody has signed in to it, so there is nothing to revoke")
-    with _locked(config.state.parent):
+    with _locked(config.folder):
         state = read_state(config)
         if state.get("revoked"):
             return True
@@ -632,15 +722,19 @@ def revoke(config: McpOAuth, timeout: float) -> bool:
                         revoke_token(
                             http, url, config.client, state["access_token"], "access_token"
                         )
-            keep({"sign_in": config.fingerprint, "revoked": True})
+            keep({"server": config.server, "revoked": True})
     return supported
 
 
 def status(config: McpOAuth) -> str:
-    """What is known of a sign-in without asking anyone: ``signed_in``, ``signed_out``, ``revoked``."""
+    """What the files say of a sign-in, asking no one: ``signed_in``, ``signed_out``, ``revoked``, or
+    ``unreadable`` when the kept one is there and cannot be read."""
     if config.refresh_token is None:
         return "signed_out"
-    return "revoked" if read_state(config).get("revoked") else "signed_in"
+    try:
+        return "revoked" if read_state(config).get("revoked") else "signed_in"
+    except SignInError:
+        return "unreadable"
 
 
 class BearerAuth(httpx.Auth):
