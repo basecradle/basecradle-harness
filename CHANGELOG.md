@@ -11,7 +11,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed: the orientation's "Your internals are yours" rule no longer names the environment (issue #1126)
 
-- **An agent shares its own work.** The shipped `initialize.md` listed "environment" among the things an agent never reveals. It meant the file an agent's keys live in, and a strict model read it as the machine it runs on: it ran a command it was asked to run, then refused to post the output. The word is gone, and the bullet now ends: *"What you make and what your commands return is your work, not your internals: share it freely."* Credentials and tokens are still named there, and a publish that carries a credential's value is still refused in code.
+- **An agent shares its own work.** The shipped `initialize.md` listed "environment" among the things an agent never reveals. It meant the file an agent's keys live in, and a strict model read it as the machine it runs on: it ran a command it was asked to run, then refused to post the output. The word is gone, and the bullet now ends: *"What you make and what your commands return is your work, not your internals: share it freely, unless it is one of the things named above."* Credentials and tokens are still named there, and a publish that carries a credential's value is still refused in code.
 - An `initialize.md` nobody edited is refreshed by the next `basecradle-harness-install`, or by the first wake on this version. An edited one is kept, with the new text beside it as `initialize.md.new`.
 - `basecradle-harness-scrub-palace` still recognizes the old wording in a palace mined before 0.114.0.
 
