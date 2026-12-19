@@ -28,6 +28,7 @@ from basecradle_harness import (
     Tool,
     WakeAgent,
     _context,
+    _install,
     _mining,
 )
 from basecradle_harness import _wake as wake_module
@@ -45,6 +46,7 @@ from basecradle_harness._mempalace import (
 from basecradle_harness._messages import Message, ServerToolUse, ToolCall
 from basecradle_harness._mining import (
     _LEGACY_INJECTED_HEADING,
+    _LEGACY_INTERNALS_RULE,
     _LEGACY_SUMMARIZE_INSTRUCTION,
     INJECTED_RECALL_LITERALS,
     MIN_UNIT_CHARS,
@@ -675,6 +677,17 @@ def test_the_scrub_still_knows_the_summarizer_instruction_that_was_actually_mine
     assert classify(_LEGACY_SUMMARIZE_INSTRUCTION)[0] is Verdict.SCRUB
     recap = next(p for p in _LEGACY_SUMMARIZE_INSTRUCTION.split("\n") if "WHAT WAS SAID" in p)
     assert classify(recap)[0] is Verdict.SCRUB
+
+
+def test_the_scrub_still_knows_the_internals_rule_that_was_actually_mined():
+    """Rewording the orientation's bullet (issue #1126) must not orphan a palace polluted before #438."""
+    _mining._reset()
+    live = next(t for t in _mining._charter_texts(_install) if "Your internals are yours" in t)
+    assert _LEGACY_INTERNALS_RULE not in live  # so only the catalog's own copy can name it
+
+    verdict, classes = classify(_LEGACY_INTERNALS_RULE)
+    assert verdict is Verdict.SCRUB
+    assert classes == ("charter",)
 
 
 def test_scope_is_the_agent_not_the_timeline(platform, tmp_path):
