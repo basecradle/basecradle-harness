@@ -26,6 +26,7 @@ from basecradle_harness import (
     GrokGenerateVideoTool,
     PlatformContext,
 )
+from tests._uploads import mock_upload
 from tests.conftest import run_through_engine, tool_lines
 
 BC_URL = "https://basecradle.com"
@@ -155,26 +156,15 @@ def source_asset_response(uuid, content_type="image/png"):
 
 
 def _mock_upload(mock, captured):
-    def upload(request):
-        captured["upload"] = request.content
-        # Echo the posted filename back so the test can assert the extension that was sent.
-        name = _multipart_filename(request.content)
-        captured["filename"] = name
-        return httpx.Response(201, json=asset_response(filename=name, content_type="image/jpeg"))
-
     mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
         return_value=httpx.Response(200, json=_timeline_envelope())
     )
-    mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=upload)
-
-
-def _multipart_filename(body: bytes) -> str:
-    marker = b'filename="'
-    start = body.find(marker)
-    if start == -1:
-        return ""
-    start += len(marker)
-    return body[start : body.find(b'"', start)].decode("ascii", "replace")
+    # Echo the posted filename back so the test can assert the extension that was sent.
+    captured["uploads"] = mock_upload(
+        mock,
+        TIMELINE_UUID,
+        lambda sent: asset_response(filename=sent.filename, content_type="image/jpeg"),
+    )
 
 
 # --- grok_generate_image -----------------------------------------------------
@@ -192,9 +182,9 @@ def test_image_generates_and_posts_with_jpeg_extension_from_sniffed_bytes(image_
     assert sent["prompt"] == "a neon Dallas skyline at dusk"
     assert sent["response_format"] == "b64_json"  # we ask for bytes inline
     assert "aspect_ratio" not in sent and "resolution" not in sent  # omitted when unset
-    assert JPEG_BYTES in captured["upload"]
+    assert captured["uploads"][0].data == JPEG_BYTES
     # The extension follows the *real* bytes (JPEG magic) regardless of any format knob.
-    assert captured["filename"].endswith(".jpg")
+    assert captured["uploads"][0].filename.endswith(".jpg")
     assert "Generated and posted" in result and A_MEDIA in result
 
 
@@ -221,7 +211,7 @@ def test_image_falls_back_to_url_response_and_downloads_it(image_tool):
         _mock_upload(mock, captured)
         result = image_tool.run(prompt="a fox")
 
-    assert JPEG_BYTES in captured["upload"]
+    assert captured["uploads"][0].data == JPEG_BYTES
     assert A_MEDIA in result
 
 
@@ -270,8 +260,9 @@ def test_edit_single_source_sends_image_object_as_base64_data_uri(edit_tool):
     expected = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode("ascii")
     assert sent["image"] == {"type": "image_url", "url": expected}
     assert "images" not in sent
-    assert JPEG_BYTES in captured["upload"]
-    assert captured["filename"].endswith(".jpg")  # extension follows the real (JPEG) bytes
+    assert captured["uploads"][0].data == JPEG_BYTES
+    # The extension follows the real (JPEG) bytes.
+    assert captured["uploads"][0].filename.endswith(".jpg")
     assert "Edited and posted" in result and A_MEDIA in result
 
 
@@ -401,8 +392,8 @@ def test_video_submits_polls_to_done_and_posts_the_clip(video_tool, caplog):
     assert sent["model"] == "grok-imagine-video-1.5"
     assert sent["prompt"] == "a drone shot over the ocean"
     assert sent["duration"] == 6
-    assert MP4_BYTES in captured["upload"]
-    assert captured["filename"].endswith(".mp4")  # sniffed ftyp box → .mp4
+    assert captured["uploads"][0].data == MP4_BYTES
+    assert captured["uploads"][0].filename.endswith(".mp4")  # sniffed ftyp box → .mp4
     assert "Generated and posted" in result and A_MEDIA in result
     # The wait is announced before the first poll (issue #1061).
     assert f"Waiting for xAI video job {REQUEST_ID}: polling every 0s for up to 600s." in (
@@ -496,7 +487,7 @@ def test_image_to_video_needs_no_prompt(video_tool):
     assert sent["image"]["url"].startswith("data:image/png;base64,")
     # With no prompt there is no phrase to name the file from, so it falls back to what the call
     # actually was rather than to an empty name.
-    assert "animated" in captured["filename"]
+    assert "animated" in captured["uploads"][0].filename
     assert "Generated and posted" in result
 
 

@@ -23,6 +23,7 @@ from basecradle_harness._assets import MAX_IMAGE_BYTES, model_sees_images
 from basecradle_harness._idempotency import create_kind
 from basecradle_harness._mcp import McpImageStore
 from basecradle_harness._unspoken import SpeechLedger
+from tests._uploads import mock_upload
 
 BC_URL = "https://basecradle.com"
 FAKE_TOKEN = "bc_uat_KqI8zFxkQ0OZ8vYwT7mWcVtR3nSdLpEa"
@@ -554,36 +555,22 @@ def test_create_by_path_publishes_the_files_own_bytes(client, tmp_path, monkeypa
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        upload = mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
-            return_value=httpx.Response(201, json={"asset": made})
-        )
+        uploads = mock_upload(mock, TIMELINE_UUID, lambda sent: {"asset": made})
         result = tool.run(action="create", path="take.wav", **given)
 
     assert result.startswith(f"Uploaded {name!r}")
-    sent = upload.calls.last.request.content
-    assert data in sent and f'filename="{name}"'.encode() in sent
+    assert [(sent.filename, sent.data) for sent in uploads] == [(name, data)]
 
 
 def test_create_uploads_the_produced_text_as_a_named_file(tool):
-    captured = {}
-
-    def capture(request):
-        captured["body"] = request.content
-        return httpx.Response(
-            201,
-            json={
-                "asset": asset(
-                    uuid=A_TEXT, filename="summary.md", content_type="text/markdown", byte_size=12
-                )
-            },
-        )
+    made = asset(uuid=A_TEXT, filename="summary.md", content_type="text/markdown", byte_size=11)
 
     with respx.mock(assert_all_called=True) as mock:
-        # create resolves the timeline (public path), then POSTs the upload.
+        # create resolves the timeline (public path), then uploads.
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=capture)
+        uploads = mock_upload(mock, TIMELINE_UUID, lambda sent: {"asset": made})
         result = tool.run(
             action="create",
             content="hello peers",
@@ -592,10 +579,12 @@ def test_create_uploads_the_produced_text_as_a_named_file(tool):
         )
 
     assert "Uploaded 'summary.md'" in result
-    # The multipart body carries the produced content and the filename.
-    assert b"hello peers" in captured["body"]
-    assert b"summary.md" in captured["body"]
-    assert b"A short summary" in captured["body"]
+    (sent,) = uploads
+    assert sent.data == b"hello peers"  # the produced content went to storage, whole
+    assert sent.byte_size == len(b"hello peers")
+    assert (sent.filename, sent.description) == ("summary.md", "A short summary")
+    assert "Authorization" in sent.headers  # the platform knows who is asking...
+    assert "Authorization" not in sent.storage_headers  # ...and storage never sees the token
 
 
 def test_create_requires_content_and_filename(tool):
@@ -613,31 +602,19 @@ def _img_tool(client, store, speech=None):
     return t
 
 
-def _capture_upload_mock(mock, *, filename, content_type="image/png"):
-    """Wire the timeline-resolve GET + the assets POST, capturing the multipart body."""
-    captured = {}
-
-    def capture(request):
-        captured["body"] = request.content
-        captured["headers"] = request.headers
-        return httpx.Response(
-            201,
-            json={
-                "asset": asset(
-                    uuid=A_IMG,
-                    filename=filename,
-                    content_type=content_type,
-                    byte_size=len(PNG_BYTES),
-                    url=IMG_URL,
-                )
-            },
-        )
-
+def _capture_upload_mock(mock, *, filename, content_type="image/png", **steps):
+    """Wire the timeline-resolve GET + the upload of one capture, returning what was sent."""
+    made = asset(
+        uuid=A_IMG,
+        filename=filename,
+        content_type=content_type,
+        byte_size=len(PNG_BYTES),
+        url=IMG_URL,
+    )
     mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
         return_value=httpx.Response(200, json=_timeline_envelope())
     )
-    mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=capture)
-    return captured
+    return mock_upload(mock, TIMELINE_UUID, lambda sent: {"asset": made}, **steps)
 
 
 def test_post_image_uploads_a_stashed_capture_by_handle(client):
@@ -647,12 +624,12 @@ def test_post_image_uploads_a_stashed_capture_by_handle(client):
     tool = _img_tool(client, store, speech=speech)
 
     with respx.mock(assert_all_called=True) as mock:
-        captured = _capture_upload_mock(mock, filename="capture.png")
+        uploads = _capture_upload_mock(mock, filename="capture.png")
         result = tool.run(action="post_image", image=handle)
 
     assert "Posted 'capture.png'" in result
-    assert PNG_BYTES in captured["body"]  # the stashed bytes were uploaded
-    assert b"capture.png" in captured["body"]  # a default filename derived from the mime type
+    assert uploads[0].data == PNG_BYTES  # the stashed bytes were uploaded
+    assert uploads[0].filename == "capture.png"  # a default filename derived from the mime type
     # It records a visible act on the timeline (issue #293), like create/generate_image.
     assert speech.acts and speech.acts[-1][0] == "asset"
 
@@ -664,12 +641,12 @@ def test_post_image_defaults_to_the_latest_capture(client):
     tool = _img_tool(client, store)
 
     with respx.mock(assert_all_called=True) as mock:
-        captured = _capture_upload_mock(mock, filename="capture.jpg", content_type="image/jpeg")
+        uploads = _capture_upload_mock(mock, filename="capture.jpg", content_type="image/jpeg")
         result = tool.run(action="post_image")  # no image ref → latest
 
     assert "Posted 'capture.jpg'" in result
-    assert PNG_BYTES in captured["body"]  # the newest capture, not the older one
-    assert b"capture.jpg" in captured["body"]  # jpeg → .jpg default name
+    assert uploads[0].data == PNG_BYTES  # the newest capture, not the older one
+    assert uploads[0].filename == "capture.jpg"  # jpeg → .jpg default name
 
 
 def test_post_image_honors_an_explicit_filename_and_description(client):
@@ -678,11 +655,11 @@ def test_post_image_honors_an_explicit_filename_and_description(client):
     tool = _img_tool(client, store)
 
     with respx.mock(assert_all_called=True) as mock:
-        captured = _capture_upload_mock(mock, filename="homepage.png")
+        uploads = _capture_upload_mock(mock, filename="homepage.png")
         tool.run(action="post_image", filename="homepage.png", description="the landing page")
 
-    assert b"homepage.png" in captured["body"]
-    assert b"the landing page" in captured["body"]
+    assert uploads[0].filename == "homepage.png"
+    assert uploads[0].description == "the landing page"
 
 
 def test_post_image_carries_no_idempotency_key(client):
@@ -694,10 +671,10 @@ def test_post_image_carries_no_idempotency_key(client):
     tool = _img_tool(client, store)
 
     with respx.mock(assert_all_called=True) as mock:
-        captured = _capture_upload_mock(mock, filename="capture.png")
+        uploads = _capture_upload_mock(mock, filename="capture.png")
         tool.run(action="post_image")
 
-    assert "Idempotency-Key" not in captured["headers"]
+    assert "Idempotency-Key" not in uploads[0].headers
     assert create_kind(ToolCall(id="c", name="assets", arguments={"action": "post_image"})) is None
 
 
