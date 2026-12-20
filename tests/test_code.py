@@ -30,6 +30,7 @@ from basecradle_harness import (
     PlatformContext,
     ToolRegistry,
 )
+from tests._uploads import SIGNATURE, mock_upload
 
 BC_URL = "https://basecradle.com"
 FAKE_TOKEN = "bc_uat_KqI8zFxkQ0OZ8vYwT7mWcVtR3nSdLpEa"
@@ -140,34 +141,21 @@ def _timeline_envelope():
 
 
 def _mock_upload(mock, captured):
-    """Mock the timeline asset-create endpoint, capturing every uploaded filename."""
+    """Mock an asset upload, capturing the name of every file whose asset was created."""
 
-    def upload(request):
-        name = _multipart_filename(request.content)
-        captured.append(name)
-        return httpx.Response(
-            201,
-            json=_asset_response(
-                uuid=POSTED_UUID,
-                filename=name,
-                content_type="application/octet-stream",
-                description="x",
-            ),
+    def created(sent):
+        captured.append(sent.filename)
+        return _asset_response(
+            uuid=POSTED_UUID,
+            filename=sent.filename,
+            content_type="application/octet-stream",
+            description="x",
         )
 
     mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
         return_value=httpx.Response(200, json=_timeline_envelope())
     )
-    mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=upload)
-
-
-def _multipart_filename(body: bytes) -> str:
-    marker = b'filename="'
-    start = body.find(marker)
-    if start == -1:
-        return ""
-    start += len(marker)
-    return body[start : body.find(b'"', start)].decode("ascii", "replace")
+    return mock_upload(mock, TIMELINE_UUID, created)
 
 
 @pytest.fixture
@@ -333,20 +321,21 @@ def test_on_reply_is_a_noop_without_a_trace(client):
     assert bridge.on_reply(reply, [reply]) is False
 
 
-def test_on_reply_degrades_gracefully_when_the_platform_upload_fails(client):
+def test_on_reply_degrades_gracefully_when_the_platform_upload_fails(client, caplog):
     # A bridge failure must never break the wake (the memory/dashboard degradation bar).
     bridge = _bridge(client, content_map={"cfile_1": PNG_BYTES})
     reply = _code_reply(code=["x=1"], files=[("cfile_1", "chart.png")])
-    with respx.mock() as mock:
+    with respx.mock(assert_all_called=False) as mock:  # no asset is created
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
-            return_value=httpx.Response(500)
-        )
+        uploads = mock_upload(mock, TIMELINE_UUID, lambda sent: {}, stored=httpx.Response(503))
         cont = bridge.on_reply(reply, [reply])  # does not raise
 
     assert cont is False
+    assert [sent.filename for sent in uploads] == ["code-execution-1.py"]  # it was tried
+    assert "storage answered HTTP 503" in caplog.text  # the log says why...
+    assert SIGNATURE not in caplog.text  # ...and never shows the storage URL, a credential
 
 
 # === The code_attach tool ====================================================

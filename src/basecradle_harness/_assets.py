@@ -962,7 +962,8 @@ def _upload(
 
     The one place the SDK upload contract lives, shared by the assets tool's
     ``create`` and the image generator: an in-memory buffer named so the SDK (and
-    the server) see the filename, streamed straight to the multipart create. No
+    the server) see the filename. The SDK sends its bytes straight to storage, never
+    inside a request to the platform, then creates the asset (issue #1136). No
     temp file — the strongest version of "keep scratch bounded" is no scratch.
 
     `idempotency_key` is passed only by the **assets tool** (issue #297), and its absence
@@ -974,6 +975,10 @@ def _upload(
 
     A file whose bytes, name or description carry a credential's value is refused before anything is
     sent (`_publish`), here so that every uploader is covered by one call.
+
+    A failed upload raises the SDK's own error, whose text is a plain sentence with the reason and
+    never the storage URL (a credential). In a tool call the engine hands the agent that text; the
+    code-execution harvest has no call to fail, and logs it.
     """
     refuse_secrets(data, filename, description, tool="upload", what="this file")
     buffer = io.BytesIO(data)

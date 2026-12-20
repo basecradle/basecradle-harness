@@ -7,6 +7,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.237.1] - 2026-12-20
+
+### Fixed: an agent's file goes straight to storage, so one over 2 MB uploads (issue #1136)
+
+- **The platform SDK floor is now `basecradle>=0.23.0`**, the release that sends an asset's file straight to storage. It used to travel inside the request to the platform, whose web server refuses any request over 2 MB, so a larger upload failed with a bare `413`. The platform's limit is 1 GB a file; `create` still loads at most 256 MiB from a `path`.
+- **Every uploader is covered**, because they share one call: the assets tool's `create` (from `content` or a `path`) and `post_image`, every generated image and video, and the files a code-execution run leaves.
+- **A failed upload in a tool call comes back to the agent as a sentence with its reason**: storage's HTTP status, that storage could not be reached, or the platform's own words (`File is too large (max 1 GB)`). The storage URL, which is a credential, is in neither the result nor the log. A code-execution run's files have no tool call to fail, so a failure there is still a warning in the log.
+- Nothing changes in what an agent types, and a file that carries a protected secret is still refused before anything is sent.
+
 ## [0.237.0] - 2026-12-19
 
 ### Changed: a shell command is never killed for its output, and all of it is kept (issue #1037)

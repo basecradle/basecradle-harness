@@ -279,14 +279,14 @@ wheels = [
 
 [[package]]
 name = "basecradle"
-version = "0.22.0"
+version = "0.23.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/a8/1b4e81428919130594030e51e1eb3ae03600946a3a278ef15e3603b6249b/basecradle-0.22.0.tar.gz", hash = "sha256:2e8019250d871289378433287dfc26bbf6a9c6f20a6431aa4e8501287bec4646", size = 354798, upload-time = "2026-12-04T13:01:49.992Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/7a/6f7172a53bd30fa7cbb2bb54ac5052374a68309f855616704f467944145a/basecradle-0.23.0.tar.gz", hash = "sha256:f8647774e898042fd555c222337ac038f3705ee80e98e37270152fbcfedfa4cb", size = 372573, upload-time = "2026-12-20T08:23:35.593Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a5/14/f14f5bdb13a3f16d7fabe5b8b1e9c793ccbb077c863d343457bc51dde830/basecradle-0.22.0-py3-none-any.whl", hash = "sha256:3bf069e673a81b31db58e53df9d34204f1d52566883aebb8b38b26c90fa81150", size = 69011, upload-time = "2026-12-04T13:01:48.707Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/6a/b137615a089e74bec49d5912d7caea117c38861bd33fb8ea078b7439e7e5/basecradle-0.23.0-py3-none-any.whl", hash = "sha256:ef564e6270be1589ca55876be3c260d9a4ed1fc2079017d76ca60fdf0c82f6ea", size = 77223, upload-time = "2026-12-20T08:23:34.385Z" },
 ]
 
 [[package]]
@@ -340,7 +340,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=2.3.0,<3" },
     { name = "av", specifier = ">=18.1.1,<19" },
-    { name = "basecradle", specifier = ">=0.15.0" },
+    { name = "basecradle", specifier = ">=0.23.0" },
     { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.28.0,<4" },
     { name = "grpcio", marker = "extra == 'xai-sdk'", specifier = ">=1.83.0" },
     { name = "httpx", specifier = ">=0.28" },

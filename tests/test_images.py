@@ -26,6 +26,7 @@ from basecradle_harness import (
     PlatformContext,
     PlatformError,
 )
+from tests._uploads import mock_upload
 from tests.conftest import before_call, run_through_engine, tool_lines
 
 BC_URL = "https://basecradle.com"
@@ -105,48 +106,36 @@ def tool(client):
 
 
 def test_generate_posts_the_image_as_an_asset(tool):
-    captured = {}
-
-    def upload(request):
-        captured["body"] = request.content
-        return httpx.Response(201, json=asset_response())
-
     with respx.mock(assert_all_called=True) as mock:
         gen = mock.post(IMAGES_URL).mock(return_value=httpx.Response(200, json=images_response()))
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=upload)
+        uploads = mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
         result = tool.run(prompt="a red cube on a white table")
 
     # The model named the image model and prompt to the Images API...
     sent = json.loads(gen.calls.last.request.content)
     assert sent["model"] == "gpt-image-2.5-flare"
     assert sent["prompt"] == "a red cube on a white table"
-    # ...the decoded bytes were uploaded as multipart...
-    assert PNG_BYTES in captured["body"]
+    # ...the decoded bytes went to storage, whole...
+    assert [sent.data for sent in uploads] == [PNG_BYTES]
     # ...and the tool reports the new asset (with its uuid) for the model to read.
     assert "Generated and posted" in result
     assert A_IMG in result
 
 
 def test_generate_derives_a_filename_from_the_prompt(tool):
-    captured = {}
-
-    def upload(request):
-        captured["body"] = request.content
-        return httpx.Response(201, json=asset_response())
-
     with respx.mock(assert_all_called=True) as mock:
         mock.post(IMAGES_URL).mock(return_value=httpx.Response(200, json=images_response()))
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=upload)
+        uploads = mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
         tool.run(prompt="A Red Cube!")
 
     # Slugified from the prompt, lowercased, hyphenated, .png extension.
-    assert b"a-red-cube.png" in captured["body"]
+    assert uploads[0].filename == "a-red-cube.png"
 
 
 def test_generate_honors_an_explicit_size(tool):
@@ -155,9 +144,7 @@ def test_generate_honors_an_explicit_size(tool):
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
-            return_value=httpx.Response(201, json=asset_response())
-        )
+        mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
         tool.run(prompt="a landscape", size="1536x1024")
 
     assert json.loads(gen.calls.last.request.content)["size"] == "1536x1024"
@@ -167,23 +154,19 @@ def test_generate_honors_an_explicit_size(tool):
 
 
 def _mock_generate(mock, captured):
-    """Wire the Images generate endpoint + the upload, capturing the uploaded body."""
-
-    def upload(request):
-        captured["upload"] = request.content
-        return httpx.Response(201, json=asset_response())
+    """Wire the Images generate endpoint + the upload, capturing the file uploaded."""
 
     gen = mock.post(IMAGES_URL).mock(return_value=httpx.Response(200, json=images_response()))
     mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
         return_value=httpx.Response(200, json=_timeline_envelope())
     )
-    mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=upload)
+    captured["uploads"] = mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
     return gen
 
 
 @pytest.mark.parametrize(
     "output_format,extension",
-    [("png", b".png"), ("jpeg", b".jpg"), ("webp", b".webp")],
+    [("png", ".png"), ("jpeg", ".jpg"), ("webp", ".webp")],
 )
 def test_generate_output_format_is_passed_and_drives_the_filename(tool, output_format, extension):
     captured = {}
@@ -194,7 +177,7 @@ def test_generate_output_format_is_passed_and_drives_the_filename(tool, output_f
     # The format reaches the Images API...
     assert json.loads(gen.calls.last.request.content)["output_format"] == output_format
     # ...and the posted file's extension follows it (so its content-type does too).
-    assert extension in captured["upload"]
+    assert captured["uploads"][0].filename.endswith(extension)
 
 
 def test_generate_passes_quality_background_and_compression(tool):
@@ -364,9 +347,7 @@ def test_api_key_falls_back_to_env(client, monkeypatch):
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
-            return_value=httpx.Response(201, json=asset_response())
-        )
+        mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
         t.run(prompt="a cat")
     assert gen.calls.last.request.headers["Authorization"] == f"Bearer {FAKE_KEY}"
 
@@ -550,15 +531,11 @@ def _mock_edit_upload(mock, captured):
         captured["edit"] = request.content
         return httpx.Response(200, json=images_response())
 
-    def upload(request):
-        captured["upload"] = request.content
-        return httpx.Response(201, json=asset_response())
-
     mock.post(EDITS_URL).mock(side_effect=edit)
     mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
         return_value=httpx.Response(200, json=_timeline_envelope())
     )
-    mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(side_effect=upload)
+    captured["uploads"] = mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
 
 
 def test_edit_sends_source_bytes_not_a_url_and_posts_the_result(edit_tool):
@@ -651,7 +628,8 @@ def test_edit_output_format_is_passed_and_drives_the_filename(edit_tool):
         edit_tool.run(image=[SOURCE_UUID], prompt="recolor", output_format="jpeg")
 
     assert _form_field(captured["edit"], "output_format") == b"jpeg"
-    assert b".jpg" in captured["upload"]  # posted file's extension follows the format
+    # The posted file's extension follows the format.
+    assert captured["uploads"][0].filename.endswith(".jpg")
 
 
 def test_edit_carries_the_new_quality_tiers_and_transparent_background(edit_tool):
@@ -768,9 +746,7 @@ def test_a_generation_logs_one_tool_line(tool, caplog):
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
-            return_value=httpx.Response(201, json=asset_response())
-        )
+        mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
         with caplog.at_level(logging.INFO, logger="basecradle_harness"):
             run_through_engine(tool, prompt="a red cube on a white table")
 
@@ -797,9 +773,7 @@ def _generate_on_openai(client, caplog, body, *, base_url=OPENAI_IMAGES, model=N
         mock.get(f"{BC_URL}/timelines/{TIMELINE_UUID}").mock(
             return_value=httpx.Response(200, json=_timeline_envelope())
         )
-        mock.post(f"{BC_URL}/timelines/{TIMELINE_UUID}/assets").mock(
-            return_value=httpx.Response(201, json=asset_response())
-        )
+        mock_upload(mock, TIMELINE_UUID, lambda sent: asset_response())
         with caplog.at_level(logging.INFO, logger="basecradle_harness"):
             for _ in range(runs):
                 run_through_engine(tool, prompt="a red cube on a white table")

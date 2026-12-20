@@ -130,7 +130,7 @@ DEFAULT_SIZE = "1024x1024"
 DEFAULT_TIMEOUT = 300.0
 
 #: ``output_format`` → filename extension. The Asset's content-type is inferred from
-#: the filename (the SDK upload carries no explicit type), so the extension is how the
+#: the filename (the SDK takes the upload's type from its name), so the extension is how the
 #: emitted format reaches the platform. png is the default when no format is named.
 _FORMAT_EXTENSIONS = {"png": "png", "jpeg": "jpg", "webp": "webp"}
 
