@@ -61,11 +61,14 @@ Implementation notes
   ``mempalace status`` works by bare name (issue #409) while ``pip install`` never lands in
   the harness. See `_venv` for the decision, and why it is derived from the running
   interpreter rather than configured.
-- **Bounded** — output is read on a background thread into a capped buffer, so a runaway
-  producer (``yes``, ``cat /dev/zero``) can never balloon the harness's memory: past the
-  cap the reader stops, the OS pipe fills, and the command is killed. A timed-out or
-  cap-exceeded command is killed by its **process group** (`start_new_session=True`), so
-  its children die with it — not just ``bash``.
+- **Never killed for its output** (issue #1037) — a background thread reads until the command
+  closes its output, however much that is, so the timeout is the only thing that stops a runaway
+  (``yes``, ``cat /dev/zero``) and a command that exits by itself always reports its exit code. A
+  timed-out command is killed by its **process group** (`start_new_session=True`), so its children
+  die with it — not just ``bash``.
+- **Bounded in memory, whole on disk** — past `MAX_OUTPUT` the result is the start and the end
+  around one marker, and the bytes go to a file as they arrive (`_Output`), never into a growing
+  buffer. The file is the agent's own: nothing in it is redacted or scanned.
 - **Stateless (v1)** — each call is a fresh shell, so cwd, environment, and shell
   functions do **not** persist across calls (cwd defaults to ``workdir`` or the OS user's
   home each time). Persistent cwd is a possible later enhancement, not v1.
@@ -73,11 +76,21 @@ Implementation notes
 
 from __future__ import annotations
 
+import codecs
+import io
+import locale
 import os
+import re
 import signal
+import stat
 import subprocess
+import tempfile
 import threading
+import time
+from collections.abc import Iterable
+from pathlib import Path
 
+from basecradle_harness._memory import DEFAULT_DIRNAME
 from basecradle_harness._observability import tool_cut, tool_failed
 from basecradle_harness._policy import SHELL
 from basecradle_harness._tools import Tool
@@ -89,10 +102,29 @@ from basecradle_harness._venv import path_preamble, spawn_env
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 
-# The largest command output (characters) handed back to the model; a longer result is
-# truncated at this cap with an explicit marker — never a silent cut. The reader stops
-# reading once it passes the cap, so this bounds *memory*, not just the returned string.
+# The largest command output (characters) handed back to the model. A longer one is shown as its
+# start and its end around one marker that says what was left out and where the whole of it is.
 MAX_OUTPUT = 30_000
+
+# How much of `MAX_OUTPUT` goes to the start, in percent; the end gets the rest. The end gets more
+# because that is where a command says how it went (the error it died on, the summary line), and the
+# start gets a real share because a build's first error is the one that caused the others. Hermes
+# splits its terminal output the same way.
+HEAD_PERCENT = 40
+
+# The most (bytes) of one command's output that is saved to a file. A runaway writes until its
+# timeout, so without this it would fill the disk. Claude Code and OpenClaw both stop here too.
+MAX_SAVED = 64 * 1024 * 1024
+
+# Where a long output is saved when the agent's home has no `~/scratch`, and how long (seconds) it is
+# kept there. `~/scratch` has its own expiry; nothing expires this directory, so the harness does: the
+# tool at every command, and `basecradle-harness-cleanup --sweep`, which reaches an agent that has
+# stopped running commands.
+OUTPUT_DIRNAME = "shell-output"
+OUTPUT_KEPT_DAYS = 7
+
+# A saved output's name: `shell-output-<UTC time>-<random>.txt`. The expiry removes nothing else.
+_SAVED_NAME = re.compile(r"^shell-output-\d{8}T\d{6}Z-\w+\.txt$")
 
 # How long (seconds) to wait after killing a command's process group while draining its
 # output / reaping it. Bounds the rare case of a detached grandchild that escaped the
@@ -156,8 +188,8 @@ class ShellTool(Tool):
             Clamped into ``[1, max_timeout]`` so a misconfiguration cannot disable the
             guard or make every command read as instantly timed-out.
         max_timeout: The hard ceiling a caller-supplied timeout is clamped to.
-        max_output: The character cap on returned output (and on what is read into
-            memory) before truncation.
+        max_output: The most characters of output shown in the result. A longer output is cut
+            in the middle and saved whole to a file.
         drain_timeout: How long to wait when draining/reaping a killed command.
     """
 
@@ -172,8 +204,10 @@ class ShellTool(Tool):
         "shell syntax works (pipes, redirects, '&&', globs). There is no TTY, so "
         "interactive programs (vim, top, an ssh password prompt) will not work — pass "
         "everything on the command line. Each call is a fresh shell: the working directory "
-        "and environment do NOT carry over between calls. Output is captured and very long "
-        "output is truncated."
+        "and environment do NOT carry over between calls. A command is never stopped for how "
+        "much it prints, only by its timeout. Long output is cut in the middle: you get its "
+        "start and its end, and the full text is saved to a file whose path is in the result. "
+        "So piping through 'head' or 'tail' only to shorten the output is unnecessary."
     )
     parameters = {
         "type": "object",
@@ -237,8 +271,9 @@ class ShellTool(Tool):
         A non-zero exit is *reported* (in the ``[exit code: N]`` footer), never raised —
         a failing command is a normal result the model reads and reacts to, not a tool
         error. A command that outruns its timeout is killed by its process group (children
-        included) and reported as such. One that writes more than the output cap returns its
-        head, marked as cut, and is killed when it is still writing (``outcome=ok cut_at=<cap>``).
+        included) and reported as such. One that writes more than the output cap runs on like
+        any other; its result is the start and the end of the output, and the file that holds all
+        of it (``outcome=ok cut_at=<cap>``).
         """
         # Defense-in-depth privilege backstop: even a tool constructed and invoked
         # directly (bypassing the registry's load-time refusal) must never hand the
@@ -257,6 +292,7 @@ class ShellTool(Tool):
                 reason="invalid_arguments" if workdir else "config:workdir_missing",
             )
         seconds = self._resolve_timeout(timeout)
+        _expire_outputs()
 
         try:
             proc = subprocess.Popen(
@@ -265,49 +301,49 @@ class ShellTool(Tool):
                 env=spawn_env(os.environ),  # only the harness's own commands, first (issue #969)
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,  # merge stderr into stdout, preserving interleaving
-                text=True,
-                errors="replace",  # binary output must not crash the tool
+                bufsize=0,  # bytes as they come: the file holds what the command wrote
                 start_new_session=True,  # own process group so a timeout kills children too
             )
         except OSError as exc:
             return tool_failed(f"Couldn't start a shell: {exc}", reason="exception")
 
-        # Read output on a background thread so we can bound BOTH how long we wait (the
-        # timeout) and how much we buffer (the output cap) — `communicate()` can do
-        # neither, and would OOM the harness on a flooding producer.
-        pump = _OutputPump(proc.stdout, self._max_output)
-        reader = threading.Thread(target=pump.run, daemon=True)
+        # Both must happen before the one deadline: the output ends, and the command exits. Neither
+        # implies the other (a command can close its output and work on, or exit and leave something
+        # in the background still holding it), and how much was written decides nothing.
+        deadline = time.monotonic() + seconds
+        output = _Output(proc.stdout, self._max_output)
+        reader = threading.Thread(target=output.read, daemon=True)
         reader.start()
         reader.join(seconds)
-
-        if reader.is_alive():
-            # Ran past the timeout without finishing or hitting the output cap → kill it.
+        held = reader.is_alive()
+        exited = _exits_by(
+            proc, deadline
+        )  # asked before any kill, so the code is the command's own
+        timed_out = held or not exited
+        if timed_out:
             _kill_group(proc)
             reader.join(self._drain_timeout)  # bounded: an escaped grandchild can't hang us
             self._reap(proc)
+        escaped = reader.is_alive()
+        output.finish()
+
+        status = []
+        if exited:
+            status.append(f"[exit code: {proc.returncode}]")
+        if timed_out:
+            status.append(_timeout_line(seconds, exited=exited, escaped=escaped))
+        # A nonzero exit is the command's answer, which the tool delivered: `outcome=ok`, never a
+        # tool failure. So is a long output, which adds only `cut_at=` (issue #892).
+        result = self._format(output, status)
+        if output.cut:
+            result = tool_cut(result, at=self._max_output)
+        if timed_out:
             return tool_failed(
-                self._format(pump.text(), timed_out=seconds),
+                result,
                 reason="timeout",
                 error=f"the command ran past its {seconds}s timeout and was killed",
             )
-
-        # Past the output cap the agent still gets the head, marked as cut and at what size, and the
-        # line stays `ok` with `cut_at=` (issue #892): the work was done and what came back is usable,
-        # and `degraded` would page a person. Whether the command was still running (killed, since
-        # nothing reads the pipe any more and the kill is what keeps a flood from holding the box
-        # until the timeout) or had already
-        # exited is a race between it and the reader, so both are the one verdict. (A background child
-        # left writing by a shell that exited is not killed here; that is unchanged.)
-        if pump.capped and proc.poll() is None:
-            _kill_group(proc)
-            self._reap(proc)
-            return tool_cut(self._format(pump.text(), over_cap=True), at=self._max_output)
-
-        # Finished on its own. A nonzero exit is the command's answer, which the tool delivered:
-        # `outcome=ok`, never a tool failure.
-        self._reap(proc)
-        result = self._format(pump.text(), returncode=proc.returncode)
-        return tool_cut(result, at=self._max_output) if pump.capped else result
+        return result
 
     def _resolve_timeout(self, timeout: int | None) -> int:
         """The effective timeout: the (clamped) default when unset/invalid, else clamped."""
@@ -320,90 +356,221 @@ class ShellTool(Tool):
         return max(1, min(seconds, self._max_timeout))
 
     def _reap(self, proc: subprocess.Popen) -> None:
-        """Wait for a finished-or-just-killed process, bounding the wait so it can't hang.
-
-        The process has either exited on its own or just been process-group-killed, so
-        this returns promptly; the bound only covers a pathological child that closed
-        stdout yet lingers. A second kill + short wait is the last resort.
-        """
+        """Wait for a just-killed process, bounding the wait so it can't hang the turn."""
         try:
             proc.wait(timeout=self._drain_timeout)
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
-            try:
-                proc.wait(timeout=self._drain_timeout)
-            except subprocess.TimeoutExpired:
-                pass  # give up rather than block the turn; the child is a daemon's problem now
+            pass  # give up rather than block the turn: SIGKILL is pending on a stuck syscall
 
-    def _format(
-        self,
-        output: str,
-        *,
-        returncode: int | None = None,
-        timed_out: int | None = None,
-        over_cap: bool = False,
-    ) -> str:
-        """Assemble the model-readable result: capped output + a one-line status footer."""
-        body, truncated = self._cap(output or "")
-        body = body.rstrip()  # drop the command's trailing newline so the footer sits flush
-        lines = [body] if body else ["(no output)"]
-        if over_cap:
-            lines.append(
-                f"[output cut at {self._max_output} characters: the command was still writing "
-                "past the limit and was killed]"
-            )
-        else:
-            if truncated:
-                lines.append(f"[output cut at {self._max_output} characters]")
-            if timed_out is not None:
-                lines.append(f"[timed out after {timed_out}s and was killed]")
-            else:
-                lines.append(f"[exit code: {returncode}]")
-        return "\n".join(lines)
+    def _format(self, output: _Output, status: list[str]) -> str:
+        """Assemble the model-readable result: the output, then one status line per fact.
 
-    def _cap(self, output: str) -> tuple[str, bool]:
-        """Truncate output to the cap; report whether anything was cut."""
-        if len(output) <= self._max_output:
-            return output, False
-        return output[: self._max_output], True
+        A cut output's file is named twice: in the marker, and again at the foot. The transcript
+        keeps only the start and the last few hundred characters of a long result
+        (`_session._elide`), so the marker in the middle is gone by the next wake and the foot is
+        what still says where the whole output is.
+        """
+        lines = [output.text().rstrip() or "(no output)"]
+        if output.path is not None:
+            lines.append(f"[saved output: {output.path}]")
+        return "\n".join([*lines, *status])
 
 
-class _OutputPump:
-    """Read a process's stdout into a bounded buffer on a background thread.
+def _timeout_line(seconds: int, *, exited: bool, escaped: bool) -> str:
+    """What the timeout found: the command, or only something it left running on its output."""
+    if not exited:
+        return f"[timed out after {seconds}s and was killed]"
+    left = "the command had exited, but a process it left running still held its output"
+    if escaped:
+        return f"[timed out after {seconds}s: {left}, and may still be running]"
+    return f"[timed out after {seconds}s: {left}, and was killed]"
 
-    Reads in chunks and stops once it has passed `cap` characters — recording `capped` —
-    so a runaway producer (``yes``, ``cat /dev/zero``) can never balloon the harness's
-    memory: past the cap it stops reading, the OS pipe buffer fills, and the child blocks
-    on write until it is killed. A command that finishes at or under the cap is read to
-    EOF as normal. Runs on a daemon thread; a `read` interrupted by the stream closing
-    (a killed process) just ends the pump.
+
+class _Output:
+    """A command's output: the start and the end in memory, and all of it in a file once it is long.
+
+    `read` runs on a daemon thread and reads until the command closes its output. What it holds is
+    bounded whatever the command writes: at most `cap` characters of text (plus as much again of the
+    end, between trims), and the raw bytes only until there are more than `cap` characters, when
+    they move to the file (`_save`). **Nothing that goes wrong with the file touches the command**:
+    the reading goes on, and the marker says the output could not be saved.
+
+    `finish` ends it from the calling thread. After it the object no longer changes, even if the
+    reader is still blocked on a pipe that a process outside the killed group holds open.
     """
 
-    _CHUNK = 8192
+    _CHUNK = 65_536
 
     def __init__(self, stream, cap: int) -> None:
         self._stream = stream
         self._cap = cap
-        self._chunks: list[str] = []
-        self.capped = False
+        self._head_size = cap * HEAD_PERCENT // 100
+        self._tail_size = cap - self._head_size
+        # What `Popen(text=True, errors="replace")` would decode with: undecodable bytes are
+        # replaced, never fatal, and a progress bar's bare ``\r`` reads as a line.
+        decoder = codecs.getincrementaldecoder(locale.getpreferredencoding(False))("replace")
+        self._decoder = io.IncrementalNewlineDecoder(decoder, translate=True)
+        self._lock = threading.Lock()
+        self._finished = False
+        self._head = ""
+        self._tail: list[str] = []
+        self._tail_length = 0
+        self._raw = bytearray()  # every byte so far, until the output is long enough for a file
+        self._file: io.BufferedWriter | None = None
+        self._saved = 0
+        self._dropped = False  # the file is at `MAX_SAVED` and there was more
+        self._unsaved: str | None = None  # why there is no file
+        self._in_scratch = False
+        self.total = 0
+        self.path: Path | None = None
 
-    def run(self) -> None:
-        total = 0
+    @property
+    def cut(self) -> bool:
+        """Was there more than the result can show?"""
+        return self.total > self._cap
+
+    def read(self) -> None:
         try:
-            while True:
-                chunk = self._stream.read(self._CHUNK)
-                if not chunk:
-                    return  # EOF: the process closed stdout
-                self._chunks.append(chunk)
-                total += len(chunk)
-                if total > self._cap:
-                    self.capped = True
-                    return  # stop reading; leave the rest in the pipe (throttles the child)
+            while data := self._stream.read(self._CHUNK):
+                with self._lock:
+                    if self._finished:
+                        return
+                    self._take(data, self._decoder.decode(data))
         except (ValueError, OSError):
-            return  # the stream was closed under us (killed process) — stop
+            pass  # the stream went away under us
+        finally:
+            self._stream.close()  # a process that outlived the kill gets SIGPIPE, not a full pipe
+
+    def finish(self) -> None:
+        with self._lock:
+            self._finished = True
+            self._take(b"", self._decoder.decode(b"", True))
+            if self._file is not None:
+                try:
+                    self._file.close()
+                except OSError as error:
+                    self._abandon(error)
 
     def text(self) -> str:
-        return "".join(self._chunks)
+        """The whole output, or its start and its end around the marker."""
+        tail = "".join(self._tail)
+        if not self.cut:
+            return self._head + tail
+        return f"{self._head}\n{self._marker()}\n{tail[-self._tail_size :]}"
+
+    def _marker(self) -> str:
+        left_out = f"{self.total - self._cap:,} of {self.total:,} characters left out here"
+        if self.path is None:
+            return f"[output cut: {left_out}. The full output could not be saved: {self._unsaved}]"
+        where = f"saved in your scratch folder: {self.path}"
+        if not self._in_scratch:
+            where = f"saved, and deleted after {OUTPUT_KEPT_DAYS} days: {self.path}"
+        if self._dropped:
+            size = MAX_SAVED // (1024 * 1024)
+            return (
+                f"[output cut: {left_out}. Only the first {size} MiB of the output was kept, and "
+                f"the rest was dropped. What was kept is {where}]"
+            )
+        return f"[output cut: {left_out}. The full output is {where}]"
+
+    def _take(self, data: bytes, text: str) -> None:
+        self.total += len(text)
+        room = self._head_size - len(self._head)
+        self._head += text[:room]
+        if rest := text[room:]:
+            self._tail.append(rest)
+            self._tail_length += len(rest)
+            if self._tail_length > 2 * self._tail_size:  # trimmed at twice its size, not each time
+                self._tail = ["".join(self._tail)[-self._tail_size :]]
+                self._tail_length = self._tail_size
+        self._save(data)
+
+    def _save(self, data: bytes) -> None:
+        if self._file is None:
+            if self.path is not None or self._unsaved is not None:
+                return
+            self._raw += data
+            if not self.cut:
+                return
+            data, self._raw = bytes(self._raw), bytearray()
+        try:
+            if self._file is None:
+                self._open()
+            room = MAX_SAVED - self._saved
+            self._dropped = self._dropped or len(data) > room
+            self._saved += self._file.write(data[:room])
+        except OSError as error:
+            self._abandon(error)
+
+    def _open(self) -> None:
+        """Create the file: exclusively, mode 600, as the agent's own user (`mkstemp` is all three)."""
+        folder = Path(_home(), "scratch")
+        self._in_scratch = folder.is_dir()
+        if not self._in_scratch:
+            folder = _kept_folder()
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        now = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        handle, name = tempfile.mkstemp(dir=folder, prefix=f"shell-output-{now}-", suffix=".txt")
+        self.path = Path(name)
+        self._file = os.fdopen(handle, "wb")
+
+    def _abandon(self, error: OSError) -> None:
+        """Give the file up, and take what was written with it: a full disk needs the room back."""
+        self._unsaved = error.strerror or str(error)
+        file, self._file = self._file, None
+        path, self.path = self.path, None
+        for undo in (file and file.close, path and path.unlink):
+            try:
+                if undo:
+                    undo()
+            except OSError:
+                pass
+
+
+def _home() -> str:
+    return os.path.expanduser("~")
+
+
+def _kept_folder() -> Path:
+    """Where a long output goes when there is no ``~/scratch``: under the agent's own harness home."""
+    root = os.environ.get("HARNESS_HOME") or Path(_home(), DEFAULT_DIRNAME)
+    return Path(root, OUTPUT_DIRNAME).absolute()
+
+
+def _expire_outputs() -> None:
+    """Remove this tool's expired files from the kept folder; no command ever fails for it."""
+    try:
+        for path in expired_outputs(_kept_folder().iterdir()):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass  # nothing was ever saved there, or it is refused: the sweep is what reports that
+
+
+def expired_outputs(paths: Iterable[Path], *, now: float | None = None) -> list[Path]:
+    """Which of ``paths`` this tool saved more than `OUTPUT_KEPT_DAYS` ago, by name and age.
+
+    Never asked about ``~/scratch``, which expires by its own rule.
+    """
+    oldest = (time.time() if now is None else now) - OUTPUT_KEPT_DAYS * 24 * 60 * 60
+    expired = []
+    for path in paths:
+        if _SAVED_NAME.match(path.name):
+            try:
+                status = path.lstat()
+            except OSError:
+                continue  # gone already
+            if stat.S_ISREG(status.st_mode) and status.st_mtime < oldest:
+                expired.append(path)
+    return expired
+
+
+def _exits_by(proc: subprocess.Popen, deadline: float) -> bool:
+    """Wait for the command to exit, until ``deadline`` (`time.monotonic`)."""
+    try:
+        proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def _kill_group(proc: subprocess.Popen) -> None:

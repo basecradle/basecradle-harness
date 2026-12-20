@@ -198,16 +198,11 @@ def test_a_target_is_never_written_when_the_run_succeeds(caplog):
     assert not warned
 
 
-@pytest.mark.parametrize("command", ["yes", "printf 'abcdefghijklmnop'"])
-def test_past_the_output_cap_the_agent_gets_the_head_and_the_line_says_it_was_cut(caplog, command):
-    """Past the shell output limit the agent gets the head, told it was cut and at what size, and
-    the line is `ok` with `cut_at` (issue #892) — never `degraded`, which pages a person. `yes` is
-    still writing and is killed; the `printf` has usually exited by the time the reader stops — a
-    race, so both are the one line."""
-    shell = ShellTool(max_output=10, drain_timeout=2)
-    result, line, warned = _run(shell, caplog, command=command, timeout=30)
-    assert result.startswith(("y\ny\ny\ny\ny", "abcdefghij"))
-    assert "[output cut at 10 characters" in result
+def test_past_the_output_cap_the_line_is_ok_and_says_where_it_was_cut(caplog):
+    """A long output is the command's work done: `ok` with `cut_at` (issue #892), never `degraded`,
+    which pages a person."""
+    result, line, warned = _run(ShellTool(max_output=10), caplog, command="printf abcdefghijklmnop")
+    assert result.startswith("abcd\n[output cut: 6 of 16 characters left out here.")
     assert before_call(line).endswith(" outcome=ok cut_at=10") and "reason=" not in line
     assert not warned  # nothing failed
 

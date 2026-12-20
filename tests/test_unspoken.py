@@ -426,6 +426,7 @@ def _model_facing_strings():
 
     from basecradle_harness import (
         AssetsTool,
+        ShellTool,
         _arguments,
         _brain_check,
         _mempalace,
@@ -476,6 +477,8 @@ def _model_facing_strings():
     return {
         "initialize.md": prompt_text("initialize.md") or "",
         "test message notice": TEST_NOTICE,
+        "shell description": ShellTool.description,
+        "shell, output cut": ShellTool(max_output=10).run(command="printf abcdefghijklmnop"),
         "publish refused": str(PublishRefused("this message", "AI_API_KEY")),
         "publish refused, re-issued": PublishRefused("this message", "AI_API_KEY").reissued(),
         "harvest, refused": _refused_note(["executed source: refused"]),

@@ -1190,7 +1190,7 @@ def answered_cut_and_targeted_tools(router, **_):
         engine._run_tool("web_fetch", {"url": "https://example.com/guessed"})
     with patch.object(socket, "getaddrinfo", no_such_name):
         engine._run_tool("web_fetch", {"url": "https://no-such-host.example/"})
-    engine._run_tool("shell", {"command": "yes", "timeout": 30})
+    engine._run_tool("shell", {"command": "printf abcdefghijklmnop"})
     engine._run_tool("messages", {"action": "read", "uuid": MISSING_MESSAGE})
 
 
@@ -1572,7 +1572,7 @@ def test_an_answer_is_not_a_tool_error_and_carries_its_status(rendered):
 
 
 def test_a_cut_shell_output_is_ok_and_says_where_it_was_cut(rendered):
-    """Issue #892, change 4: past the output cap the work was done and the agent got the head, so
+    """Issue #892, change 4: past the output cap the work was done and the agent got both ends, so
     the line is `ok` with `cut_at` — never `degraded`, which pages @origin through the NOC's *Tool
     Outcome Degraded* — and nothing failed, so there is no WARNING."""
     (shell,) = _tool_ends(rendered, "answered_cut_and_targeted_tools", "shell")

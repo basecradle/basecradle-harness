@@ -488,6 +488,10 @@ Rails change; we don't consume `timeline.deleted`.
   beside it, and removes it once the mark is `SIGN_IN_KEPT_FOR` (30 days) old. The file's own age is
   never read: it says when the sign-in was last renewed. A sweep that finds it used again, or cannot
   tell (no `mcp/`, or a file there that does not parse), removes the mark.
+- **Long shell outputs (issue #1037).** `prune_shell_outputs` removes what the shell tool saved in
+  `$HARNESS_HOME/shell-output/` more than `OUTPUT_KEPT_DAYS` (7) ago, matched by the tool's own file
+  name. The tool saves there only when the agent's home has no `~/scratch`, and expires the same
+  files itself at every command; the sweep reaches an agent that has stopped running any.
 
 **Boundary:** the schedule unit lives in `deploy/` (captain authors it); the **NOC deploys it**
 (sole deployer) per agent, scoped to that agent's `$HARNESS_HOME` + `BASECRADLE_TOKEN`. Live

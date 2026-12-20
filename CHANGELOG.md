@@ -7,6 +7,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.237.0] - 2026-12-19
+
+### Changed: a shell command is never killed for its output, and all of it is kept (issue #1037)
+
+- **A command that prints past 30,000 characters runs on.** It used to be killed there: an install, a build, an encode that prints progress. Now only its timeout stops a command, so a runaway (`yes`) runs until then, in bounded memory.
+- **The real exit code, always, when the command exited by itself.** One that had finished writing and was about to exit was, by a race, sometimes reported as killed with no exit code. How much was written no longer decides anything, so there is nothing to race.
+- **The agent sees the start and the end**, 40% and 60% of the same 30,000 characters, around one marker with how many characters were left out, of how many. It used to see only the start.
+- **The full output is saved to a file and the agent is given its path**: in `~/scratch` where the agent's home has one, otherwise in `$HARNESS_HOME/shell-output/`, where the tool and `basecradle-harness-cleanup --sweep` delete it after 7 days. Mode `0600`, the bytes as written, at most 64 MiB. A file that cannot be written costs the file, never the command. The path is also on a line at the foot of the result, which is the part a later wake still has.
+- **A timed-out command gets the same**: both ends, the marker, the file, and the line that says it timed out. Its `tool end` line can carry `cut_at=` beside `reason=timeout`.
+- **A command that closes its output and works on is waited for** until its timeout. It was killed 10 seconds after closing it.
+- **A command that exits and leaves something running on its output** still ends at the timeout, and now reports the code it exited with.
+- The `shell` tool's description says so, and that piping through `head` or `tail` only to shorten output is unnecessary.
+
 ## [0.236.1] - 2026-12-19
 
 ### Changed: the orientation's "Your internals are yours" rule no longer names the environment (issue #1126)
