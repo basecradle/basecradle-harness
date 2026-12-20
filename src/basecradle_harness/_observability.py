@@ -1639,8 +1639,8 @@ def log_tool(
     #892). ``target`` is what the call asked the platform for, ``(kind, identifier)``, recorded by
     `tool_target`; it rides a failed run's line only, as ``target=<kind>:<identifier>`` beside
     ``error``, because it is the half of a failure's explanation the error text does not carry. ``cut_at`` is the
-    length, in characters, a result was cut at, recorded by `tool_cut`: the work was done and the
-    agent got the head, so the line stays ``outcome=ok`` and the cut is still countable.
+    length, in characters, a result was cut at, recorded by `tool_cut`: a cut is
+    not a failure, so it leaves ``outcome`` alone and is still countable.
 
     ``call`` is the use's, from the `tool start` its `tool_use` block wrote (issue #1102). A use
     nothing was seen to start stands alone with a fresh one (`new_call`): a tool the vendor ran inside
@@ -2085,11 +2085,11 @@ def tool_failed(
 
 
 def tool_cut(text: str, *, at: int) -> str:
-    """Record that the running tool's result was cut at ``at`` characters, and hand back ``text``.
+    """Record that the running tool's result was cut to ``at`` characters, and hand back ``text``.
 
-    The work was done and the agent got the head, marked as cut, so the line stays ``outcome=ok``
-    and carries ``cut_at=<at>`` (issue #892): a long shell output is countable, and it is not a
-    shortfall a person should be paged for, which is what ``degraded`` means to the fleet's alerts.
+    The line carries ``cut_at=<at>`` and its outcome is untouched (issue #892): a long shell output
+    is countable, and it is not a shortfall a person should be paged for, which is what ``degraded``
+    means to the fleet's alerts.
     ``text`` is returned unchanged. A no-op outside a tool run.
     """
     meter = _METER.get()

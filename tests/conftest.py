@@ -22,7 +22,7 @@ import respx
 import respx.mocks
 from respx.mocks import HTTPCoreMocker
 
-from basecradle_harness import OpenAIProvider, _mempalace, _mining, _openai, _venv
+from basecradle_harness import OpenAIProvider, _mempalace, _mining, _openai, _shell, _venv
 from basecradle_harness._memory_provider import PALACE_PATH_VARS
 from tests._palace_results import got
 
@@ -467,6 +467,19 @@ def _isolated_commands_dir(tmp_path_factory, monkeypatch):
     _venv._reset()
     yield
     _venv._reset()
+
+
+@pytest.fixture(autouse=True)
+def shell_home(tmp_path_factory, monkeypatch):
+    """The home the `shell` tool saves long output in: a temp one, with a ``scratch`` folder.
+
+    Any test that runs a command past the output cap saves a file, and without this it would be
+    saved in the home of whoever runs the suite.
+    """
+    home = tmp_path_factory.mktemp("shell-home")
+    (home / "scratch").mkdir()
+    monkeypatch.setattr(_shell, "_home", lambda: str(home))
+    return home
 
 
 @pytest.fixture(autouse=True)

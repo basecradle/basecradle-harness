@@ -61,6 +61,10 @@ The harness keeps the live refresh token of each sign-in (``<config home>/mcp-oa
 `_mcp_oauth`); one that no file in ``mcp/`` has carried for `SIGN_IN_KEPT_FOR` belongs to nothing
 (`prune_orphaned_sign_ins`).
 
+**A long shell output saved under ``$HARNESS_HOME`` goes after a week** (issue #1037). The shell tool
+saves one there only where the agent's home has no ``~/scratch``, and expires them itself at every
+command; this reaches the ones of an agent that has stopped running any (`prune_shell_outputs`).
+
 **A refused write fails the run, loudly** (issue #536). The fleet unit sandboxes this sweep to
 exactly the places it writes — ``ProtectHome=read-only`` plus a ``ReadWritePaths`` for each, so
 the OS enforces the founder's boundary that an agent's own property in its home is never ours to
@@ -103,6 +107,7 @@ from basecradle_harness._mcp import load_mcp_configs_report
 from basecradle_harness._mcp_oauth import STAGED_SUFFIX, STATE_DIR
 from basecradle_harness._mempalace import _CLI_CONFIG_FILE, cli_config_dir
 from basecradle_harness._observability import RED, Rendered, head, kv, last_word
+from basecradle_harness._shell import OUTPUT_DIRNAME, expired_outputs
 from basecradle_harness._token import TEMP_PREFIX, TEMP_SUFFIX
 from basecradle_harness._version import __version__
 from basecradle_harness._wake import (
@@ -711,6 +716,16 @@ def prune_orphaned_sign_ins(*, blocked: list[Path], now: float | None = None) ->
     return removed
 
 
+def prune_shell_outputs(home: Path, *, blocked: list[Path], now: float | None = None) -> list[Path]:
+    """Remove each long output the shell tool saved under ``home`` longer ago than it is kept for."""
+    removed = []
+    for path in expired_outputs(_entries(home / OUTPUT_DIRNAME), now=now):
+        if _remove(path, blocked=blocked):
+            removed.append(path)
+            _log.info("cleanup: removed expired shell output %s", path)
+    return removed
+
+
 #: ``<fingerprint>.json``, and the two names that go with it.
 _SIGN_IN = re.compile(
     rf"^([0-9a-f]{{64}}\.json)(?:{re.escape(STAGED_SUFFIX)}|{re.escape(_UNUSED_SUFFIX)})?$"
@@ -820,6 +835,7 @@ def sweep(home: Path, client: object) -> SweepSummary:
     summary.pruned_claims = prune_settled_claims(home, blocked=summary.blocked)
     summary.stranded_temps = len(prune_stranded_temps(home, blocked=summary.blocked))
     prune_orphaned_sign_ins(blocked=summary.blocked)
+    prune_shell_outputs(home, blocked=summary.blocked)
     return summary
 
 

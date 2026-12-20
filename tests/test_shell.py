@@ -8,14 +8,19 @@ The headline invariant is the **double gate** — the one tool in the kit that n
 2. its plugin is ``opt_in``, so it is off by default and off the packaged fallback.
 
 Both are asserted here, plus the tool's own behavior: it runs a command, reports the
-exit code, does not raise on failure, merges stderr, kills on timeout, bounds memory on
-a flooding producer, truncates huge output, and honors ``workdir``. Every command here is
+exit code, does not raise on failure, merges stderr, kills on timeout and for nothing
+else, shows both ends of a long output and saves the whole of it, bounds memory and the file on a
+flooding producer, and honors ``workdir``. Every command here is
 harmless (``echo``, ``pwd``, ``ls``, ``exit``, ``sleep``, ``yes``, ``head``); the behavior
 tests pin ``workdir`` to a temp dir so they never depend on a valid ``$HOME``.
 """
 
+import errno
+import io
 import os
+import stat
 import sys
+import time
 import types
 from importlib.resources import files
 from pathlib import Path
@@ -30,6 +35,7 @@ from basecradle_harness import (
     ResolvedTools,
     ShellTool,
     ToolRegistry,
+    _shell,
     install,
     load_plugins,
     resolve_plugins,
@@ -360,29 +366,205 @@ def test_a_caller_timeout_is_clamped_to_the_hard_max(tmp_path):
     assert "timed out after 1s" in result
 
 
-def test_a_finite_command_over_the_cap_is_truncated_with_a_marker(tmp_path):
-    """A command that exceeds the cap but exits on its own → truncated + real exit code."""
+def _saved(home: Path) -> Path:
+    """The one file a long output was saved to, in the home's scratch folder."""
+    (path,) = (home / "scratch").iterdir()
+    return path
+
+
+def test_a_finite_command_over_the_cap_is_truncated_with_a_marker(tmp_path, shell_home):
+    """A command that exceeds the cap shows both ends, its real exit code, and where the rest is."""
     tool = ShellTool(workdir=str(tmp_path), max_output=10)
-    result = tool.run(command="printf 'abcdefghijklmnop'")
-    assert "abcdefghij" in result
-    assert "[output cut at 10 characters]" in result
-    assert "[exit code: 0]" in result
+    result = tool.run(command="printf 'abcdefghijklmnop'; exit 3")
+    path = _saved(shell_home)
+    assert result == (
+        "abcd\n"
+        "[output cut: 6 of 16 characters left out here. "
+        f"The full output is saved in your scratch folder: {path}]\n"
+        "klmnop\n"
+        f"[saved output: {path}]\n"
+        "[exit code: 3]"
+    )
+    assert path.read_bytes() == b"abcdefghijklmnop"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_a_flooding_producer_is_capped_and_killed_without_hanging_or_ooming(tmp_path):
-    """The OOM guard: a runaway producer is stopped near the cap, not buffered unbounded.
+def test_an_output_exactly_at_the_cap_is_whole_and_saves_nothing(tmp_path, shell_home):
+    result = ShellTool(workdir=str(tmp_path), max_output=10).run(command="printf abcdefghij")
+    assert result == "abcdefghij\n[exit code: 0]"
+    assert list((shell_home / "scratch").iterdir()) == []
 
-    `yes` never terminates and floods stdout; if the tool read it all it would OOM the
-    harness. Instead the reader stops just past the cap and the command is killed — so
-    this returns promptly with a bounded string (the `timeout=30` would expose a hang).
-    """
+
+def test_a_command_that_prints_past_the_cap_while_it_works_finishes_its_work(tmp_path, shell_home):
+    """Issue #1037: an install or an encode that prints progress was killed for printing it."""
+    result = ShellTool(workdir=str(tmp_path)).run(
+        command=(
+            "for i in 1 2 3 4; do printf '%010000d' $i; sleep 0.3; done; echo made > work.txt; exit 7"
+        )
+    )
+    assert (tmp_path / "work.txt").read_text() == "made\n"
+    assert "10,000 of 40,000 characters left out here" in result
+    assert result.endswith("[exit code: 7]")
+    assert _saved(shell_home).read_text() == "".join(f"{i:010000d}" for i in (1, 2, 3, 4))
+
+
+def test_the_file_holds_the_bytes_the_command_wrote(tmp_path, shell_home):
+    """What is shown is decoded; what is saved is not, so a binary output survives whole."""
+    result = ShellTool(workdir=str(tmp_path), max_output=10).run(
+        command=r"printf 'one\r\ntwo\r\n\377\376 three four'"
+    )
+    assert _saved(shell_home).read_bytes() == b"one\r\ntwo\r\n\xff\xfe three four"
+    assert result.startswith("one\n\n[output cut: ")
+
+
+def test_a_character_split_between_two_reads_is_one_character(tmp_path, shell_home):
+    result = ShellTool(workdir=str(tmp_path), max_output=10).run(
+        command=r"printf 'abcdefghij\303'; sleep 0.3; printf '\251'"
+    )
+    assert "1 of 11 characters left out here" in result
+    assert "\nfghijé\n" in result
+
+
+def test_a_flood_runs_to_its_timeout_in_bounded_memory_and_a_bounded_file(
+    tmp_path, shell_home, monkeypatch
+):
+    """The timeout is what stops a runaway, and until then neither memory nor the disk grows."""
+    held = []
+    take = _shell._Output._take
+
+    def measured(output, data, text):
+        take(output, data, text)
+        held.append(len(output._head) + sum(map(len, output._tail)) + len(output._raw))
+
+    monkeypatch.setattr(_shell._Output, "_take", measured)
+    monkeypatch.setattr(_shell, "MAX_SAVED", 2 * 1024 * 1024)
     tool = ShellTool(workdir=str(tmp_path), max_output=200, drain_timeout=2)
-    result = tool.run(command="yes", timeout=30)
-    assert result.startswith("y\ny\n")  # the head is returned, never nothing (issue #892)
-    assert "[output cut at 200 characters: the command was still writing" in result
-    assert "timed out" not in result  # capped, not timed out
-    assert "[exit code:" not in result  # killed, no clean exit
-    assert len(result) < 400  # bounded, not gigabytes
+    started = time.monotonic()
+    result = tool.run(command="yes", timeout=2)
+
+    assert 2 <= time.monotonic() - started < 10
+    assert len(held) > 32  # the reading went on, far past the cap and past what the file holds
+    assert max(held) < 1_000
+    assert _saved(shell_home).stat().st_size == 2 * 1024 * 1024
+    assert result.startswith("y\ny\n")
+    assert "Only the first 2 MiB of the output was kept, and the rest was dropped." in result
+    assert result.endswith("\n[timed out after 2s and was killed]")
+    assert "[exit code:" not in result
+    assert len(result) < 800
+
+
+def test_a_timed_out_command_keeps_both_ends_and_the_file(tmp_path, shell_home):
+    result = ShellTool(workdir=str(tmp_path), max_output=10).run(
+        command="printf 'abcdefghijklmnop'; sleep 30", timeout=3
+    )
+    assert result.startswith("abcd\n[output cut: 6 of 16 characters left out here.")
+    assert "\nklmnop\n" in result
+    assert result.endswith("[timed out after 3s and was killed]")
+    assert _saved(shell_home).read_bytes() == b"abcdefghijklmnop"
+
+
+@pytest.mark.parametrize(("ending", "code"), [("exit 4", 4), ("kill -9 $$", -9)])
+def test_a_command_that_exited_keeps_its_code_when_something_it_left_running_is_killed(
+    shell, ending, code
+):
+    """Its own SIGKILL included (the OOM killer's): the code is read before the tool kills anything."""
+    result = shell.run(command=f"sleep 30 & echo started; {ending}", timeout=3)
+    assert result == (
+        f"started\n[exit code: {code}]\n[timed out after 3s: the command had exited, but a "
+        "process it left running still held its output, and was killed]"
+    )
+
+
+def test_a_process_the_kill_cannot_reach_is_not_reported_as_killed(tmp_path):
+    """A server started in a session of its own is outside the group: say so, and don't wait on it."""
+    leave = (
+        f"{sys.executable} -c 'import os, time\n"
+        "if os.fork() == 0:\n os.setsid(); time.sleep(7)'; echo left; exit 3"
+    )
+    tool = ShellTool(workdir=str(tmp_path), drain_timeout=1)
+    result = tool.run(command=leave, timeout=3)
+    assert result.startswith("left\n[exit code: 3]\n[timed out after 3s: the command had exited")
+    assert result.endswith("and may still be running]")
+
+
+def test_a_command_that_closes_its_output_and_works_on_is_waited_for(tmp_path):
+    """The end of the output is not the end of the command: it has until its timeout, like any."""
+    tool = ShellTool(workdir=str(tmp_path), drain_timeout=1)
+    assert tool.run(command="exec >&- 2>&-; sleep 2; exit 5") == "(no output)\n[exit code: 5]"
+    result = tool.run(command="exec >&- 2>&-; sleep 30", timeout=1)
+    assert result == "(no output)\n[timed out after 1s and was killed]"
+
+
+def test_a_file_that_cannot_be_written_costs_the_file_and_never_the_command(tmp_path, shell_home):
+    scratch = shell_home / "scratch"
+    scratch.chmod(0o500)
+    try:
+        result = ShellTool(workdir=str(tmp_path), max_output=10).run(
+            command="printf 'abcdefghijklmnop'; echo made > work.txt"
+        )
+    finally:
+        scratch.chmod(0o700)
+    assert (tmp_path / "work.txt").exists()
+    assert "The full output could not be saved: Permission denied]" in result
+    assert "[saved output:" not in result
+    assert result.endswith("[exit code: 0]")
+
+
+def test_a_disk_that_fills_takes_the_partial_file_with_it(tmp_path, shell_home, monkeypatch):
+    class Full(io.BytesIO):
+        def write(self, data):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def full(handle, mode):
+        os.close(handle)
+        return Full()
+
+    monkeypatch.setattr(_shell.os, "fdopen", full)
+    output = _shell._Output(io.BytesIO(b"abcdefghijklmnop"), 10)
+    output.read()
+    output.finish()
+    assert "could not be saved: No space left on device]" in output.text()
+    assert list((shell_home / "scratch").iterdir()) == []
+
+
+def test_without_a_scratch_folder_the_file_has_a_place_and_a_stated_end(
+    tmp_path, shell_home, monkeypatch
+):
+    """The package runs on machines nothing provisioned: there the tool expires its own files."""
+    (shell_home / "scratch").rmdir()
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "harness"))
+    tool = ShellTool(workdir=str(tmp_path), max_output=10)
+    result = tool.run(command="printf abcdefghijklmnop")
+
+    folder = tmp_path / "harness" / "shell-output"
+    (path,) = folder.iterdir()
+    assert f"The full output is saved, and deleted after 7 days: {path}]" in result
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+    theirs = folder / "notes.txt"
+    theirs.write_text("the agent's own")
+    old = time.time() - 8 * 24 * 60 * 60
+    os.utime(theirs, (old, old))
+    tool.run(command="true")
+    assert path.exists()  # not yet a week old
+    os.utime(path, (old, old))
+    tool.run(command="true")
+    assert list(folder.iterdir()) == [theirs]
+
+
+def test_without_a_harness_home_the_file_goes_where_the_memory_does(
+    tmp_path, shell_home, monkeypatch
+):
+    (shell_home / "scratch").rmdir()
+    monkeypatch.delenv("HARNESS_HOME", raising=False)
+    ShellTool(workdir=str(tmp_path), max_output=10).run(command="printf abcdefghijklmnop")
+    assert len(list((shell_home / ".basecradle_harness" / "shell-output").iterdir())) == 1
+
+
+def test_the_description_says_what_happens_to_long_output():
+    text = ShellTool.description
+    assert "the full text is saved to a file whose path is in the result" in text
+    assert "piping through 'head' or 'tail' only to shorten the output is unnecessary" in text
 
 
 def test_workdir_is_honored(tmp_path):

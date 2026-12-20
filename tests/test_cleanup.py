@@ -13,6 +13,7 @@ never enumerated, so a purge can never reach them.
 """
 
 import errno
+import io
 import json
 import logging
 import os
@@ -38,7 +39,7 @@ from basecradle._exceptions import (
     RateLimitedError,
 )
 
-from basecradle_harness import ClaimStore, MarkStore, SeenStore, WakeBreaker
+from basecradle_harness import ClaimStore, MarkStore, SeenStore, WakeBreaker, _shell
 from basecradle_harness import _cleanup as cleanup
 from basecradle_harness import _wake as wake
 from basecradle_harness._cleanup import (
@@ -596,6 +597,48 @@ def test_a_pid_no_process_could_hold_and_an_unreadable_dir_never_stop_the_pass(t
         assert prune_stranded_temps(tmp_path, blocked=[]) == [impossible]
     finally:
         locked.chmod(0o700)
+
+
+# --- a long shell output saved under the harness home (issue #1037) -----------------------
+
+
+def _shell_output(home: Path, days: float) -> Path:
+    """An output the shell tool saved ``days`` ago, named by the tool itself."""
+    output = _shell._Output(io.BytesIO(b"abcdefghijklmnop"), 10)
+    output.read()
+    output.finish()
+    assert output.path is not None and output.path.parent == home / "shell-output"
+    _age(output.path, days * 24 * 60 * 60)
+    return output.path
+
+
+def test_the_sweep_removes_a_shell_output_after_a_week_and_nothing_else(
+    tmp_path, shell_home, monkeypatch
+):
+    (shell_home / "scratch").rmdir()
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path))
+    expired, kept = _shell_output(tmp_path, 8), _shell_output(tmp_path, 6)
+    theirs = tmp_path / "shell-output" / "notes.txt"
+    theirs.write_text("the agent's own")
+    _age(theirs, 365 * 24 * 60 * 60)
+
+    summary = sweep(tmp_path, SimpleNamespace())
+
+    assert not expired.exists()
+    assert kept.exists() and theirs.exists()
+    assert summary.blocked == []
+
+
+def test_a_shell_output_the_sweep_cannot_remove_fails_the_run(tmp_path, shell_home, monkeypatch):
+    (shell_home / "scratch").rmdir()
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path))
+    expired = _shell_output(tmp_path, 8)
+    expired.parent.chmod(0o500)
+    try:
+        summary = sweep(tmp_path, SimpleNamespace())
+    finally:
+        expired.parent.chmod(0o700)
+    assert summary.blocked == [expired]
 
 
 # --- an MCP sign-in no server uses (issue #1123) -------------------------------------------
