@@ -5,7 +5,7 @@
   "currency": "USD",
   "vendors": {
     "anthropic": {
-      "source": {"url": "https://platform.claude.com/docs/en/about-claude/pricing", "note": null, "read_on": "2026-11-21"},
+      "source": {"url": "https://platform.claude.com/docs/en/about-claude/pricing", "note": null, "read_on": "2026-12-21"},
       "note": "Each family's current models and the recent ones an operator moving within it may still run. Opus 4.5, Sonnet 4.5 and everything older or retired are left out, and so is Claude Mythos, which is limited-availability.",
       "priced_host": "api.anthropic.com",
       "model_key": {"last_path_segment": false, "strip_suffix": "-\\d{8}$"},
@@ -27,6 +27,10 @@
           "short": {"input": 10.0, "write_5m": 12.5, "write_1h": 20.0, "read": 1.0, "output": 50.0},
           "long": null
         },
+        "claude-opus-5-6": {
+          "short": {"input": 4.0, "write_5m": 5.0, "write_1h": 8.0, "read": 0.2, "output": 20.0},
+          "long": null
+        },
         "claude-opus-5-5": {
           "short": {"input": 4.0, "write_5m": 5.0, "write_1h": 8.0, "read": 0.2, "output": 20.0},
           "long": null
@@ -45,6 +49,10 @@
         },
         "claude-opus-4-6": {
           "short": {"input": 5.0, "write_5m": 6.25, "write_1h": 10.0, "read": 0.5, "output": 25.0},
+          "long": null
+        },
+        "claude-sonnet-5-6": {
+          "short": {"input": 2.0, "write_5m": 2.5, "write_1h": 4.0, "read": 0.1, "output": 10.0},
           "long": null
         },
         "claude-sonnet-5-5": {
