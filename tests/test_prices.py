@@ -124,7 +124,7 @@ def test_google_tables_are_what_the_file_holds():
     [
         (
             _anthropic_rates,
-            "https://platform.claude.com/docs/en/about-claude/pricing (read 2026-11-21)",
+            "https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-21)",
         ),
         (
             _openai_rates,

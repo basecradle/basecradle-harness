@@ -47,9 +47,13 @@ def test_haiku_5_5_over_100k_prices_every_token_on_the_long_row_cache_reads_coun
 
 def test_a_flat_model_is_priced_on_its_one_row_at_any_length():
     big = _usage(uncached=500_000, write_1h=1_000, read=200_000, output=10_000)
-    # Opus 5.5: $4 in, $8 1h write, $0.20 read, $20 out.
-    assert call_cost("claude-opus-5-5", big) == pytest.approx(
-        (500_000 * 4 + 1_000 * 8 + 200_000 * 0.20 + 10_000 * 20) / 1_000_000
+    # Opus 5.5 and Opus 5.6: $4 in, $8 1h write, $0.20 read, $20 out.
+    opus = (500_000 * 4 + 1_000 * 8 + 200_000 * 0.20 + 10_000 * 20) / 1_000_000
+    assert call_cost("claude-opus-5-5", big) == pytest.approx(opus)
+    assert call_cost("claude-opus-5-6", big) == pytest.approx(opus)
+    # Sonnet 5.6: $2 in, $4 1h write, $0.10 read, $10 out.
+    assert call_cost("claude-sonnet-5-6", big) == pytest.approx(
+        (500_000 * 2 + 1_000 * 4 + 200_000 * 0.10 + 10_000 * 10) / 1_000_000
     )
 
 
@@ -66,6 +70,18 @@ _ONE_CATEGORY = {
 @pytest.mark.parametrize(
     ("model", "category", "page"),
     [
+        # Claude Opus 5.6: $4 in, $5 5m write, $8 1h write, $0.20 cache hit (0.05x), $20 out.
+        ("claude-opus-5-6", "input", 4.0),
+        ("claude-opus-5-6", "write_5m", 5.0),
+        ("claude-opus-5-6", "write_1h", 8.0),
+        ("claude-opus-5-6", "read", 0.20),
+        ("claude-opus-5-6", "output", 20.0),
+        # Claude Sonnet 5.6: $2 in, $2.50 5m write, $4 1h write, $0.10 cache hit (0.05x), $10 out.
+        ("claude-sonnet-5-6", "input", 2.0),
+        ("claude-sonnet-5-6", "write_5m", 2.50),
+        ("claude-sonnet-5-6", "write_1h", 4.0),
+        ("claude-sonnet-5-6", "read", 0.10),
+        ("claude-sonnet-5-6", "output", 10.0),
         # Claude Opus 5.5: $4 in, $5 5m write, $8 1h write, $0.20 cache hit (0.05x), $20 out
         # (issue #959: the capital's gate read the table 13% above the bill; the page agreed).
         ("claude-opus-5-5", "input", 4.0),

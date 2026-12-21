@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.238.0] - 2026-12-21
+
+### Added: Claude Opus 5.6 and Claude Sonnet 5.6 are priced (issue #1138)
+
+- **`claude-opus-5-6` and `claude-sonnet-5-6` have rows in the prices file**, so a call to either logs a computed `cost=`, and a reader of the file prices them at their own rates. Read on https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-21, per 1M tokens:
+
+  | Model | Input | 5m Cache Write | 1h Cache Write | Cache Read | Output |
+  |---|---|---|---|---|---|
+  | Claude Opus 5.6 | $4.00 | $5.00 | $8.00 | $0.20 | $20.00 |
+  | Claude Sonnet 5.6 | $2.00 | $2.50 | $4.00 | $0.10 | $10.00 |
+
+- **Both are priced flat across the 1M context window**, so neither has a `long` row.
+- **Every other Anthropic row was checked against the same read and is unchanged**; the section's `read_on` is now 2026-12-21.
+
 ## [0.237.1] - 2026-12-20
 
 ### Fixed: an agent's file goes straight to storage, so one over 2 MB uploads (issue #1136)
