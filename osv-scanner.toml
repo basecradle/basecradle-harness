@@ -61,33 +61,33 @@ reason = "PYSEC twin of GHSA-xph7-9rjv-w5fr; same reach. Capital, 2026-11-07, is
 
 [[IgnoredVulns]]
 id = "PYSEC-2026-4403"
-ignoreUntil = 2027-01-11
-reason = "Treated as Critical; hash collisions in orjson.loads() can swap one object key for another; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+ignoreUntil = 2027-02-05
+reason = "Treated as Critical; hash collisions in orjson.loads() can swap one object key for another; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068; renewed by @origin 2026-12-24 (no fixed release, reach unchanged), issue #1144"
 
 [[IgnoredVulns]]
 id = "GHSA-8w9h-qcf8-jg86"
-ignoreUntil = 2027-01-11
-reason = "GHSA twin of PYSEC-2026-4403; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+ignoreUntil = 2027-02-05
+reason = "GHSA twin of PYSEC-2026-4403; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068; renewed by @origin 2026-12-24 (no fixed release, reach unchanged), issue #1144"
 
 [[IgnoredVulns]]
 id = "PYSEC-2026-4405"
-ignoreUntil = 2027-01-11
-reason = "Treated as Critical; use-after-free in orjson.loads() on a released memoryview; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+ignoreUntil = 2027-02-05
+reason = "Treated as Critical; use-after-free in orjson.loads() on a released memoryview; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068; renewed by @origin 2026-12-24 (no fixed release, reach unchanged), issue #1144"
 
 [[IgnoredVulns]]
 id = "GHSA-xx49-6mph-j9xm"
-ignoreUntil = 2027-01-11
-reason = "GHSA twin of PYSEC-2026-4405; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+ignoreUntil = 2027-02-05
+reason = "GHSA twin of PYSEC-2026-4405; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068; renewed by @origin 2026-12-24 (no fixed release, reach unchanged), issue #1144"
 
 [[IgnoredVulns]]
 id = "PYSEC-2026-4406"
-ignoreUntil = 2027-01-11
-reason = "Treated as Critical; heap buffer overflow in orjson.dumps() on nested arrays; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+ignoreUntil = 2027-02-05
+reason = "Treated as Critical; heap buffer overflow in orjson.dumps() on nested arrays; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068; renewed by @origin 2026-12-24 (no fixed release, reach unchanged), issue #1144"
 
 [[IgnoredVulns]]
 id = "GHSA-x24x-6cph-g679"
-ignoreUntil = 2027-01-11
-reason = "GHSA twin of PYSEC-2026-4406; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+ignoreUntil = 2027-02-05
+reason = "GHSA twin of PYSEC-2026-4406; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068; renewed by @origin 2026-12-24 (no fixed release, reach unchanged), issue #1144"
 
 # pillow 13.0.0, one advisory with no fixed release. The crash needs an ImageMath divide or
 # modulo by -1, and the harness never uses ImageMath: its one use of Pillow is _video.py saving
