@@ -88,3 +88,14 @@ reason = "Treated as Critical; heap buffer overflow in orjson.dumps() on nested 
 id = "GHSA-x24x-6cph-g679"
 ignoreUntil = 2027-01-11
 reason = "GHSA twin of PYSEC-2026-4406; reached only through ChromaDB's HTTP client, and the harness refuses memory unless ChromaDB is embedded. Capital, 2026-12-12, issue #1068"
+
+# pillow 13.0.0, one advisory with no fixed release. The crash needs an ImageMath divide or
+# modulo by -1, and the harness never uses ImageMath: its one use of Pillow is _video.py saving
+# a decoded frame as JPEG. The fix is merged upstream (python-pillow/Pillow#10641) for 13.1.0,
+# due 2027-01-02, inside the range pyproject.toml allows. The bump to it removes this entry.
+# Decided by the capital, 2026-12-24, issue #1142.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-09
+reason = "Moderate; ImageMath integer divide or modulo by -1 can crash the process. The harness never uses ImageMath; its one use of Pillow saves a decoded video frame as JPEG. Capital, 2026-12-24, issue #1142."
