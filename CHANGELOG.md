@@ -7,6 +7,30 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.238.1] - 2027-01-01
+
+### Changed: the vendor SDKs an agent runs on (issue #1156)
+
+- **Nothing in the harness's own code changed.** An agent installed against this release's `uv.lock` gets newer builds of the SDK its brain uses, and of the one its describer uses where that has a stack of its own. No `pyproject.toml` range moved, so an install that does not use the lock is not moved by this release.
+
+  | Package | From | To | Who Runs It |
+  |---|---|---|---|
+  | `openai` | 3.68.0 | 3.74.1 | Agents on `AI_SDK=openai`, and the OpenAI image, audio and code tools |
+  | `anthropic` | 2.20.0 | 2.23.0 | Claude agents |
+  | `google-genai` | 3.9.0 | 3.12.0 | Gemini agents |
+  | `openrouter` | 1.3.284 | 1.3.330 | OpenRouter agents, and any agent whose reranker or describer is on OpenRouter |
+  | `grpcio` | 1.86.0 | 1.86.1 | Agents on `AI_SDK=xai-sdk`, and every MemPalace agent (ChromaDB installs it) |
+  | `truststore` | 0.10.4 | 0.10.5 | Every install with `httpx2` (the `openai`, `anthropic` and `google-genai` SDKs) |
+
+- **No call the harness makes changed its arguments, its defaults or the shape it returns**, read from each vendor's release notes and from the source of both versions. What did change underneath:
+  - **`openai`** reads a reply's body itself and encodes most requests carrying over 1 MB of inline media by a faster path. On a model call the SDK's own retries are still off and the harness's whole-attempt deadline still holds. A 2 MB request with an inline image encodes to the same bytes on both versions.
+  - **`anthropic`** trims whitespace from the ends of an API key, and refuses a key with a line break inside it without quoting the key in the error.
+  - **`google-genai`** refuses a model name that carries URL delimiters or a path traversal. `generate_content` itself is unchanged.
+  - **`openrouter`** adds fields and provider names, and renames or removes several exported types, none of which the harness uses.
+  - **`grpcio`** fixes CVE-2026-149818, which is in its asynchronous server; the harness runs no gRPC server.
+  - **`truststore`** does TLS handshakes one at a time when threads share a client, and refuses a hostname check with no hostname to check.
+- **Checked live on the new versions**: the live suites for OpenAI, Anthropic, OpenRouter and xAI, and one real wake on each. Gemini was checked offline only, against the real SDK with the network mocked.
+
 ## [0.238.0] - 2026-12-21
 
 ### Added: Claude Opus 5.6 and Claude Sonnet 5.6 are priced (issue #1138)
